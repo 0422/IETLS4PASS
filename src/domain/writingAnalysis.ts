@@ -1,0 +1,73 @@
+// 2026-12-01：写作批改按正式提交请求，结果与提交标识一起保存。
+// 2026-12-01：批改同时附上 Task 1／Task 2 的评分 Skill 文档，题图改用剑桥雅思出处指代。
+import type { WritingAnalysis, WritingQuestion, WritingSubmission } from "./writing";
+
+export const WRITING_COACH_PROMPT = "writing-coach.md";
+const TASK1_SKILL = "IELTS-Writing-Task1-Skill.md";
+const TASK2_SKILL = "IELTS-Writing-Task2-Skill.md";
+
+function plainText(html: string) {
+  return html.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ").trim();
+}
+
+export function writingDuration(ms?: number) {
+  if (!ms || ms <= 0) return "未记录";
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
+}
+
+// 2026-12-01：评分 Skill 按 Task 分开提供，由模板组合成一次批改请求。
+export function writingSkillPrompt(task: WritingQuestion["task"]) {
+  return task === "1" ? TASK1_SKILL : TASK2_SKILL;
+}
+
+// 2026-12-01：题图不随请求发送，用剑桥雅思册次、Test 和题号指代，由模型自行核对图表。
+export function writingSourceReference(question: WritingQuestion) {
+  const paper = question.task === "1" ? "Academic Writing Task 1" : "Academic Writing Task 2";
+  const chart = question.category ? `，题型：${question.category}` : "";
+  const code = question.code ? `，题库编号 ${question.code}` : "";
+  const book = question.book > 0 ? `剑桥雅思 ${question.book}（Cambridge IELTS ${question.book}）` : "";
+  const test = question.test > 0 ? ` Test ${question.test}` : "";
+  if (!book || !test) {
+    return question.task === "1"
+      ? `题目未标注剑桥雅思册次与 Test 编号${code}${chart}。本次没有题图，请只依据下方题干评价，不要猜测图表数值。`
+      : `题目未标注剑桥雅思册次与 Test 编号${code}。题干已完整附在下方。`;
+  }
+  const reference = `${book}${test} 的 ${paper}${code}${chart}`;
+  return question.task === "1"
+    ? `出处：${reference}。\n本次没有直接附上题图，用这个出处指代题图：先核对这套剑桥雅思真题中该题的原图，` +
+      `确认图表类型、标题、单位、时间范围和关键数据后再评分。题目出处已经给出，不要仅因为“未附图”就把 TA 一律判为无法评估；` +
+      `只有在你无法确认原图内容时，才按 Skill 的规则把依赖图表的判断标为无法可靠评估，并且不要编造数据。`
+    : `出处：${reference}。\n题干已完整附在下方，不需要检索题图。`;
+}
+
+// 2026-12-01：批改输入只含出处、题面、作文和本次作答信息，Skill 文档负责评分与输出格式。
+export function writingAnalysisRequest(question: WritingQuestion, submission: WritingSubmission, wordCount: number) {
+  const prompt = question.prompt.text || plainText(question.prompt.html);
+  const source = writingSourceReference(question);
+  return {
+    // 2026-12-01：先给评分 Skill，再给本次题面和作文，请求末尾的出处说明可以补充题图处理方式。
+    promptIds: [writingSkillPrompt(question.task), WRITING_COACH_PROMPT],
+    variables: {
+      task: question.task === "1" ? "Task 1" : "Task 2",
+      category: question.category || "未分类",
+      source,
+      prompt,
+      // 2026-12-01：Skill 文档以 question/answer/visual 命名输入，同一内容同时提供。
+      question: prompt,
+      visual: source,
+      word_count: String(wordCount),
+      duration: writingDuration(submission.elapsedMs),
+      essay: submission.answer,
+      answer: submission.answer,
+    },
+  };
+}
+
+export function writingAnalysisDocument(submission: WritingSubmission, content: string, model: string): WritingAnalysis {
+  return {
+    id: submission.id, submissionId: submission.id, task: submission.task, questionId: submission.questionId,
+    title: submission.title, createdAt: new Date().toISOString(), model, content,
+  };
+}

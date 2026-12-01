@@ -1,0 +1,326 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ListeningTeacherCandidate v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "attemptId": {
+      "type": "string",
+      "pattern": "^att_[a-f0-9]{64}$"
+    },
+    "snapshotId": {
+      "type": "string",
+      "pattern": "^snap_[a-f0-9]{64}$"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "maxItems": 64
+    },
+    "weaknesses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Weakness"
+      },
+      "maxItems": 64
+    },
+    "narrative": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "statement": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 900
+                },
+                "findingIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  "minItems": 1,
+                  "maxItems": 10,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "statement",
+                "findingIds"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "evidenceIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "minItems": 1,
+                "maxItems": 12,
+                "uniqueItems": true
+              },
+              "focus": {
+                "enum": [
+                  "vocabulary",
+                  "phrase",
+                  "grammar",
+                  "meaning",
+                  "pronunciation",
+                  "listening_strategy"
+                ]
+              },
+              "basis": {
+                "enum": [
+                  "text_explanation",
+                  "hypothesis",
+                  "insufficient"
+                ]
+              },
+              "explanation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "practice": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 700
+              },
+              "pronunciation": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "relatedFindingIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "minItems": 0,
+                "maxItems": 12,
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "evidenceIds",
+              "focus",
+              "basis",
+              "explanation",
+              "practice",
+              "pronunciation",
+              "relatedFindingIds"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 24
+        },
+        "omittedHighlightIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "minItems": 0,
+          "maxItems": 450,
+          "uniqueItems": true
+        },
+        "tips": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "findingIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240
+                },
+                "minItems": 1,
+                "maxItems": 12,
+                "uniqueItems": true
+              },
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 700
+              },
+              "successCriterion": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 400
+              }
+            },
+            "required": [
+              "findingIds",
+              "action",
+              "successCriterion"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 5
+        }
+      },
+      "required": [
+        "summary",
+        "highlights",
+        "omittedHighlightIds",
+        "tips"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "attemptId",
+    "snapshotId",
+    "findings",
+    "weaknesses",
+    "narrative"
+  ],
+  "$defs": {
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "kind": {
+          "enum": [
+            "inference",
+            "hypothesis",
+            "insufficient"
+          ]
+        },
+        "valence": {
+          "enum": [
+            "strength",
+            "weakness",
+            "neutral"
+          ]
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "questionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "verifyBy": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 3000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "valence",
+        "statement",
+        "questionIds",
+        "evidenceIds",
+        "verifyBy"
+      ]
+    },
+    "Weakness": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "questionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "reliability": {
+          "enum": [
+            "supported",
+            "tentative"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "questionId",
+        "findingId",
+        "reliability"
+      ]
+    }
+  }
+}

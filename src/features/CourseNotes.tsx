@@ -67,11 +67,11 @@ export function CourseNotes() {
   }
 
   return <div className="course-notes">
-    {!enabled && <p className="notice course-notes-status">请在桌面应用中使用课程笔记。</p>}
+    {!enabled && <p className="notice course-notes-status">请在桌面应用中使用课程技巧。</p>}
     {error && <p className="notice danger course-notes-status" role="alert">{errorText(error)}</p>}
     {notice && <p className="notice course-notes-status" role="status">{notice}</p>}
     <div className="course-notes-layout">
-      <section className="card course-notes-sidebar" aria-label="课程笔记列表">
+      <section className="card course-notes-sidebar" aria-label="课程技巧列表">
         <button className="button secondary course-note-add" type="button" disabled={!enabled || busy || creating} onClick={() => {
           if (!discardDraft()) return;
           create.reset();

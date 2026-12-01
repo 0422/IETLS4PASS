@@ -4,6 +4,8 @@
 mod store;
 // 2026-11-21：文本模型调用层与练习业务分别维护。
 mod llm;
+// 2026-11-28：教师工作区在独立开关内注册，原生练习提交无需等待教师任务。
+mod ai_teacher;
 
 // 2026-11-20：启动时用屏幕工作区和实际窗框尺寸计算窗口高度。
 use tauri::{utils::config::WindowConfig, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
@@ -70,6 +72,8 @@ fn main() {
             app.manage(store::notes::CourseNotes::default());
             // 2026-11-22：Prompt 文档的编辑和模型读取共享本机文件锁。
             app.manage(store::prompts::PromptDocuments::default());
+            app.manage(ai_teacher::commands::Teacher::default());
+            ai_teacher::commands::start_worker(app.handle().clone());
             // 2026-11-20：先调整高度和顶部位置再显示主窗口，检测失败时仍正常启动。
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(config) = app.config().app.windows.iter().find(|config| config.label == "main") {
@@ -131,6 +135,20 @@ fn main() {
             store::prompts::list_prompt_documents,
             store::prompts::read_prompt_document,
             store::prompts::save_prompt_document,
+            ai_teacher::commands::teacher_prepare_analysis,
+            ai_teacher::commands::teacher_start_analysis,
+            ai_teacher::commands::teacher_get_job,
+            ai_teacher::commands::teacher_cancel_job,
+            ai_teacher::commands::teacher_list_reports,
+            ai_teacher::commands::teacher_get_report,
+            ai_teacher::commands::teacher_get_evidence,
+            ai_teacher::commands::teacher_listening_status,
+            ai_teacher::commands::teacher_open_listening_source,
+            ai_teacher::commands::teacher_capture_listening_evidence,
+            ai_teacher::commands::teacher_listening_overview,
+            ai_teacher::commands::teacher_listening_states,
+            ai_teacher::commands::teacher_listening_manifest,
+            ai_teacher::commands::teacher_listening_clip,
             // 2026-11-19：注册备份恢复和本地诊断入口。
             store::backup::preview_workspace_restore,
             store::backup::apply_workspace_restore,

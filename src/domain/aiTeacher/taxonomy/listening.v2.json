@@ -1,0 +1,176 @@
+{
+  "version": "ielts-skill-taxonomy-v2",
+  "entries": [
+    {
+      "code": "L_VOCAB_FAMILIARITY",
+      "parent": "self-report",
+      "labels": {
+        "zh": "词汇熟悉度"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_COLLOCATION",
+      "parent": "self-report",
+      "labels": {
+        "zh": "固定搭配"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_SYNTAX",
+      "parent": "self-report",
+      "labels": {
+        "zh": "语法结构"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_MEANING",
+      "parent": "self-report",
+      "labels": {
+        "zh": "语义理解"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_PRONUNCIATION_FAMILIARITY",
+      "parent": "self-report",
+      "labels": {
+        "zh": "单词发音熟悉度"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_CONNECTED_SPEECH",
+      "parent": "self-report",
+      "labels": {
+        "zh": "连续语流辨识"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_LINKING",
+      "parent": "self-report",
+      "labels": {
+        "zh": "连读识别"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_WEAK_FORM",
+      "parent": "self-report",
+      "labels": {
+        "zh": "弱读识别"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    },
+    {
+      "code": "L_STRESS_RHYTHM",
+      "parent": "self-report",
+      "labels": {
+        "zh": "重音与节奏"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "annotation"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null
+    }
+  ]
+}

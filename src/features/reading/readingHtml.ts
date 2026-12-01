@@ -1,7 +1,7 @@
 // 2026-11-19：保留阅读富文本和答题控件，过滤脚本、事件属性和题库外部资源。
 const allowedTags = new Set("a b blockquote br caption code dd div dl dt em figure figcaption h1 h2 h3 h4 h5 h6 hr i img input label li mark ol option p section select small span strong sub sup table tbody td textarea th thead tr u ul".split(" "));
 const excludedTags = new Set(["script", "style", "iframe", "object", "embed", "svg", "math", "template"]);
-const allowedAttrs = new Set("alt aria-label class colspan data-heading data-key data-limit data-option data-paragraph data-question data-question-id data-target data-value data-word draggable for id maxlength name placeholder rowspan title type value".split(" "));
+const allowedAttrs = new Set("alt aria-label class colspan data-heading data-key data-limit data-listening-option data-option data-paragraph data-question data-question-id data-target data-value data-word draggable for id maxlength name placeholder rowspan title type value".split(" "));
 
 export function readingFragment(html: string, mediaUrl: (relative: string) => string | undefined): DocumentFragment {
   const template = document.createElement("template");

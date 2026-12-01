@@ -1,11 +1,11 @@
 // 2026-11-23：总览展示四科已提交次数、学习活动和题库完成进度。
 import { useQuery } from "@tanstack/react-query";
 // 2026-11-27：学习成就随总览展示，并从旧链接读取展开状态。
-import { BookOpen, ClipboardList, Headphones, LayoutDashboard, Mic, NotebookPen } from "lucide-react";
-import { NavLink, Outlet, useSearchParams } from "react-router-dom";
+import { BookOpen, Headphones, Mic, NotebookPen } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { listeningRows, type ListeningDocument } from "../domain/listening";
 import { mergeSpeakingTopics, speakingTopicId } from "../domain/speaking";
-// 2026-11-27：总览和练习记录复用同一口语提交条件。
+// 2026-11-29：总览复用口语和写作的正式提交条件。
 import { isSubmittedSpeakingSession } from "../domain/speakingPractice";
 import type { SpeakingSession } from "../domain/speakingPractice";
 import { writingQuestionKey } from "../domain/writing";
@@ -18,16 +18,6 @@ import { useSpeakingCatalog } from "./SpeakingBank";
 import { LearningActivity } from "./LearningActivity";
 // 2026-11-27：学习成就置于总览最底部。
 import { Achievements } from "./Achievements";
-
-export function StudyViews() {
-  return <>
-    <nav className="study-view-tabs" aria-label="总览视图">
-      <NavLink to="/" end><LayoutDashboard size={16} aria-hidden="true" />总览</NavLink>
-      <NavLink to="/records"><ClipboardList size={16} aria-hidden="true" />练习记录</NavLink>
-    </nav>
-    <Outlet />
-  </>;
-}
 
 export function Overview() {
   // 2026-11-27：保留旧成就及统计链接可直接定位的行为。
@@ -120,12 +110,7 @@ export function Overview() {
       ...speaking.map((record) => record.updatedAt),
       ...writing.map((record) => record.submittedAt),
     ]} />
-    {/* 2026-11-27：预留四科练习经验汇总入口，后续在此接入练习总结。 */}
-    <details className="card study-experience">
-      <summary>练习经验</summary>
-      <p className="muted">暂无练习经验。</p>
-    </details>
-    {/* 2026-11-27：成就卡在练习经验之后，默认折叠。 */}
+    {/* 2026-11-29：删除空的练习经验块，学习成就直接接在学习活动之后。 */}
     <Achievements reveal={search.get("section") === "achievements"} />
   </div>;
 }

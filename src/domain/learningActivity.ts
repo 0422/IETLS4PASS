@@ -1,5 +1,13 @@
 // 2026-11-23：学习活动按本地日期对齐周一，长区间按 53 周分段。
+// 2026-12-01：学习活动固定在 2026 年 11 月至 2027 年 10 月的学习年度内展示。
+export const activityDefaultStart = new Date(2025, 10, 27);
+export const activityStudyYear = {
+  start: new Date(2026, 10, 1, 0, 0, 0, 0),
+  end: new Date(2027, 9, 31, 23, 59, 59, 999),
+};
+
 export const activityShortcuts = [
+  { kind: "year", label: "全年" },
   { kind: "today", label: "当天" },
   { kind: "24h", label: "近 24 小时" },
   { kind: "7d", label: "近 7 天" },
@@ -36,6 +44,7 @@ export function activityBounds(range: ActivityRange, now: Date, earliest: number
   const recentStart = addLocalDays(startOfLocalWeek(now), (1 - weeksPerBlock) * 7);
   const today = startOfLocalDay(now);
   switch (range.kind) {
+    case "year": return { start: startOfLocalDay(activityDefaultStart), end: now };
     case "recent": return { start: recentStart, end: now };
     case "today": return { start: today, end: now };
     case "24h": return { start: new Date(now.getTime() - 86_400_000), end: now };
@@ -62,7 +71,9 @@ export function activityBlocks(start: Date, end: Date, limit: number) {
   while (blocks.length < limit && lastDay >= rangeStart) {
     const lastWeek = startOfLocalWeek(lastDay);
     const blockStart = addLocalDays(lastWeek, (1 - weeksPerBlock) * 7);
-    const from = blockStart < firstWeek ? firstWeek : blockStart;
+    let from = blockStart < firstWeek ? firstWeek : blockStart;
+    // 2026-12-01：范围起点落在上一周时并入本区段，保证 2025-11-27 起的全年视图完整。
+    if (from > firstWeek && from <= addLocalDays(firstWeek, 7)) from = firstWeek;
     const weeks: Date[] = [];
     for (let cursor = from; cursor <= lastWeek; cursor = addLocalDays(cursor, 7)) weeks.push(cursor);
     blocks.push({ firstDay: from < rangeStart ? rangeStart : from, lastDay, weeks });

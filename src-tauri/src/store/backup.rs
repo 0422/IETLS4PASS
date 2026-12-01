@@ -64,8 +64,7 @@ fn required_key(value: &Value) -> CommandResult<&str> {
 fn validate_record(record: &Value) -> CommandResult<&str> {
     let id = required_key(&record["id"])?;
     let kind = record["kind"].as_str().unwrap_or_default();
-    if !matches!(kind, "reading" | "listening") || !record["children"].is_null()
-        || !record["title"].is_string() || !record["submittedAt"].is_string()
+    if !matches!(kind, "reading" | "listening") || !record["title"].is_string() || !record["submittedAt"].is_string()
     {
         return Err("备份中有无效的成绩记录".into());
     }
@@ -91,8 +90,13 @@ fn validate_document(document: &Document) -> CommandResult<()> {
         "speaking-sessions" => super::speaking::valid_session(value) && value["id"].as_str() == Some(document.id.as_str()),
         // 2026-11-23：恢复备份时核对正式作文的正文和题目标识。
         "writing-submissions" => super::valid_writing_submission(document),
+        // 2026-12-01：写作草稿和 AI 批改同样按字段校验后恢复。
+        "writing-drafts" => super::valid_writing_draft(document),
+        "writing-analyses" => super::valid_writing_analysis(document),
         // 2026-11-21：恢复口语录音时校验附件格式。
         super::speaking::AUDIO_COLLECTION => super::speaking::valid_audio(value),
+        // 2026-11-29：恢复备份时核对口语分析结果与文档标识。
+        "speaking-analyses" => super::speaking::valid_analysis(value) && value["id"].as_str() == Some(document.id.as_str()),
         // 2026-11-28：题面和精听高亮按文字范围数组保存。
         "listening-highlights" => super::listening::valid_highlights(value),
         "banks" => value["title"].is_string() && value["assets"].is_object(),
@@ -110,19 +114,9 @@ fn prepare_restore(mut backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup
         if checksum != &content_hash(&backup) { return Err("备份校验失败，文件内容可能发生过变化".into()); }
     }
     let original_counts = (backup.records.len(), backup.documents.len());
-    let active_ids: HashSet<_> = backup.records.iter()
-        .filter(|record| !super::retired_record(record))
-        .filter_map(|record| record["id"].as_str())
-        .collect();
-    let retired_ids: HashSet<_> = backup.records.iter()
-        .filter(|record| super::retired_record(record))
-        .flat_map(|record| std::iter::once(record).chain(record["children"].as_array().into_iter().flatten()))
-        .filter_map(|record| record["id"].as_str())
-        .filter(|id| !active_ids.contains(id))
-        .collect();
-    backup.documents.retain(|document| !super::retired_document(document)
-        && !super::reading_replay_source(document).is_some_and(|id| retired_ids.contains(id)));
-    backup.records.retain(|record| !super::retired_record(record));
+    // 2026-11-28：保留合法混合备份，同时清除退役子成绩及其资料的显式引用。
+    let retired_ids = super::legacy::retain_records(&mut backup.records);
+    backup.documents.retain_mut(|document| super::legacy::retain_document(document, &retired_ids));
     let counts = (backup.records.len(), backup.documents.len());
     if original_counts != (0, 0) && counts == (0, 0) {
         return Err("此备份没有可恢复的当前练习记录或资料。".into());
@@ -136,7 +130,7 @@ fn prepare_restore(mut backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup
         validate_document(document)?;
         if !ids.insert((&document.collection, &document.id)) { return Err("备份中有重复的资料标识".into()); }
     }
-    if backup.checksum.is_some() && counts != original_counts {
+    if backup.checksum.is_some() {
         backup.checksum = Some(content_hash(&backup));
     }
     Ok(backup)
@@ -230,7 +224,7 @@ pub fn apply_workspace_restore(db: State<'_, Database>, backup: WorkspaceBackup,
         ).map_err(message)?;
         Some(id)
     } else { None };
-    let result = Applied { rollback_id, ..merge(&transaction, backup)? };
+    let result = Applied { rollback_id,..merge(&transaction, backup)? };
     transaction.commit().map_err(message)?;
     Ok(result)
 }
@@ -257,7 +251,8 @@ pub struct BackupEntry {
 pub fn list_workspace_backups(db: State<'_, Database>) -> CommandResult<Vec<BackupEntry>> {
     let connection = db.lock()?;
     let mut statement = connection.prepare(
-        "SELECT id, source, created_at, records, documents FROM workspace_backups ORDER BY id DESC",
+        "SELECT id, source, created_at, records, documents
+         FROM workspace_backups ORDER BY id DESC",
     ).map_err(message)?;
     let rows = statement.query_map([], |row| Ok(BackupEntry {
         id: row.get(0)?, source: row.get(1)?, created_at: row.get(2)?, records: row.get(3)?, documents: row.get(4)?,
@@ -287,4 +282,23 @@ pub fn read_workspace_backup(db: State<'_, Database>, id: i64) -> CommandResult<
 pub fn delete_workspace_backup(db: State<'_, Database>, id: i64) -> CommandResult<()> {
     db.lock()?.execute("DELETE FROM workspace_backups WHERE id = ?1", [id]).map_err(message)?;
     Ok(())
+}
+
+// 2026-11-28：原包先验签，再校验同计数但内容已清理的恢复结果。
+#[cfg(test)]
+#[test]
+fn checksummed_archive_is_validated_before_cleanup() {
+    let mut original = WorkspaceBackup {
+        format: FORMAT.into(), records: vec![], checksum: None, documents: vec![Document {
+            collection: "settings".into(), id: "legacy-import:recovery.drafts".into(),
+            value: json!([{"suiteId": "retired"}, {"id": "ordinary"}]),
+        }],
+    };
+    original.checksum = Some(content_hash(&original));
+    let sanitized = prepare_restore(original.clone()).unwrap();
+    assert_eq!(sanitized.documents[0].value, json!([{"id": "ordinary"}]));
+    assert_ne!(sanitized.checksum, original.checksum);
+    assert!(prepare_restore(sanitized).is_ok());
+    original.documents[0].value = json!([{"suiteId": "changed"}]);
+    assert!(prepare_restore(original).is_err());
 }

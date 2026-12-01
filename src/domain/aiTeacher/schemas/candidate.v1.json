@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Teacher candidate v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "maxItems": 64
+    },
+    "weaknesses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Weakness"
+      },
+      "maxItems": 64
+    }
+  },
+  "required": [
+    "findings",
+    "weaknesses"
+  ],
+  "$defs": {
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "kind": {
+          "enum": [
+            "inference",
+            "hypothesis",
+            "insufficient"
+          ]
+        },
+        "valence": {
+          "enum": [
+            "strength",
+            "weakness",
+            "neutral"
+          ]
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "questionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "verifyBy": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 3000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "valence",
+        "statement",
+        "questionIds",
+        "evidenceIds",
+        "verifyBy"
+      ]
+    },
+    "Weakness": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "questionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "reliability": {
+          "enum": [
+            "supported",
+            "tentative"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "questionId",
+        "findingId",
+        "reliability"
+      ]
+    }
+  }
+}

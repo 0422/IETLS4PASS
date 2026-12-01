@@ -227,10 +227,18 @@ svg { flex: none; }
 .notice { background: var(--accent-light); border: 1px solid var(--border); border-radius: 8px; padding: 10px 13px; margin-block: 0 15px; overflow-wrap: anywhere; }
 .notice.danger { color: var(--danger); background: var(--danger-light); }
 /* 2026-11-23：资源路径可换行，目录操作在宽窗口右对齐。 */
-.resource-directory-list { padding: 0; margin: 0; list-style: none; }
-.resource-directory-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding-block: 10px; }
-.resource-directory-row + .resource-directory-row { border-top: 1px solid var(--border); }
+/* 2026-12-01：资源目录改为左侧选择、右侧地址和操作同一行。 */
+.resource-directories > h2 { margin-bottom: 0; }
+.resource-directory-control { display: grid; grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr) max-content; align-items: center; gap: 8px 16px; flex: 1 1 36rem; min-width: 0; }
+.resource-directories select.resource-directory-select { margin-left: 0; max-width: 14rem; }
+.resource-directory-detail { min-width: 0; }
 .resource-directory-path { overflow-wrap: anywhere; }
+.resource-directory-note { font-size: .8rem; overflow-wrap: anywhere; }
+.resource-directory-actions { flex-wrap: nowrap; justify-content: flex-end; }
+@media (max-width: 770px) {
+  .resource-directory-control { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .resource-directory-actions { justify-content: flex-start; }
+}
 .preview-note { font-size: .83rem; }
 .empty { color: var(--muted); padding: 24px 18px; text-align: center; }
 .empty svg { display: block; margin: 0 auto 9px; }
@@ -238,12 +246,14 @@ svg { flex: none; }
 .filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .filter-bar label, label.filter-bar { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 /* 2026-11-20：大作文两组筛选按可用宽度换行，选中状态沿用应用主题。 */
-.writing-filters { display: grid; gap: 9px; margin-bottom: 16px; }
-.writing-filter-group { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; }
-.writing-filter-group > span { padding-block: 6px; color: var(--muted); }
-.writing-filter-options { display: flex; flex-wrap: wrap; gap: 6px; }
-.writing-filter-options .button { min-width: 64px; min-height: 32px; padding: 4px 10px; }
-.writing-filter-options .button[aria-pressed="true"] { color: var(--link); background: var(--accent-light); border-color: var(--focus); }
+/* 2026-12-01：写作和口语题库共用横向筛选按钮组，数目贴在按钮行右侧。 */
+.filter-groups { display: grid; gap: 9px; margin-bottom: 16px; }
+.filter-group { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; }
+.filter-group > span { padding-block: 6px; color: var(--muted); }
+.filter-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-options .button { min-width: 64px; min-height: 32px; padding: 4px 10px; }
+.filter-options .button[aria-pressed="true"] { color: var(--link); background: var(--accent-light); border-color: var(--focus); }
+.filter-options .filter-count { align-self: center; margin-block: 0; margin-inline-start: auto; white-space: nowrap; }
 /* 2026-11-21：写作列表保留题面摘要，分类和操作集中在右侧。 */
 .writing-catalog th:first-child { width: 62%; }
 .writing-question-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); margin-top: 3px; }
@@ -265,6 +275,28 @@ svg { flex: none; }
 .writing-answer-footer .writing-word-count { margin-block-start: 0; margin-inline-start: auto; align-self: center; }
 .writing-examples article + article { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
 .writing-plain-text { white-space: pre-wrap; }
+/* 2026-12-01：按题查看已提交作文，沿用题库卡片的边框和底色。 */
+.writing-history { display: grid; gap: 8px; align-content: start; }
+.writing-history-item { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.writing-history-item summary { padding: 8px 11px; cursor: pointer; color: var(--muted); }
+.writing-history-item summary span { margin-inline-end: 14px; }
+.writing-history-item summary span:first-child { color: var(--text); font-weight: 600; }
+.writing-history-item[open] summary { border-bottom: 1px solid var(--border); }
+.writing-history-answer { padding: 10px 11px 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+/* 2026-12-01：题面、作答/范文和 AI 分析三栏并排，相邻两栏之间的分隔条可拖拽改宽。 */
+.writing-paper { display: flex; align-items: stretch; gap: 0; min-width: 0; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+.writing-paper > .paper-column { flex: 1 1 0; min-width: 230px; height: auto; min-height: 0; }
+.writing-pane-splitter { flex: 0 0 9px; position: relative; cursor: col-resize; touch-action: none; background: transparent; }
+.writing-pane-splitter::before { content: ""; position: absolute; inset-block: 8px; inset-inline-start: 4px; width: 1px; background: var(--border); }
+.writing-pane-splitter:hover::before, .writing-pane-splitter:focus-visible::before { width: 2px; background: var(--focus); }
+.writing-pane-splitter:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* 2026-12-01：AI 分析区沿用正文字体，标题和操作固定在面板顶部。 */
+.writing-analysis-pane { font-family: inherit; }
+.writing-analysis { display: flex; flex-direction: column; gap: 8px; }
+.writing-analysis > .course-note-markdown { overflow: visible; font-size: .95rem; }
+.writing-analysis-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.writing-analysis .writing-analysis-heading h3 { margin: 0; }
+.writing-analysis-meta { font-size: .82rem; }
 select, input:not([type="checkbox"], [type="radio"], [type="file"]), textarea { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 6px 8px; }
 select { min-height: 34px; max-width: 100%; }
 .search-field { border: 1px solid var(--border); background: var(--surface); border-radius: 7px; padding-left: 9px; min-width: 180px; flex: 1 1 220px; }
@@ -287,6 +319,9 @@ thead th { white-space: nowrap; color: var(--muted); font-weight: 650; backgroun
 tbody tr:last-child > * { border-bottom: 0; }
 tbody tr:hover { background: var(--surface-muted); }
 .category { display: inline-block; padding: 2px 6px; border-radius: 5px; background: var(--accent-light); font-weight: 650; }
+/* 2026-11-29：口语题库按话题显示练习状态，状态保持单行。 */
+.speaking-state { white-space: nowrap; }
+.speaking-state.running { color: var(--link); font-weight: 650; }
 .exam-link { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .exam-link svg { color: var(--muted); }
 /* 2026-11-23：成绩保持单行，历史浮层独立滚动，不改变题库布局。 */
@@ -297,13 +332,15 @@ tbody tr:hover { background: var(--surface-muted); }
 .reading-score-dialog .section-heading h2, .activity .section-heading h2 { margin-bottom: 0; }
 /* 2026-11-23：四科数字和进度对应四列，学习活动单独占整行。 */
 .study-overview { display: grid; gap: 16px; }
-/* 2026-11-27：练习经验使用总览中的折叠卡片。 */
-.study-experience > summary { font-size: 1.06rem; font-weight: 680; }
-.study-experience > p { margin-block-start: 10px; }
-/* 2026-11-27：学习成就的标题和解锁计数同排，展开后显示徽章。 */
-.study-achievements > summary { display: flex; align-items: center; gap: 8px; list-style: none; font-size: 1.06rem; font-weight: 680; }
+/* 2026-11-29：学习成就标题、分类切换和解锁计数同排，分类按钮居中。 */
+.study-achievements > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; list-style: none; font-size: 1.06rem; font-weight: 680; }
 .study-achievements > summary::-webkit-details-marker { display: none; }
-.study-achievements > summary small { margin-inline-start: auto; color: var(--muted); font-size: .85rem; font-weight: 500; white-space: nowrap; }
+.study-achievements-title { justify-self: start; display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.study-achievements-tabs { justify-self: center; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+.study-achievement-tab { min-height: 26px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font-size: .8rem; font-weight: 500; }
+.study-achievement-tab:hover { border-color: var(--focus); }
+.study-achievement-tab[aria-pressed="true"] { background: var(--accent-light); border-color: var(--focus); color: var(--link); font-weight: 650; }
+.study-achievements > summary small { justify-self: end; color: var(--muted); font-size: .85rem; font-weight: 500; white-space: nowrap; }
 .study-achievements[open] .study-achievements-chevron { transform: rotate(90deg); }
 .study-achievements > .milestone-list { margin-block-start: 13px; }
 /* 2026-11-27：指标随正文实际宽度换列，标题和数值保持单行。 */
@@ -323,14 +360,25 @@ tbody tr:hover { background: var(--surface-muted); }
 }
 /* 2026-11-19：让成就进度随工作区宽度自动换行。 */
 .milestone-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(133px, 1fr)); gap: 10px; }
+/* 2026-12-01：听力成就按次数、场景、套题和得分分行展示。 */
+.milestone-rows { display: grid; gap: 16px; margin-block-start: 13px; }
+.milestone-row { display: grid; gap: 8px; }
+.milestone-row h3 { margin: 0; font-size: .82rem; font-weight: 650; color: var(--muted); }
+.milestone-row .milestone-list { margin-block-start: 0; }
 .milestone { display: grid; gap: 6px; background: var(--surface-muted); border-radius: 6px; padding: 8px 10px; }
 .milestone span { color: var(--muted); font-size: .78rem; }
 .milestone small { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); }
+/* 2026-11-28：总览成就的状态在浅色和深色主题下均可辨识。 */
+.milestone.milestone-unlocked { border: 1px solid var(--accent); border-inline-start: 4px solid var(--accent); background: var(--accent-light); }
+.milestone-unlocked small { color: var(--correct-answer); font-weight: 650; }
+.milestone.milestone-locked { border: 1px dashed var(--border); background: var(--surface-muted); }
+.milestone-locked b { color: var(--muted); font-weight: 550; }
 /* 2026-11-23：按自然周展示活动，窄窗口只让热力图横向滚动。 */
 .activity-toolbar { position: relative; }
 .activity-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .activity-calendar-block + .activity-calendar-block { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
-.activity-calendar-caption { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: .88rem; }
+/* 2026-12-01：提交次数跟在「学习活动」标题右侧，弱化字重。 */
+.activity-total { font-size: .8125rem; font-weight: 400; }
 .activity-calendar-scroll { overflow-x: auto; padding-block: 7px 4px; }
 .heatmap {
   display: grid;
@@ -433,6 +481,53 @@ tbody tr:hover { background: var(--surface-muted); }
 ::highlight(listening-question-text) { background-color: #ffe48e; color: #29313a; }
 /* 2026-11-27：精听使用独立的手动高亮，兼容播放中的句子标记。 */
 ::highlight(listening-transcript-text) { background-color: #ffe48e; color: #29313a; }
+/* 2026-11-28：听力解析沿用题面与原文的高亮样式。 */
+::highlight(listening-explanation-text) { background-color: #ffe48e; color: #29313a; }
+
+.listening-review-options { grid-column: 1 / -1; font-size: .92em; opacity: .86; }
+.listening-mark-list, .teacher-mark, .teacher-evidence, .teacher-confirm {
+  margin: 8px 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 9px;
+}
+.listening-mark-list summary, .teacher-mark summary, .teacher-evidence summary { cursor: pointer; }
+/* 2026-11-29：高亮说明在折叠块内直接可见，摘要也显示一小段。 */
+.listening-mark-note { margin-block: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.listening-mark-summary-note { color: var(--muted); font-weight: 500; }
+.listening-mark-list fieldset, .teacher-scope { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 9px; }
+.listening-mark-list fieldset label, .teacher-scope > label { display: inline-flex; align-items: center; gap: 6px; margin: 5px 12px 5px 0; }
+.listening-mark-list textarea { display: block; width: 100%; margin: 8px 0; }
+.listening-teacher-panel { margin-block: 12px; }
+/* 2026-11-29：AI 面板拆成数据选择和分析结果两块，结果直接在面板内展开。 */
+.listening-teacher-result { margin-block: 12px; }
+/* 2026-11-29：AI 面板嵌入右侧栏时纵向排列两个内容块，不再套卡片边框。 */
+.listening-analysis-pane { gap: 14px; }
+.listening-teacher-embedded { margin: 0; padding: 0; border: 0; background: none; }
+.listening-teacher-embedded + .listening-teacher-embedded { border-top: 1px solid var(--border); padding-top: 14px; }
+.listening-teacher-embedded .teacher-scope { margin: 0; padding: 0; border: 0; }
+.listening-teacher-tokens { margin-inline-start: auto; font-size: .8rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.teacher-scope-options { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-block: 6px 10px; }
+.teacher-scope-options label { display: inline-flex; align-items: center; gap: 6px; }
+.listening-report-inline { display: grid; gap: 12px; }
+.listening-report-inline h3 { margin: 0 0 6px; }
+.listening-report-inline ul, .listening-report-inline ol { margin: 0; padding-inline-start: 20px; display: grid; gap: 6px; }
+.listening-report-inline p { margin-block: 3px; }
+.listening-report-inline small { display: block; color: var(--muted); }
+.listening-highlight-teaching { margin-block: 6px; }
+.listening-teacher-report { display: grid; gap: 14px; max-width: 1320px; margin-inline: auto; }
+.listening-teacher-report h2, .listening-teacher-panel h2 { margin: 0; }
+.teacher-state { display: inline-block; padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: .88rem; }
+.teacher-action-bar, .teacher-scope > .table-actions { margin-top: 10px; }
+/* 2026-11-29：分析按钮移到“使用数据”标题行右侧。 */
+.listening-analysis-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 2026-11-29：薄弱项放在结果顶部并突出显示。 */
+.listening-weakness-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 8px; background: var(--accent-light); color: var(--link); font-weight: 650; }
+.listening-weakness-tags span { font-size: .82rem; color: var(--muted); }
+.listening-weakness-tags b { font-weight: 700; }
+.teacher-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 15px; }
+.teacher-facts dd { margin: 0; overflow-wrap: anywhere; }
+.teacher-finding { margin-block: 10px; }
+.teacher-evidence-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.teacher-prompt-revisions { overflow-wrap: anywhere; }
+.teacher-evidence audio { max-width: 100%; }
 .question-navigation button.marked { border-color: var(--focus); box-shadow: inset 0 -2px 0 var(--focus); }
 .question-navigation button[aria-current] { outline: 1px solid var(--focus); }
 /* 2026-11-21：按正文实际宽度安排答题栏，紧凑窗口将进度和题号放到下一行。 */
@@ -494,13 +589,10 @@ tbody tr:hover { background: var(--surface-muted); }
 /* 2026-11-27：总分和答案对比标题同排。 */
 .answer-review-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .answer-review-heading h2 { margin: 0; }
-.listening-compare-score { color: var(--correct-answer); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.review summary, .legacy-data summary { font-weight: 650; color: var(--link); }
+.review summary { font-weight: 650; color: var(--link); }
 .review p { white-space: pre-wrap; margin-block: 8px; }
 .explanation-list, .passage-notes { margin-top: 13px; }
 .explanation-list details { padding: 8px 0; border-bottom: 1px solid var(--border); }
-.legacy-data { margin-top: 12px; }
-.legacy-data pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .flashcard { max-width: 700px; display: grid; justify-items: center; gap: 12px; padding: 30px; text-align: center; }
 .flashcard h2 { font-size: 2rem; margin: 0; }
 .flashcard-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
@@ -560,12 +652,14 @@ tbody tr:hover { background: var(--surface-muted); }
   .course-note-editor { min-height: 16rem; }
 }
 /* 2026-11-20：分页在列表底部占固定位置，较窄时页码文字可换行。 */
-.vocabulary-pagination { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--border); padding: 8px 2px 0; text-align: center; }
-.vocabulary-pagination .button { min-height: 32px; padding: 4px 7px; }
+.pagination, .vocabulary-pagination { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--border); padding: 8px 2px 0; text-align: center; }
+.pagination .button, .vocabulary-pagination .button { min-height: 32px; padding: 4px 7px; }
 /* 2026-11-20：页码输入置于两个翻页按钮之间，窄列表中页码文字可换行。 */
-.vocabulary-page-jump { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; min-width: 0; gap: 2px 4px; color: var(--muted); font-size: .8125rem; }
-.vocabulary-page-jump input[type="text"] { min-width: 38px; max-width: 100%; min-height: 32px; padding: 3px 4px; text-align: center; font-variant-numeric: tabular-nums; }
-.vocabulary-page-jump > span { white-space: nowrap; }
+.pagination-jump, .vocabulary-page-jump { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; min-width: 0; gap: 2px 4px; color: var(--muted); font-size: .8125rem; }
+.pagination-jump input[type="text"], .vocabulary-page-jump input[type="text"] { min-width: 38px; max-width: 100%; min-height: 32px; padding: 3px 4px; text-align: center; font-variant-numeric: tabular-nums; }
+.pagination-jump > span, .vocabulary-page-jump > span { white-space: nowrap; }
+/* 2026-12-01：表格卡片里的分页与边框保持同宽，文字不贴边。 */
+.card > .pagination { padding: 8px 12px; }
 .vocabulary-detail h2 { overflow-wrap: anywhere; }
 .vocabulary-word-fields, .vocabulary-edit-form { display: grid; gap: 12px; }
 .vocabulary-word-fields { margin: 0; }
@@ -659,8 +753,10 @@ tbody tr:hover { background: var(--surface-muted); }
 .listening-book-heading th { background: var(--surface-muted); font-weight: 650; }
 .listening-catalog tbody + tbody .listening-book-heading th { border-top: 1px solid var(--border); }
 .listening-catalog td:first-child small { display: block; color: var(--muted); margin-top: 3px; }
+/* 2026-11-29：题型列按摘要长度占位，同一节的题型同行显示。 */
+.listening-question-types { width: 1%; white-space: nowrap; }
 .listening-result { font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* 2026-11-20：三项操作保持同行，缺资料的操作保留位置和悬停提示。 */
+/* 2026-11-29：答题和查看两项操作保持同行，缺资料的入口保留位置和悬停提示。 */
 .listening-row-actions { flex-wrap: nowrap; gap: 6px; }
 .listening-row-actions .button { min-height: 33px; padding: 4px 8px; }
 .listening-unavailable-action { display: inline-flex; }
@@ -681,16 +777,54 @@ tbody tr:hover { background: var(--surface-muted); }
 .listening-attempt-player { gap: 8px 12px; margin-block-start: 0; }
 .listening-attempt-title { overflow-wrap: anywhere; }
 .listening-attempt-player .listening-track { flex-basis: 180px; }
+/* 2026-12-01：9988 页面按窗口高度排布，列表可用高度决定每页条数。 */
+.answer-word-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.answer-word-page > .study-view-tabs,
+.answer-word-page > .answer-word-toolbar { flex: none; }
+/* 2026-12-01：章节和播放条并排，窄窗口再换成两行。 */
+.answer-word-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+.answer-word-toolbar .listening-books { flex: 0 1 auto; margin-bottom: 0; }
+.answer-word-toolbar .listening-player { flex: 1 1 420px; margin: 0; }
+.card.answer-word-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.answer-word-list { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.answer-word-card > .pagination { flex: none; }
+/* 2026-12-01：9988 音频列表标记当前音轨，操作列只占按钮宽度。 */
+.answer-word-tracks td:last-child { width: 1%; white-space: nowrap; text-align: end; }
+.answer-word-tracks tr[aria-current="true"] td { background: var(--accent-light); }
+/* 2026-12-01：9988 训练列表与听写输入的列宽、货币前缀和当前行。 */
+.answer-word-count { width: 1%; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.answer-word-actions { width: 1%; white-space: nowrap; }
+.answer-word-actions .button { margin-left: 6px; }
+.dictation-row-number { width: 1%; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dictation-answer { display: flex; align-items: center; gap: 4px; }
+.dictation-answer input { width: 100%; }
+.dictation-currency { flex: none; color: var(--muted); }
+.dictation-text { width: 1%; white-space: nowrap; }
+.dictation-result { width: 1%; text-align: end; }
+.dictation-table tr[aria-current="true"] td { background: var(--accent-light); }
+/* 2026-12-01：听写记录里复盘轮次缩进显示。 */
+.answer-word-history-replay { padding-inline-start: 30px; color: var(--muted); }
+.answer-word-history-time { width: 1%; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dictation-result .text-button { margin-inline-start: 6px; }
 .listening-attempt-player .listening-player-actions { margin-inline-start: auto; justify-content: flex-end; }
 .listening-attempt-time { border-inline-start: 1px solid var(--border); padding-inline-start: 8px; white-space: nowrap; }
 /* 2026-11-23：紧凑的题面高亮工具栏固定在听力题目滚动区上方。 */
-/* 2026-11-27：高亮和精听共用工具栏，分栏后让题目和原文分别滚动。 */
-.listening-question-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block-end: 8px; }
-.listening-intensive-toggle { margin-inline-start: auto; }
-.listening-question-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 12px; min-width: 0; }
-.listening-question-layout.with-intensive { grid-template-columns: minmax(0, 3fr) minmax(255px, 2fr); }
+/* 2026-11-29：工具栏左右分组，交卷得分居中显示，解析和精听按钮靠右。 */
+.listening-question-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; margin-block-end: 8px; }
+.listening-question-toolbar > .listening-question-toolbar-leading { justify-self: start; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.listening-toolbar-score { justify-self: center; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.listening-toolbar-score b { color: var(--correct-answer); font-size: 1.02rem; }
+.listening-question-toolbar-actions { justify-self: end; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* 2026-11-29：题面和多个侧栏内容块横向排列，内容块之间可拖拽改宽。 */
+.listening-question-layout { display: flex; align-items: stretch; gap: 0; min-width: 0; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+.listening-question-content { flex: 1 1 0; min-width: 320px; min-height: 0; overflow: auto; }
+.listening-pane-column { flex: 1 1 0; min-width: 240px; min-height: 0; display: flex; }
+.listening-pane-column > .listening-intensive-pane { flex: 1; min-width: 0; min-height: 0; }
+.listening-pane-splitter { flex: 0 0 9px; position: relative; cursor: col-resize; touch-action: none; background: transparent; }
+.listening-pane-splitter::before { content: ""; position: absolute; inset-block: 8px; inset-inline-start: 4px; width: 1px; background: var(--border); }
+.listening-pane-splitter:hover::before, .listening-pane-splitter:focus-visible::before { width: 2px; background: var(--focus); }
+.listening-pane-splitter:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .listening-question-content, .listening-intensive-pane { min-height: 0; min-width: 0; }
-.listening-question-content { overflow: auto; }
 .listening-question-content > :is(.local-listening-paper, .listening-questions) { margin-block-start: 0; }
 .listening-question-content .local-listening-paper .paper-column { height: auto; min-height: 0; max-height: none; }
 /* 2026-11-27：交卷后的输入值和已选选项保留红绿文字，包括禁用状态的原题控件。 */
@@ -718,7 +852,23 @@ tbody tr:hover { background: var(--surface-muted); }
   -webkit-text-fill-color: var(--answer-feedback-color);
 }
 .listening-intensive-pane { padding: 12px; display: flex; flex-direction: column; overflow: auto; }
-.listening-intensive-toggle { min-height: 32px; padding: 4px 10px; }
+.listening-pane-toggle { min-height: 32px; padding: 4px 10px; }
+/* 2026-11-29：多个内容块可同时展开，用选中态标出当前打开的按钮。 */
+.listening-pane-toggle[aria-expanded="true"] { background: var(--accent-light); border-color: var(--focus); color: var(--link); font-weight: 650; }
+/* 2026-11-29：标准答案放在独立内容框内，解析在右侧栏展示。 */
+.listening-review { display: grid; gap: 10px; margin-block: 12px; }
+.listening-answer-key { display: grid; gap: 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+.listening-answer-key-title { margin: 0; color: var(--muted); font-size: .84rem; font-weight: 650; }
+.listening-answer-key-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.listening-answer-key-item { display: inline-flex; align-items: baseline; gap: 5px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.listening-answer-key-item b { color: var(--muted); font-size: .84rem; font-weight: 650; }
+.listening-answer-key-item.correct { border-color: var(--correct-answer); background: var(--correct-answer-bg); color: var(--correct-answer); }
+.listening-answer-key-item.incorrect { border-color: var(--incorrect-answer); background: var(--incorrect-answer-bg); color: var(--incorrect-answer); }
+.listening-answer-key-item.unanswered { color: var(--muted); }
+.listening-pane-title { margin: 0 0 8px; color: var(--link); font-size: .95rem; font-weight: 650; }
+.listening-explanation-body { display: grid; gap: 8px; }
+.listening-explanation-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.listening-explanation-label { margin-inline-end: 6px; color: var(--muted); white-space: nowrap; }
 /* 2026-11-27：精听进度和时间一排，音量、语速和循环播放紧凑排列。 */
 .listening-player-compact { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0 0 8px; padding: 8px; }
 .listening-player-compact .listening-player-actions { flex-wrap: nowrap; gap: 6px; }
@@ -728,6 +878,18 @@ tbody tr:hover { background: var(--surface-muted); }
 .listening-player-compact select { padding: 2px 4px; }
 .listening-player-compact input[type="checkbox"] { vertical-align: middle; }
 .listening-intensive-pane .listening-transcript { flex: 1 0 140px; max-height: none; }
+/* 2026-11-29：精听上下两块各自滚动，高亮汇总最多占页面高度一半。 */
+.listening-transcript-pane { overflow: hidden; }
+.listening-transcript-pane > .listening-transcript { flex: 1 1 0; min-height: 140px; max-height: none; overflow: auto; }
+.listening-transcript-pane > .listening-mark-list[open] { max-height: 50%; overflow: auto; }
+.listening-transcript-pane > .listening-mark-list > summary { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.listening-mark-group + .listening-mark-group { margin-block-start: 12px; }
+.listening-mark-group-title { margin: 6px 0; font-size: .86rem; color: var(--muted); }
+/* 2026-11-29：题干高亮说明弹窗。 */
+.listening-note-backdrop { position: fixed; inset: 0; z-index: 130; display: grid; place-items: center; padding: 20px; background: rgb(17 35 46 / 30%); }
+.listening-note-dialog { width: min(420px, 100%); display: grid; gap: 10px; padding: 18px; }
+.listening-note-dialog h2 { margin: 0; }
+.listening-note-dialog input { width: 100%; }
 .listening-annotation-actions .button { min-height: 32px; padding: 4px 10px; }
 .listening-media { margin-block: 8px 12px; }
 .listening-media:empty { display: none; }
@@ -738,6 +900,12 @@ tbody tr:hover { background: var(--surface-muted); }
 .listening-transcript button { width: 100%; display: flex; align-items: baseline; gap: 12px; text-align: start; }
 /* 2026-11-27：原文可选中后手动高亮，同时保留点击句子的定位行为。 */
 .listening-transcript button { user-select: text; }
+/* 2026-11-29：高亮说明插在原句下方，向下推开内容，不用浮层遮挡原文。 */
+.listening-transcript li.listening-annotation-editor { list-style: none; display: grid; gap: 8px; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--focus); border-radius: 8px; background: var(--surface); }
+.listening-annotation-editor-title { font-weight: 650; color: var(--link); }
+.listening-annotation-editor input { width: 100%; }
+.listening-annotation-editor .table-actions { margin: 0; }
+.listening-annotation-editor small { overflow-wrap: anywhere; }
 .listening-question-text { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 2026-11-20：听力导出的选择题和地图匹配使用原题号，选项与答案控件清晰对齐。 */
 .listening-export-choices { display: grid; gap: 5px; }
@@ -750,20 +918,42 @@ tbody tr:hover { background: var(--surface-muted); }
 .speaking-detail-heading { justify-content: flex-start; gap: 6px 14px; }
 .speaking-detail-heading h1 { font-size: 1.16rem; letter-spacing: 0; overflow-wrap: anywhere; }
 /* 2026-11-19：口语题卡保留题源换行，问题按原顺序编号。 */
-/* 2026-11-21：考官播报、题卡和回答记录共用单栏口语练习区。 */
+/* 2026-11-21：考官播报、题目和回答记录共用口语练习区。 */
+/* 2026-11-29：状态、开始/结束操作和 AI 分析排在同一行，空间不足时才换行。 */
 .exercise-page > .speaking-practice { display: flex; flex-direction: column; gap: 12px; flex: 1 0 310px; min-height: 0; }
-.speaking-toolbar, .speaking-pace { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
-.speaking-toolbar { justify-content: space-between; }
-.speaking-toolbar select { max-width: 15rem; }
+.speaking-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.speaking-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.speaking-status select { max-width: 15rem; }
+.speaking-pace { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+/* 2026-11-29：结束练习和 AI 分析固定在右侧，分析按钮展开时高亮。 */
+.speaking-toolbar-end { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin-inline-start: auto; }
+.speaking-analysis-toggle[aria-expanded="true"] { background: var(--accent-light); border-color: var(--focus); color: var(--link); font-weight: 650; }
 .speaking-practice > .notice { margin-block: 0; }
-.speaking-cue, .speaking-reference { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; }
-.speaking-cue { max-height: 26vh; overflow: auto; background: var(--surface-muted); }
-.speaking-cue h3, .speaking-reference h3 { margin-bottom: 4px; }
-.speaking-cue p, .speaking-reference p { white-space: pre-wrap; }
-.speaking-reference summary { color: var(--muted); font-weight: 620; }
-.speaking-reference-body { max-height: 22vh; overflow: auto; margin-block-start: 7px; }
-.speaking-reference-body > * + * { margin-block-start: 6px; }
-.speaking-reference ol { list-style: decimal; padding-inline-start: 1.6em; }
+/* 2026-11-29：题目内容块始终展开，题卡和参考问题在限定高度内滚动。 */
+.speaking-questions { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; max-height: 26vh; overflow: auto; background: var(--surface-muted); }
+.speaking-questions h3 { margin-bottom: 4px; }
+.speaking-questions > * + * { margin-block-start: 6px; }
+.speaking-questions p { white-space: pre-wrap; }
+.speaking-questions ol { list-style: decimal; padding-inline-start: 1.6em; }
+/* 2026-11-29：左侧对话交互与右侧 AI 分析并排，收起时保持原单栏布局。 */
+.speaking-body { flex: 1 1 0; min-height: 0; display: flex; gap: 12px; }
+.speaking-main { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.speaking-detail { flex: 0 0 clamp(240px, 30%, 380px); min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: auto; padding-inline-start: 12px; border-inline-start: 1px solid var(--border); }
+.speaking-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.speaking-detail-head h2 { margin: 0; color: var(--link); font-size: .98rem; }
+.speaking-detail-hint { font-size: .84rem; }
+.speaking-detail-markdown { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; background: var(--surface-muted); }
+.speaking-detail-markdown .course-note-markdown { overflow: visible; font-size: .9rem; }
+.speaking-detail-again { align-self: flex-start; }
+/* 2026-11-29：Part 1 完成默认轮数后提示继续提问或结束。 */
+.speaking-more { display: grid; gap: 6px; justify-items: start; }
+.speaking-more p { font-size: .86rem; }
+/* 2026-11-29：右侧面板汇总同一话题的多次练习，并折叠展示上一次的分析。 */
+.speaking-attempts { display: grid; gap: 8px; border-block-start: 1px solid var(--border); padding-block-start: 10px; }
+.speaking-attempts h3 { color: var(--muted); font-size: .86rem; }
+.speaking-attempts > p { font-size: .84rem; }
+.speaking-attempt-previous > summary { color: var(--link); font-weight: 620; font-size: .86rem; }
+.speaking-attempt-previous > * + * { margin-block-start: 6px; }
 .speaking-transcript { flex: 1 1 0; min-height: 105px; display: flex; flex-direction: column; gap: 10px; overflow: auto; padding: 3px; }
 /* 2026-11-21：考官和考生的语音条左右分布，文字以独立气泡显示。 */
 .speaking-message { align-self: flex-start; max-width: min(85%, 720px); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-inline: 5px; overflow-wrap: anywhere; }
@@ -805,6 +995,9 @@ tbody tr:hover { background: var(--surface-muted); }
 .speaking-microphone.recording { color: var(--danger); border-color: var(--danger); background: var(--danger-light); }
 @media (max-width: 770px) {
   .speaking-transcript { flex: auto; max-height: 55vh; }
+  /* 2026-11-29：窄窗口把 AI 分析放在回答区下方，去掉纵向分隔线。 */
+  .speaking-body { flex-direction: column; }
+  .speaking-detail { flex: none; overflow: visible; padding-inline-start: 0; padding-block-start: 10px; border-inline-start: 0; border-block-start: 1px solid var(--border); }
 }
 
 @media (max-width: 1040px) {
@@ -826,7 +1019,17 @@ tbody tr:hover { background: var(--surface-muted); }
     border-inline-end: 0;
     border-block-end: 1px solid color-mix(in srgb, var(--border) 80%, var(--text));
   }
-  .listening-question-layout.with-intensive { grid-template-columns: minmax(0, 1fr); }
+  /* 2026-11-29：窄窗口把成就分类按钮换到标题下方并保持居中。 */
+  .study-achievements > summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .study-achievements-tabs { grid-column: 1 / -1; grid-row: 2; }
+  /* 2026-11-29：窄窗口把多个侧栏内容块改为纵向堆叠，隐藏横向分隔条。 */
+  .listening-question-layout { flex-direction: column; overflow: visible; }
+  .listening-pane-splitter { display: none; }
+  .listening-question-content, .listening-pane-column { min-width: 0; }
+  /* 2026-11-29：窄窗口工具栏恢复换行，得分在剩余空间居中。 */
+  .listening-question-toolbar { display: flex; flex-wrap: wrap; }
+  .listening-toolbar-score { flex: 1 1 auto; text-align: center; }
+  .listening-question-toolbar-actions { margin-inline-start: auto; }
   .listening-intensive-pane .listening-transcript { max-height: min(45dvh, 420px); }
   .sidebar-navigation { display: flex; flex-wrap: wrap; gap: 8px 16px; overflow: visible; }
   .sidebar-group { display: flex; flex-wrap: wrap; }
@@ -842,8 +1045,10 @@ tbody tr:hover { background: var(--surface-muted); }
   .reading-paper { grid-template-columns: 1fr; }
   .paper-column { height: auto; min-height: 230px; max-height: 76dvh; }
   /* 2026-11-21：窄视口依次显示两栏，作文输入区保留可用高度。 */
-  .writing-paper { grid-template-rows: auto auto; }
-  .writing-paper .paper-column { height: auto; }
+  /* 2026-12-01：AI 分析在窄视口改为纵向堆叠，隐藏横向分隔条。 */
+  .writing-paper { flex-direction: column; overflow: visible; }
+  .writing-pane-splitter { display: none; }
+  .writing-paper .paper-column { min-width: 0; height: auto; }
 }
 
 /* 2026-11-21：作答和精听的滚动区使用工具栏下方的剩余高度。窗口较矮时保留可操作的最小区域，正文可以继续滚动。 */
@@ -853,11 +1058,74 @@ tbody tr:hover { background: var(--surface-muted); }
   .exercise-page { display: flex; flex-direction: column; flex: 1 0 0; min-height: 0; }
   .exercise-page > * { flex: none; }
   .exercise-page > .back-link { align-self: flex-start; }
-  .exercise-page > :is(.reading-paper, .listening-transcript) { flex: 1 0 250px; min-height: 0; }
+  .exercise-page > :is(.reading-paper, .listening-transcript, .writing-paper) { flex: 1 0 250px; min-height: 0; }
   /* 2026-11-27：听力的题面和精听面板填满顶部工具栏下方的空间。 */
   .exercise-page > .listening-question-layout { flex: 1 0 250px; min-height: 0; }
   .exercise-page > .reading-paper, .exercise-page .local-listening-paper > .reading-paper { grid-template-rows: minmax(0, 1fr); }
   .exercise-page .paper-column { height: auto; min-height: 0; }
   .exercise-page > .listening-transcript { max-height: none; }
   .writing-session .writing-answer { min-height: 0; }
+}
+
+/* 2026-11-29：学习诊断页面。 */
+.diagnosis-page, .training-page { display: grid; gap: 16px; align-content: start; }
+.diagnosis-tabs { display: flex; justify-content: center; gap: 4px; border-bottom: 1px solid var(--border); }
+.diagnosis-tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 18px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font: inherit; }
+.diagnosis-tab.active { color: var(--link); border-bottom-color: var(--focus); font-weight: 650; }
+.diagnosis-tab:is(:hover, :focus-visible) { color: var(--text); }
+.diagnosis-results { padding: 16px; }
+.diagnosis-table-wrap { overflow: auto; }
+.diagnosis-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.diagnosis-table th { text-align: start; color: var(--muted); font-weight: 650; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.diagnosis-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.diagnosis-table tbody tr { cursor: pointer; }
+.diagnosis-table tbody tr:is(:hover, :focus-visible) { background: var(--surface-muted); outline: none; }
+.diagnosis-table td small, .training-table td small { display: block; color: var(--muted); font-size: .78rem; }
+.diagnosis-table td:last-child, .diagnosis-table th:last-child { text-align: end; }
+.diagnosis-modal-backdrop { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; padding: 24px; background: rgb(17 35 46 / 34%); }
+.diagnosis-modal { width: min(760px, 100%); max-height: min(82vh, 900px); display: flex; flex-direction: column; padding: 18px; }
+.diagnosis-modal-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.diagnosis-modal-heading h2 { margin: 0 0 4px; }
+.diagnosis-modal-heading p { margin: 0; }
+.diagnosis-modal-body { overflow: auto; padding-block: 12px; flex: 1; min-height: 0; }
+.diagnosis-modal .table-actions { justify-content: flex-end; }
+.training-section { padding: 16px; }
+.training-heading { flex-wrap: nowrap; gap: 12px; }
+.training-heading-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 auto; }
+.training-heading-title h2 { margin: 0; flex: 0 0 auto; }
+.training-heading-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.training-heading .table-actions { flex: 0 0 auto; flex-wrap: nowrap; }
+@media (max-width: 770px) {
+  .training-heading { flex-wrap: wrap; }
+}
+.training-section .section-heading p { margin: 4px 0 0; }
+.training-summary { display: flex; flex-wrap: wrap; gap: 14px; margin-block: 8px 12px; color: var(--muted); }
+.training-summary b { color: var(--text); }
+.training-new { color: var(--link); font-weight: 650; }
+.training-table tr.training-word-new { background: var(--accent-light); }
+.word-status { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: .76rem; font-weight: 650; }
+.word-status.new { background: var(--focus); color: #fff; }
+.word-status.seen { background: var(--surface-muted); color: var(--muted); }
+.training-flashcard { max-width: 620px; margin-inline: auto; }
+.training-flashcard h2 { overflow-wrap: anywhere; }
+.training-empty { margin: 12px 0 0; }
+/* 2026-11-29：诊断左侧场景筛选、右侧分页表格和场景总体分析。 */
+.diagnosis-layout { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px; align-items: start; }
+.diagnosis-scenes { display: flex; flex-direction: column; gap: 5px; }
+.diagnosis-scenes button { width: 100%; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; font: inherit; font-size: .88rem; text-align: start; }
+.diagnosis-scenes button:is(:hover, :focus-visible) { border-color: var(--focus); }
+.diagnosis-scenes button.active { border-color: var(--focus); background: var(--accent-light); color: var(--link); font-weight: 650; }
+.diagnosis-main { display: grid; gap: 16px; min-width: 0; }
+.diagnosis-results .section-heading { justify-content: flex-end; }
+.diagnosis-scene-analysis .section-heading { justify-content: space-between; flex-wrap: nowrap; }
+.diagnosis-scene-analysis .section-heading p { margin: 0; flex: 1 1 auto; min-width: 0; }
+.diagnosis-scene-analysis .section-heading .button { flex: 0 0 auto; }
+.scene-analysis-saved { margin: 8px 0 0; text-align: end; font-size: .82rem; }
+.diagnosis-results .diagnosis-table-wrap { max-height: calc(50vh - 80px); overflow: auto; }
+.diagnosis-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; color: var(--muted); }
+.diagnosis-scene-analysis { min-height: 180px; }
+.scene-analysis-content { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 770px) {
+  .diagnosis-layout { grid-template-columns: minmax(0, 1fr); }
+  .diagnosis-scenes { flex-direction: row; flex-wrap: wrap; }
 }

@@ -14,11 +14,36 @@ use super::{message, notes::{existing_note, markdown_directory, note_title, revi
 
 pub(crate) const SYSTEM_PROMPT: &str = "system.md";
 pub(crate) const MODEL_TEST_PROMPT: &str = "model-connection-test.md";
+// 2026-12-01：写作批改使用通用文本接口，单独提供可编辑 Prompt 文档。
+pub(crate) const WRITING_COACH: &str = "writing-coach.md";
+// 2026-12-01：写作批改同时发送对应 Task 的评分 Skill 文档，同样按 Prompt 文档管理。
+pub(crate) const WRITING_TASK1_SKILL: &str = "IELTS-Writing-Task1-Skill.md";
+pub(crate) const WRITING_TASK2_SKILL: &str = "IELTS-Writing-Task2-Skill.md";
 // 2026-11-23：干净克隆可编译，内置模板只在本机对应文档缺失时补齐。
-const DEFAULTS: [(&str, &str, &str); 3] = [
+pub(crate) const TEACHER_SYSTEM: &str = "ai-teacher-system.md";
+pub(crate) const TEACHER_REPAIR: &str = "ai-teacher-repair.md";
+pub(crate) const TEACHER_LISTENING: &str = "ai-teacher-listening.md";
+// 2026-11-29：场景总体分析使用通用文本接口，单独提供 Prompt 文档。
+pub(crate) const SCENE_ANALYSIS_PROMPT: &str = "ai-teacher-scene.md";
+// 2026-11-29：详细听力教学 Prompt 配合协议模板会超过旧 24 KiB，统一上限改为 48 KiB。
+pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
+// 2026-11-29：口语回答分析、多次练习对比与考官文档一起在首次取用前补齐。
+// 2026-12-01：两份写作评分 Skill 也随核心文档补齐，安装版首次批改即可读取。
+const CORE_COUNT: usize = 9;
+// 2026-11-28：教师文档沿用原管理页的注册、初始化、编辑与保存。
+const DEFAULTS: [(&str, &str, &str); 12] = [
     (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/system.md")),
     ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking-examiner.md")),
+    ("speaking-coach.md", "雅思口语陪练分析", include_str!("../../default-prompts/speaking-coach.md")),
+    ("speaking-progress.md", "雅思口语多次练习对比", include_str!("../../default-prompts/speaking-progress.md")),
+    (WRITING_COACH, "雅思写作批改", include_str!("../../default-prompts/writing-coach.md")),
+    (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
+    (WRITING_TASK2_SKILL, "雅思写作评分 Skill · Task 2", include_str!("../../default-prompts/IELTS-Writing-Task2-Skill.md")),
     (MODEL_TEST_PROMPT, "AI 模型连接测试", include_str!("../../default-prompts/model-connection-test.md")),
+    (SCENE_ANALYSIS_PROMPT, "雅思听力场景总体分析", include_str!("../../default-prompts/ai-teacher-scene.md")),
+    (TEACHER_SYSTEM, "AI 教师公共系统指令", include_str!("../../default-prompts/ai-teacher-system.md")),
+    (TEACHER_REPAIR, "AI 教师结构修复", include_str!("../../default-prompts/ai-teacher-repair.md")),
+    (TEACHER_LISTENING, "雅思听力 AI 教师", include_str!("../../default-prompts/ai-teacher-listening.md")),
 ];
 
 #[derive(Default)]
@@ -38,14 +63,36 @@ pub struct PromptEntry {
 
 #[derive(Serialize)]
 pub struct PromptDocument {
-    content: String,
-    revision: String,
+    pub(crate) content: String,
+    pub(crate) revision: String,
 }
 
 fn directory(app: &AppHandle) -> CommandResult<PathBuf> {
     let dir = markdown_directory(app, "prompts", true)?;
+    initialize(&dir)?;
+    Ok(dir)
+}
+
+pub(crate) fn initialize(dir: &std::path::Path) -> CommandResult<()> {
+    initialize_entries(dir, &DEFAULTS[..CORE_COUNT])?;
+    initialize_teacher_entries(dir)
+}
+
+// 2026-11-28：直接从交卷页分析也能首次安装模板。安装后缺失文件通过编辑页明确处理。
+pub(crate) fn initialize_teacher_entries(dir: &std::path::Path) -> CommandResult<()> {
+    let marker = dir.join(".ai-teacher-prompts-v1");
+    if marker.try_exists().map_err(message)? { return Ok(()); }
+    initialize_entries(dir, &DEFAULTS[CORE_COUNT..])?;
+    match OpenOptions::new().write(true).create_new(true).open(marker) {
+        Ok(file) => file.sync_all().map_err(message),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(message(error)),
+    }
+}
+
+fn initialize_entries(dir: &std::path::Path, defaults: &[(&str, &str, &str)]) -> CommandResult<()> {
     // 2026-11-22：安装版首次使用时复制默认文档，已有本地修改优先。
-    for (id, _, seed) in DEFAULTS {
+    for (id, _, seed) in defaults {
         let path = dir.join(id);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
@@ -60,13 +107,18 @@ fn directory(app: &AppHandle) -> CommandResult<PathBuf> {
             Err(error) => return Err(message(error)),
         }
     }
-    Ok(dir)
+    Ok(())
 }
 
 #[tauri::command]
 pub fn list_prompt_documents(app: AppHandle, prompts: State<'_, PromptDocuments>) -> CommandResult<Vec<PromptEntry>> {
     let _lock = prompts.lock()?;
     let dir = directory(&app)?;
+    list_prompt_at(&dir)
+}
+
+// 2026-11-28：复用设置页实际的列表逻辑检验默认文档注册。
+pub(crate) fn list_prompt_at(dir: &std::path::Path) -> CommandResult<Vec<PromptEntry>> {
     let mut items = Vec::new();
     for entry in fs::read_dir(dir).map_err(message)? {
         let entry = entry.map_err(message)?;
@@ -98,17 +150,22 @@ pub fn save_prompt_document(
 ) -> CommandResult<PromptDocument> {
     let _lock = prompts.lock()?;
     let dir = directory(&app)?;
-    let path = existing_note(&dir, &id)?;
+    save_prompt_at(&dir, &id, &content, &expected_revision)
+}
+
+// 2026-11-28：设置页和隔离测试走同一保存及版本校验。
+pub(crate) fn save_prompt_at(dir: &std::path::Path, id: &str, content: &str, expected_revision: &str) -> CommandResult<PromptDocument> {
+    let path = existing_note(dir, id)?;
     let original = fs::read_to_string(&path).map_err(message)?;
     if revision(&original) != expected_revision {
         return Err("文档已在外部修改。请复制当前编辑内容后重新打开文档。".into());
     }
-    write_markdown(&dir, &path, &content)?;
-    Ok(PromptDocument { revision: revision(&content), content })
+    write_markdown(dir, &path, content)?;
+    Ok(PromptDocument { revision: revision(content), content: content.to_owned() })
 }
 
 // 2026-11-22：一次渲染只处理模板中的变量，变量值中的大括号保留为原始数据。
-fn render(content: &str, variables: &BTreeMap<String, String>) -> CommandResult<String> {
+pub(crate) fn render(content: &str, variables: &BTreeMap<String, String>) -> CommandResult<String> {
     let mut output = String::new();
     let mut remaining = content.trim_start_matches('\u{feff}');
     while let Some((before, after)) = remaining.split_once("{{") {
@@ -135,13 +192,42 @@ fn render(content: &str, variables: &BTreeMap<String, String>) -> CommandResult<
     Ok(output)
 }
 
+// 2026-11-28：执行任务只读取用户当前有效文件。缺失文件不会在任务内重建。
+pub(crate) fn read_listening_templates(app: &AppHandle, prompts: &PromptDocuments) -> CommandResult<[PromptDocument; 3]> {
+    let _lock = prompts.lock()?;
+    let dir = markdown_directory(app, "prompts", true)?;
+    initialize_teacher_entries(&dir)?;
+    listening_templates_at(&dir)
+}
+
+#[cfg(test)]
+pub(crate) fn teacher_templates_at(dir: &std::path::Path) -> CommandResult<[PromptDocument; 2]> {
+    Ok([load_template(dir,TEACHER_SYSTEM)?,load_template(dir,TEACHER_REPAIR)?])
+}
+
+pub(crate) fn listening_templates_at(dir:&std::path::Path)->CommandResult<[PromptDocument;3]>{
+    Ok([load_template(dir,TEACHER_SYSTEM)?,load_template(dir,TEACHER_REPAIR)?,load_template(dir,TEACHER_LISTENING)?])
+}
+
+fn load_template(dir:&std::path::Path,id:&str)->CommandResult<PromptDocument>{
+        let path = existing_note(dir, id).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
+        let content = fs::read_to_string(path).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
+        if content.trim().is_empty() || content.len() > MAX_PROMPT_BYTES {
+            return Err(format!("Prompt 文档 {id} 为空或超过 48 KiB 上限（当前 {} 字节）。", content.len()));
+        }
+        Ok(PromptDocument { revision: revision(&content), content })
+}
+
 // 2026-11-22：按业务提供的文档顺序合并。编辑和取用持同一把锁，网络请求使用读取后的快照。
 pub(crate) fn compose<'a>(
     app: &AppHandle, prompts: &PromptDocuments, ids: impl IntoIterator<Item = &'a str>,
     variables: &BTreeMap<String, String>,
 ) -> CommandResult<String> {
     let _lock = prompts.lock()?;
-    let dir = directory(app)?;
+    let dir = markdown_directory(app, "prompts", true)?;
+    // 2026-11-28：原有考官读取不依赖教师文档初始化。
+    // 2026-11-29：口语考官和回答分析都在此补齐，缺文件时给出明确的读取错误。
+    initialize_entries(&dir, &DEFAULTS[..CORE_COUNT])?;
     let mut seen = HashSet::new();
     let mut sections = Vec::new();
     for id in ids {

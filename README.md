@@ -22,7 +22,7 @@ pnpm tauri dev
 
 `pnpm tauri dev` 会启动桌面窗口和 `127.0.0.1:1422` 的前端开发服务。`pnpm dev` 用于浏览器预览。题库目录管理、SQLite 保存和 AI 调用在桌面版使用。
 
-生成 Windows 安装程序可执行 `pnpm tauri build`。NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`。构建无需自备题库或 Kokoro 模型文件。构建时已准备的阅读和词汇目录，以及完整的 Kokoro 模型，可随应用打包。
+生成 Windows 安装程序可执行 `pnpm tauri build`。NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`。构建无需自备题库或 Kokoro 模型文件。构建时已准备的阅读和词汇目录，以及完整的 Kokoro 模型，可随应用打包。只取单文件 exe 可用 `pnpm tauri build --no-bundle`；发布流程细节与 iPhone 端移植的约束、改造清单见 [打包与 iOS 运行](docs/packaging-and-ios.md)。
 
 ## 准备题库和本地资源
 
@@ -35,6 +35,7 @@ Git 仓库中的 `data/` 和 `resource/` 仅保留目录占位。把已整理的
 | 口语 | `data/speaking/` | 按 Part 1、2、3 保存 UTF-8 JSON。使用 `ietls4pass-speaking-v1` 格式，每个话题填写 ID、分类、标题，以及问题列表或 Part 2 题卡。 |
 | 写作 | `data/writing/` | 在 `Task 1/` 和 `Task 2/` 的分类子目录放题目 JSON。`meta` 提供题号、Task 和分类，`prompt` 提供题面与题图引用，`modelAnswer` 可提供范文。题图保留原有相对路径。 |
 | 词汇 | `data/vocabulary/` | IELTS 核心词表、538 考点词、AWL 和阅读词典分别使用 `ielts_core.json`、`ielts_538.json`、`awl.json` 和 `ecdict.json`。 |
+| 9988 答案词 | `data/answer-words/` | 根目录放 `index.json`，`format` 为 `ietls4pass-answer-words-v1`，配合 `units/`、`categories/`、`chapters.json` 与 `audio/`。用 `resource/9988听力答案词/scripts/fetch-9988.mjs` 从本人官网账号导入。 |
 | 本机文档 | `data/notes/`、`data/prompts/` | 课程笔记和 Prompt 使用 UTF-8 Markdown，可在软件内查看、编辑和保存。 |
 
 各格式的字段与示例见 [数据契约](docs/data-contracts.md)。已有上游阅读源目录时，可运行 `pnpm banks:convert "D:\path\to\IELTS-practice-main"` 生成 `data/reading/`。
@@ -44,7 +45,8 @@ Git 仓库中的 `data/` 和 `resource/` 仅保留目录占位。把已整理的
 ## 配置 AI
 
 1. 在「设置 → AI 模型」填入服务商的 API Base URL、API Key 和模型名。保存连接，选中并启用模型，可用「测试」验证。后续请求使用当前启用的连接与模型。
-2. 在「Prompt 文档」编辑 `system.md`、`speaking-examiner.md` 和 `model-connection-test.md`。程序会在首次使用时补齐缺失的默认模板，每次请求会读取最新保存的内容。口语模板可引用 `{{part}}`、`{{stage}}` 和 `{{topic_reference}}`。
+   听力 AI 教师随常规桌面启动启用。听力结果页点击「AI 分析」在右侧栏选择要发送的数据并直接查看分析结果。
+2. 在「Prompt 文档」编辑 `system.md`、`speaking-examiner.md`、`speaking-coach.md`、`speaking-progress.md` 和 `model-connection-test.md`。程序会在首次使用时补齐缺失的默认模板，每次请求会读取最新保存的内容。口语考官模板可引用 `{{part}}`、`{{stage}}` 和 `{{topic_reference}}`；口语陪练分析模板可引用 `{{part}}`、`{{stage}}`、`{{topic_reference}}`、`{{transcript}}` 和 `{{previous}}`；多次练习对比模板可引用 `{{part}}`、`{{topic_reference}}` 和 `{{attempts}}`。
 3. 需要本地考官音色时，从 Kokoro 模型仓库下载下列文件，保持相对路径。缺少模型或合成失败时，口语页可尝试使用系统语音。 [Kokoro-82M-v1.0-ONNX](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/main)
 
 ```text
@@ -63,7 +65,7 @@ data/models/kokoro/
 
 ### 听力题库
 
-按场景或剑雅顺序浏览。支持 Section 作答、继续草稿、交卷评分、标准答案与解析，以及音频倍速和逐句精听。
+按场景或剑雅顺序浏览。支持 Section 作答、继续草稿和交卷评分；交卷后得分显示在题面工具栏，题面底部的内容框列出标准答案，答案解析和逐句精听共用右侧栏，点击对应按钮切换展示。
 
 ![听力题库的场景筛选与 Section 列表](docs/screenshots/listening.jpg)
 
@@ -75,13 +77,13 @@ data/models/kokoro/
 
 ### 口语题库
 
-按 Part 浏览话题，使用 AI 考官问答。支持 Part 2 题卡和准备计时、文本或语音作答、会话保存和录音回放。
+按 Part 浏览话题，使用 AI 考官问答。列表按话题显示练习状态（未练习 / 进行中 / 已练习 N 次），操作列对应开始练习、继续练习或再练一次。支持 Part 2 题卡和准备计时、文本或语音作答、会话保存和录音回放。Part 1 不计时，答满默认 4 轮后不自动结束，可继续提问或结束；Part 2、3 可选择严格计时（按 Part 时长到点自动结束）或练习模式（两倍时长兜底、按轮数结束）。题目内容始终展开；结束练习后对话区显示全部考官文本并自动生成本轮 AI 分析（逐轮问题、改进方向和示例回答）；点「再练一轮」继续同一话题后，新的分析会对照之前几次给出本轮改进效果，并可用「对比多次练习」生成整体进步对比。
 
 ![口语题库的 Part 切换、分类和话题列表](docs/screenshots/speaking.jpg)
 
 ### 写作题库
 
-按小作文和大作文筛选，支持题图、范文、作答计时、实时词数及本机提交。
+按小作文和大作文筛选，支持题图、范文、作答计时、实时词数、草稿续答、本机提交、按题历史和 AI 批改。
 
 ![写作题库的作文类型切换、题型筛选和作答入口](docs/screenshots/writing.jpg)
 
@@ -93,7 +95,7 @@ data/models/kokoro/
 
 ### 总览
 
-查看四科提交次数、题库进度、可筛选的学习活动热力图，以及练习记录与学习成就。
+查看四科提交次数、题库进度、按学习年度展示的学习活动热力图，以及按听/说/读/写/其他分类的学习成就。
 
 ![总览中的四科提交次数、学习活动和练习进度](docs/screenshots/overview.jpg)
 
@@ -102,6 +104,14 @@ data/models/kokoro/
 管理本机 Markdown 笔记。
 
 ![课程笔记的列表和 Markdown 示例预览](docs/screenshots/course-notes.jpg)
+
+### 学习诊断
+
+按听力、口语、阅读、写作切换。听力按真题列出最新 AI 分析，口语按每次练习列出分析结果；点击表项在弹窗中查看完整分析。
+
+### 9988 答案词
+
+按书中顺序播放《9988雅思听力真题答案词汇》的配套音频；按单元或易丢分专项进入常速/慢速听写，逐词播放、Tab 切换输入框，结束后 120 秒内可改并自动提交。记录保存在本机，可从错词继续复盘、对时间价格类答案人工改判。资料放在 `data/answer-words/`，也可在设置中换目录。
 
 ### Prompt 文档
 
@@ -115,7 +125,7 @@ data/models/kokoro/
 
 ![系统设置的外观、资源目录和备份入口](docs/screenshots/settings.jpg)
 
-季度口语练习、发音纠正、风土人情、学习诊断和针对训练目前为预留入口。
+季度口语练习、发音纠正和风土人情目前为预留入口。
 
 ## 本机数据与 Git
 

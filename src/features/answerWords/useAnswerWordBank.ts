@@ -1,0 +1,100 @@
+// 2026-12-01：读取 9988 答案词的目录、章节清单和单个单元/专项，音频与听写共用同一资料目录。
+import { useQuery } from "@tanstack/react-query";
+import { desktopAvailable } from "../../services/desktop";
+import { resourceFile } from "../../services/resourceDirectories";
+
+export interface AnswerWordEntry {
+  code: string;
+  name: string;
+  count: number | null;
+  file: string;
+  unitNumber?: number;
+  blockNumber?: number;
+  categoryNumber?: number;
+}
+
+export interface AnswerWordIndex {
+  format: string;
+  generatedAt: string;
+  config: { normalInterval: number; slowInterval: number; checkDuration: number; randomable: boolean; language: string };
+  units: AnswerWordEntry[];
+  categories: AnswerWordEntry[];
+}
+
+export interface AnswerWordWord {
+  number: number;
+  text: string;
+  accepted?: string[];
+  wordId: string;
+  audio: string;
+  extraSeconds: number;
+  tags: string[];
+  currency: number;
+}
+
+export interface AnswerWordItem {
+  format: string;
+  kind: "unit" | "category";
+  code: string;
+  name: string;
+  playbackSpeed: string;
+  randomable: boolean;
+  interval: number;
+  total?: number;
+  hasBeginning?: boolean;
+  fetchedAt: string;
+  words: AnswerWordWord[];
+}
+
+export interface AnswerWordTrack {
+  chapter: string;
+  name: string;
+  file: string;
+}
+
+export interface AnswerWordChapters {
+  format: string;
+  tracks: AnswerWordTrack[];
+}
+
+export const answerWordChaptersKey = ["answer-words-chapters"] as const;
+export const answerWordIndexKey = ["answer-words-index"] as const;
+export const answerWordItemKey = (kind: string, code: string) => ["answer-words-item", kind, code] as const;
+
+// 目录或文件缺失时页面显示空态，而不是报错。
+export const ANSWER_WORDS_MISSING = "尚未导入 9988 答案词资料。";
+export const ANSWER_WORDS_HINT = "把资料放到 data/answer-words，或用 resource/9988听力答案词/scripts/fetch-9988.mjs 导入。";
+
+async function json<T>(url: string): Promise<T> {
+  const response = await fetch(url);
+  if (response.status === 404) throw new Error(ANSWER_WORDS_MISSING);
+  if (!response.ok) throw new Error(`无法读取 9988 答案词资料（${response.status}）。`);
+  return response.json() as Promise<T>;
+}
+
+export function useAnswerWordIndex() {
+  return useQuery({
+    queryKey: answerWordIndexKey,
+    queryFn: () => json<AnswerWordIndex>(resourceFile("answer-words", "index.json")),
+    staleTime: Infinity,
+    enabled: desktopAvailable(),
+  });
+}
+
+export function useAnswerWordChapters() {
+  return useQuery({
+    queryKey: answerWordChaptersKey,
+    queryFn: () => json<AnswerWordChapters>(resourceFile("answer-words", "chapters.json")),
+    staleTime: Infinity,
+    enabled: desktopAvailable(),
+  });
+}
+
+export function useAnswerWordItem(kind: "unit" | "category", code: string) {
+  return useQuery({
+    queryKey: answerWordItemKey(kind, code),
+    queryFn: () => json<AnswerWordItem>(resourceFile("answer-words", `${kind === "unit" ? "units" : "categories"}/${code}.json`)),
+    staleTime: Infinity,
+    enabled: desktopAvailable() && Boolean(code),
+  });
+}

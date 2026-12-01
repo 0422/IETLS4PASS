@@ -280,6 +280,13 @@ pub async fn read_bank_text(db: State<'_, Database>, id: String, relative: Strin
     String::from_utf8(bytes).map_err(|_| "题源需要使用 UTF-8 编码。".into())
 }
 
+// 2026-11-28：教师证据从已绑定的听力目录读取，沿用原资源边界与大小限制。
+pub(crate) fn teacher_listening_bytes(db: &Database, id: &str, relative: &str, text: bool) -> CommandResult<Vec<u8>> {
+    let folder = { let connection = db.lock()?; lookup(&connection, id)? };
+    if folder.kind != "listening" { return Err("TEACHER_SOURCE_MISMATCH".into()); }
+    read_bytes(folder, relative.to_owned(), text)
+}
+
 #[tauri::command]
 pub async fn read_bank_media(db: State<'_, Database>, id: String, relative: String) -> CommandResult<tauri::ipc::Response> {
     let folder = { let connection = db.lock()?; lookup(&connection, &id)? };

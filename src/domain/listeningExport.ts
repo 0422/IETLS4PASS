@@ -1,7 +1,8 @@
 // 2026-11-20：读取精听导出的标题、逐句时间轴和可选题面，保留现有评分格式。
 // 2026-11-21：导出答案校验沿用本节的题量常量。
-import { cambridgeIdentity, parseListeningPaper, questionsPerSection } from "./listening";
-import type { ListeningPart } from "./listening";
+// 2026-11-29：题型摘要复用已经匹配到正式题号的导出题组。
+import { cambridgeIdentity, listeningPaperQuestionTypes, parseListeningPaper, questionsPerSection } from "./listening";
+import type { ListeningPart, ListeningQuestionType } from "./listening";
 // 2026-11-20：解析导出中的标准答案及同一题号下的成对填空。
 import { answerText, scoreReading } from "./scoring";
 // 2026-11-21：导出解析以文本显示，保持题组原有的段落顺序。
@@ -172,6 +173,40 @@ function questionBlocks(data: Record<string, unknown>, preferred: ReturnType<typ
   });
 }
 
+// 2026-11-29：按正式题号汇总题型，地图依照同组明确的地图或平面图作答说明标记。
+function exportedQuestionTypes(blocks: ListeningExportBlock[], section: number): ListeningQuestionType[] {
+  const offset = (section - 1) * questionsPerSection;
+  const firstQuestion = new Map<ListeningQuestionType, number>();
+  let mapInstruction = false;
+  // 2026-11-29：部分导出把按选项框匹配字母的题组编码为文本输入。
+  let matchingInstruction = false;
+  for (const block of blocks) {
+    if (block.type === "101") {
+      const instruction = block.html.replace(/<[^>]*>|&nbsp;|&#160;/gi, " ");
+      mapInstruction ||= /\b(?:label|complete)\s+the\s+(?:map|plan)\b/i.test(instruction);
+      matchingInstruction ||= /\bchoose\s+\w+\s+answers?\s+from\s+the\s+box\b/i.test(instruction)
+        && /\bwrite\s+the\s+correct\s+letter\b/i.test(instruction);
+      continue;
+    }
+    const numbers = new Set([...block.questionIds, ...block.blankIds].map((id) => Number(id.slice(1)))
+      .filter((number) => Number.isInteger(number) && number > offset && number <= offset + questionsPerSection));
+    let type: ListeningQuestionType | undefined;
+    switch (block.type) {
+      case "216": type = matchingInstruction ? "匹配" : "填空"; break;
+      case "201":
+      case "202": type = numbers.size > 1 ? "多选" : "单选"; break;
+      case "208":
+      case "223": type = mapInstruction ? "地图" : "匹配"; break;
+    }
+    mapInstruction = false;
+    matchingInstruction = false;
+    if (type && numbers.size) {
+      firstQuestion.set(type, Math.min(firstQuestion.get(type) ?? Infinity, ...numbers));
+    }
+  }
+  return [...firstQuestion].sort((left, right) => left[1] - right[1]).map(([type]) => type);
+}
+
 export function parseListeningExport(value: unknown, filename: string) {
   const input = record(value);
   const meta = record(input.meta);
@@ -225,7 +260,9 @@ export function parseListeningExport(value: unknown, filename: string) {
   // 2026-11-21：按所匹配的本节题号检验导出答案是否齐全。
   const offset = (identity.section - 1) * questionsPerSection;
   const hasAnswers = Boolean(part) || Array.from({ length: questionsPerSection }, (_, index) => `q${offset + index + 1}`).every((id) => Boolean(keys[id]));
+  // 2026-11-29：目录显示实际作答题面的题型，兼容结构化单题格式。
+  const questionTypes = part ? listeningPaperQuestionTypes(part) : exportedQuestionTypes(blocks, identity.section);
   // 2026-11-21：将新版题图映射和解析一并交给练习页。
   return { identity, subtitle, part, questionText, questionBlocks: blocks, keys, hasAnswers, transcript,
-    audioFile: text(listening.audioFile), imageFiles, explanation };
+    audioFile: text(listening.audioFile), imageFiles, explanation, questionTypes };
 }

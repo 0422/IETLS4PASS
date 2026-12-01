@@ -2,16 +2,34 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseWritingQuestion, writingFileTask } from "../domain/writing";
 // 2026-11-23：写作作答页和总览订阅同一份已提交作文。
-import type { WritingQuestion, WritingSubmission } from "../domain/writing";
+// 2026-12-01：草稿和 AI 批改分别按题目、提交标识读取。
+import type { WritingAnalysis, WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
 import { desktop, desktopAvailable, documentsKey, errorText } from "./desktop";
 import { folderRefreshInterval } from "./folderBanks";
 
 export const writingCatalogKey = ["writing-catalog"] as const;
 export const writingSubmissionsKey = documentsKey("writing-submissions");
+export const writingDraftsKey = documentsKey("writing-drafts");
+export const writingAnalysesKey = documentsKey("writing-analyses");
 
 // 2026-11-23：只有桌面端读取 SQLite 中的作文记录。
 export function useWritingSubmissions() {
   return useQuery({ queryKey: writingSubmissionsKey, queryFn: () => desktop.documents<WritingSubmission>("writing-submissions"), enabled: desktopAvailable() });
+}
+
+// 2026-12-01：草稿在每次打开题目时重新读取，避免恢复过期版本。
+export function useWritingDrafts() {
+  return useQuery({
+    queryKey: writingDraftsKey,
+    queryFn: () => desktop.documents<WritingDraft>("writing-drafts"),
+    enabled: desktopAvailable(),
+    refetchOnMount: "always",
+  });
+}
+
+// 2026-12-01：批改结果按提交标识读取，和正式提交一起进入备份。
+export function useWritingAnalyses() {
+  return useQuery({ queryKey: writingAnalysesKey, queryFn: () => desktop.documents<WritingAnalysis>("writing-analyses"), enabled: desktopAvailable() });
 }
 
 interface WritingFolder {

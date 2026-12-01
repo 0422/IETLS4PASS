@@ -1,0 +1,228 @@
+// 2026-11-29：学习诊断按场景筛选听力分析，并在表格下方生成场景总体分析。
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { BookOpen, Headphones, Mic, NotebookPen } from "lucide-react";
+import { dateText } from "../domain/records";
+import { listeningScenes } from "../domain/listening";
+import type { ListeningScene } from "../domain/listening";
+import { desktop, desktopAvailable, errorText } from "../services/desktop";
+import { useFolderBankSync } from "../services/folderBanks";
+import { NoteMarkdown } from "./NoteMarkdown";
+import { ListeningReportInline } from "./aiTeacher/ListeningTeacher";
+import type { ListeningReportData } from "./aiTeacher/ListeningTeacher";
+import type { ListeningDiagnosisEntry } from "./aiTeacher/useListeningDiagnosis";
+import { useListeningDiagnosis } from "./aiTeacher/useListeningDiagnosis";
+
+const views = [
+  { key: "listening", label: "听力", icon: Headphones },
+  { key: "speaking", label: "口语", icon: Mic },
+  { key: "reading", label: "阅读", icon: BookOpen },
+  { key: "writing", label: "写作", icon: NotebookPen },
+] as const;
+type View = (typeof views)[number]["key"];
+type SceneFilter = ListeningScene | "全部";
+
+const pageSize = 6;
+interface SavedSceneAnalysis { content: string; generatedAt: string }
+
+function scoreText(entry: ListeningDiagnosisEntry) {
+  const { points, possible } = entry.record;
+  return points != null && possible != null ? `${points}/${possible}` : "—";
+}
+
+function clip(text: string, length: number) {
+  return text.length > length ? `${text.slice(0, length)}…` : text;
+}
+
+// 2026-11-29：把多个 Section 的已保存分析压缩成一段可控长度的摘要，避免一次发送过多原文。
+function buildSceneDigest(scene: SceneFilter, entries: ListeningDiagnosisEntry[]) {
+  const sections = entries.map((entry) => {
+    const data = entry.report.subjectData as ListeningReportData;
+    const summary = data.narrative?.summary?.statement ?? "";
+    const findings = entry.report.findings.filter((item) => item.valence === "weakness")
+      .map((item) => clip(item.statement, 180)).slice(0, 3);
+    const highlights = (data.narrative?.highlights ?? []).map((item) => clip(item.explanation, 120)).slice(0, 2);
+    const tips = data.tips.map((item) => clip(item.action, 120)).slice(0, 2);
+    return [
+      `## ${entry.record.title}（${scoreText(entry)}）`,
+      summary && `总结：${clip(summary, 220)}`,
+      findings.length > 0 && `主要问题：\n- ${findings.join("\n- ")}`,
+      highlights.length > 0 && `高亮笔记：\n- ${highlights.join("\n- ")}`,
+      tips.length > 0 && `建议：\n- ${tips.join("\n- ")}`,
+    ].filter(Boolean).join("\n");
+  });
+  const header = `场景：${scene}\n已分析 Section：${entries.length}\n下面是每个 Section 的 AI 分析摘要。请归纳该场景反复出现的薄弱点、优先训练顺序和可执行练习，不要逐条复述。\n\n`;
+  const limit = 16_000 - header.length;
+  let body = sections.join("\n\n");
+  if (body.length > limit) body = `${body.slice(0, limit)}\n\n（其余 Section 因输入长度限制未发送）`;
+  return `${header}${body}`;
+}
+
+// 2026-11-29：弹窗只展示当前报告的内联教学内容，不再跳转旧完整报告页。
+function DiagnosisReportDialog({ entry, onClose }: { entry: ListeningDiagnosisEntry; onClose: () => void }) {
+  const { record, report } = entry;
+  const data = report.subjectData as ListeningReportData;
+  return <div className="diagnosis-modal-backdrop" onPointerDown={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section className="card diagnosis-modal" role="dialog" aria-modal="true" aria-label="AI 分析结果">
+      <div className="diagnosis-modal-heading">
+        <div>
+          <h2>{record.title}</h2>
+          <p className="muted">{dateText(record.submittedAt)} · 得分 {scoreText(entry)} · 第 {report.version} 版分析</p>
+        </div>
+        <button type="button" className="text-button" onClick={onClose}>关闭</button>
+      </div>
+      <div className="diagnosis-modal-body">
+        <ListeningReportInline report={report} data={data} />
+      </div>
+    </section>
+  </div>;
+}
+
+export function Diagnosis() {
+  const [view, setView] = useState<View>("listening");
+  const [scene, setScene] = useState<SceneFilter>("求职");
+  const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState<ListeningDiagnosisEntry>();
+  const [analysis, setAnalysis] = useState("");
+  const [analysisSavedAt, setAnalysisSavedAt] = useState("");
+  const [analysisError, setAnalysisError] = useState("");
+  const [analyzing, setAnalyzing] = useState(false);
+  const cache = useQueryClient();
+  const saved = useQuery({
+    queryKey: ["diagnosis-scene-analysis", scene],
+    queryFn: async () => (await desktop.documents<SavedSceneAnalysis>("listening-scene-analyses"))
+      .find((document) => document.id === scene)?.value,
+    enabled: desktopAvailable() && view === "listening",
+  });
+  const { entries, isLoading, error } = useListeningDiagnosis();
+  // 2026-11-29：源目录编号变化后，在诊断页也触发一次听力目录同步，及时刷新场景映射。
+  useFolderBankSync("listening", view === "listening");
+  // 同一真题可能练过多次，诊断表按真题展示最新一次分析。
+  const rows = useMemo(() => {
+    const latest = new Map<string, ListeningDiagnosisEntry>();
+    for (const entry of entries) {
+      const key = `${entry.record.bankId ?? ""}:${entry.record.examId ?? entry.record.title}`;
+      const previous = latest.get(key);
+      if (!previous || Date.parse(entry.record.submittedAt) > Date.parse(previous.record.submittedAt)) latest.set(key, entry);
+    }
+    return [...latest.values()].sort((left, right) => Date.parse(right.record.submittedAt) - Date.parse(left.record.submittedAt));
+  }, [entries]);
+  const sceneRows = useMemo(() => scene === "全部" ? rows : rows.filter((entry) => entry.scene === scene), [rows, scene]);
+  const pageCount = Math.max(1, Math.ceil(sceneRows.length / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageRows = sceneRows.slice(currentPage * pageSize, currentPage * pageSize + pageSize);
+  const currentView = views.find((item) => item.key === view)!;
+  const Icon = currentView.icon;
+  useEffect(() => {
+    setPage(0);
+    setSelected(undefined);
+    setAnalysisError("");
+    setAnalysis("");
+    setAnalysisSavedAt("");
+  }, [scene, view]);
+  useEffect(() => {
+    if (view !== "listening") return;
+    setAnalysis(saved.data?.content ?? "");
+    setAnalysisSavedAt(saved.data?.generatedAt ?? "");
+  }, [saved.data, view]);
+  async function analyzeScene() {
+    if (!sceneRows.length || analyzing) return;
+    setAnalyzing(true);
+    setAnalysisError("");
+    try {
+      const result = await desktop.generateText({
+        promptIds: ["ai-teacher-scene.md"],
+        messages: [{ role: "user", content: buildSceneDigest(scene, sceneRows) }],
+      });
+      const value: SavedSceneAnalysis = { content: result.content, generatedAt: new Date().toISOString() };
+      setAnalysis(value.content);
+      setAnalysisSavedAt("");
+      try {
+        // 同一场景使用同一个文档 id，重新生成会覆盖旧结果。
+        await desktop.put("listening-scene-analyses", scene, value);
+        cache.setQueryData(["diagnosis-scene-analysis", scene], value);
+        setAnalysisSavedAt(value.generatedAt);
+      } catch (reason) {
+        setAnalysisError(errorText(reason));
+      }
+    } catch (reason) {
+      setAnalysisError(errorText(reason));
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+  return <div className="diagnosis-page">
+    <div className="diagnosis-tabs" role="tablist" aria-label="学习诊断科目">
+      {views.map(({ key, label, icon: ViewIcon }) => <button key={key} type="button" role="tab"
+        aria-selected={view === key} className={view === key ? "diagnosis-tab active" : "diagnosis-tab"}
+        onClick={() => setView(key)}>
+        <ViewIcon size={16} aria-hidden="true" />{label}
+      </button>)}
+    </div>
+    {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
+    {view !== "listening" ? <section className="card empty" aria-label={`${currentView.label}诊断`}>
+      <Icon size={24} aria-hidden="true" />
+      <p>{currentView.label}诊断将在后续版本开放。</p>
+    </section> : isLoading ? <p className="card">正在读取听力分析结果…</p> : <>
+      <div className="diagnosis-layout">
+        <nav className="diagnosis-scenes" aria-label="诊断场景">
+          <button type="button" className={scene === "全部" ? "active" : undefined} onClick={() => setScene("全部")}>全部</button>
+          {listeningScenes.map((category) => <button key={category} type="button"
+            className={scene === category ? "active" : undefined}
+            onClick={() => setScene(category)}>{category}</button>)}
+        </nav>
+        <div className="diagnosis-main">
+          <section className="card diagnosis-results" aria-label="听力诊断结果">
+            <div className="section-heading">
+              <span className="muted">共 {sceneRows.length} 个真题</span>
+            </div>
+            {sceneRows.length === 0 ? <p className="muted">该场景暂无带 AI 分析的听力练习。</p> : <>
+              <div className="diagnosis-table-wrap">
+                <table className="diagnosis-table">
+                  <thead><tr>
+                    <th scope="col">真题</th><th scope="col">完成时间</th><th scope="col">得分</th>
+                    <th scope="col">薄弱项</th><th scope="col">分析时间</th><th scope="col">操作</th>
+                  </tr></thead>
+                  <tbody>{pageRows.map((entry) => <tr key={entry.report.reportId} tabIndex={0}
+                    onClick={() => setSelected(entry)}
+                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(entry); } }}>
+                    <td><b>{entry.record.title}</b></td>
+                    <td>{dateText(entry.record.submittedAt)}</td>
+                    <td>{scoreText(entry)}</td>
+                    <td>{entry.report.weaknesses.length ? `${entry.report.weaknesses.length} 项` : "—"}</td>
+                    <td>{dateText(entry.report.createdAt)}</td>
+                    <td><button type="button" className="text-button" onClick={(event) => {
+                      event.stopPropagation(); setSelected(entry);
+                    }}>查看分析</button></td>
+                  </tr>)}</tbody>
+                </table>
+              </div>
+              <nav className="diagnosis-pagination" aria-label="诊断分页">
+                <button type="button" className="button secondary" disabled={currentPage === 0}
+                  onClick={() => setPage((value) => Math.max(0, value - 1))}>上一页</button>
+                <span>第 {currentPage + 1} / {pageCount} 页</span>
+                <button type="button" className="button secondary" disabled={currentPage >= pageCount - 1}
+                  onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>下一页</button>
+              </nav>
+            </>}
+          </section>
+          <section className="card diagnosis-scene-analysis" aria-label="场景总体分析">
+            <div className="section-heading diagnosis-analysis-heading">
+              <p className="muted">基于上方 {sceneRows.length} 个 Section 已保存的 AI 分析结果生成，不会重新判分。</p>
+              <button type="button" className="button primary" disabled={!sceneRows.length || analyzing}
+                onClick={() => void analyzeScene()}>{analyzing ? "正在生成…" : analysis ? "重新生成" : "生成总体分析"}</button>
+            </div>
+            {analysisError && <p className="notice danger" role="alert">{analysisError}</p>}
+            {analysis ? <>
+              <div className="scene-analysis-content"><NoteMarkdown content={analysis} /></div>
+              {analysisSavedAt && <p className="muted scene-analysis-saved">已保存 · {dateText(analysisSavedAt)}</p>}
+            </> : !analyzing && <p className="muted">点击按钮归纳该场景的共性薄弱点、优先训练顺序和可执行练习。</p>}
+          </section>
+        </div>
+      </div>
+    </>}
+    {selected && <DiagnosisReportDialog entry={selected} onClose={() => setSelected(undefined)} />}
+  </div>;
+}

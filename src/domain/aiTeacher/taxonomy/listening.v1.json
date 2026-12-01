@@ -1,0 +1,629 @@
+{
+  "version": "ielts-skill-taxonomy-v1",
+  "entries": [
+    {
+      "code": "L_UNANSWERED",
+      "parent": "completion",
+      "labels": {
+        "zh": "漏答",
+        "en": "Unanswered"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "user_answer"
+      ],
+      "allowedReliability": [
+        "observed"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "已存答卷中存在空答案",
+      "counterEvidence": "答卷字段缺失时无法判断漏答",
+      "practiceMeasure": "陌生题完整作答比例"
+    },
+    {
+      "code": "L_CHOICE_SET",
+      "parent": "completion",
+      "labels": {
+        "zh": "多选数量",
+        "en": "Choice count"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer",
+        "answer_key"
+      ],
+      "allowedReliability": [
+        "observed"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "questionTypes": [
+        "listening-set"
+      ],
+      "observableRule": "可信选数规则与所选数不符",
+      "counterEvidence": "选项顺序不改变集合",
+      "practiceMeasure": "完成新多选题时遵守选数"
+    },
+    {
+      "code": "L_FORMAT_LIMIT",
+      "parent": "format",
+      "labels": {
+        "zh": "格式限制",
+        "en": "Response format"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer"
+      ],
+      "allowedReliability": [
+        "observed",
+        "supported"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "原说明明确限制且答卷违反",
+      "counterEvidence": "未经验证的规则只能作为假设",
+      "practiceMeasure": "复测词数或数字格式"
+    },
+    {
+      "code": "L_SPELLING_FORM",
+      "parent": "form",
+      "labels": {
+        "zh": "拼写及词形",
+        "en": "Spelling and form"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "user_answer",
+        "answer_key"
+      ],
+      "allowedReliability": [
+        "supported"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "已确认可接受答案且可比对拼写或词形",
+      "counterEvidence": "合法变体不能作为错误",
+      "practiceMeasure": "新听写目标形式命中"
+    },
+    {
+      "code": "L_NUMBER_DATE",
+      "parent": "form",
+      "labels": {
+        "zh": "数字与日期",
+        "en": "Numbers and dates"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "题问、原文和作答的数字或日期可比较",
+      "counterEvidence": "等值表达可能有效",
+      "practiceMeasure": "量值日期填写准确率"
+    },
+    {
+      "code": "L_NAME_ADDRESS",
+      "parent": "identification",
+      "labels": {
+        "zh": "人名与地址",
+        "en": "Names and addresses"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer",
+        "answer_key"
+      ],
+      "allowedReliability": [
+        "supported"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "有可信拼写提示并可比较作答",
+      "counterEvidence": "排除不同可接受拼写",
+      "practiceMeasure": "新短句中姓名地点拼写"
+    },
+    {
+      "code": "L_PARAPHRASE",
+      "parent": "comprehension",
+      "labels": {
+        "zh": "同义替换",
+        "en": "Paraphrase"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "题项词组和原文可以建立同义关系",
+      "counterEvidence": "单个错项不是认知证据",
+      "practiceMeasure": "改写表达的新题命中"
+    },
+    {
+      "code": "L_DISTRACTOR_CORRECTION",
+      "parent": "comprehension",
+      "labels": {
+        "zh": "自我纠正干扰",
+        "en": "Correction distractor"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "原文有明确纠正，且可定位题项和回答",
+      "counterEvidence": "多个词出现不足以证实有纠正",
+      "practiceMeasure": "分辨先项和最终项"
+    },
+    {
+      "code": "L_DISTRACTOR_LITERAL",
+      "parent": "comprehension",
+      "labels": {
+        "zh": "词面干扰",
+        "en": "Literal distractor"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "词面重复与语义反证同时可定位",
+      "counterEvidence": "缺少题项与原文对应只能作为假设",
+      "practiceMeasure": "比较词面和语义"
+    },
+    {
+      "code": "L_NEGATION_QUALIFIER",
+      "parent": "comprehension",
+      "labels": {
+        "zh": "否定与限定",
+        "en": "Negation and qualifiers"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "原文否定、限制或转折可比对题项",
+      "counterEvidence": "上下文不完整时无法确认",
+      "practiceMeasure": "辨认例外及限制"
+    },
+    {
+      "code": "L_MATCH_FEATURE",
+      "parent": "matching",
+      "labels": {
+        "zh": "对象与特征匹配",
+        "en": "Feature matching"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "questionTypes": [
+        "matching-features",
+        "matching-information",
+        "matching-people-ideas"
+      ],
+      "observableRule": "对象标签与可对齐的原文形成证据",
+      "counterEvidence": "Section 级对应不等同于逐题对应",
+      "practiceMeasure": "对象和特征匹配率"
+    },
+    {
+      "code": "L_MAP_DIRECTION",
+      "parent": "spatial",
+      "labels": {
+        "zh": "地图方位",
+        "en": "Map directions"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "image",
+        "transcript_sentence"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "questionTypes": [
+        "map",
+        "map-labelling",
+        "diagram-labelling"
+      ],
+      "observableRule": "版本可核实的地图及方向词能支撑判断",
+      "counterEvidence": "未见图时无法判定路线",
+      "practiceMeasure": "不同图面的方位题"
+    },
+    {
+      "code": "L_TABLE_SLOT",
+      "parent": "layout",
+      "labels": {
+        "zh": "表格位置",
+        "en": "Table slot"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "question",
+        "user_answer",
+        "answer_key"
+      ],
+      "allowedReliability": [
+        "supported",
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "questionTypes": [
+        "table-completion"
+      ],
+      "observableRule": "题面表格及作答有可比对单元格",
+      "counterEvidence": "拼写差异不足以确认错列",
+      "practiceMeasure": "先识别表列再填写"
+    },
+    {
+      "code": "L_AUDIO_DISCRIMINATION",
+      "parent": "acoustic",
+      "labels": {
+        "zh": "语音辨析",
+        "en": "Sound discrimination"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "audio"
+      ],
+      "allowedReliability": [
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "有可核验音频才可给复测假设",
+      "counterEvidence": "文本不构成声学证据",
+      "practiceMeasure": "新语音最小对立复测"
+    },
+    {
+      "code": "L_TRACK_LOSS",
+      "parent": "process",
+      "labels": {
+        "zh": "连续漏答",
+        "en": "Consecutive omissions"
+      },
+      "subjects": [
+        "listening"
+      ],
+      "requiredEvidenceKinds": [
+        "user_answer"
+      ],
+      "allowedReliability": [
+        "tentative"
+      ],
+      "status": "active",
+      "replacedBy": null,
+      "observableRule": "同一次存在有证据的相邻漏答",
+      "counterEvidence": "相关性无法证明走神或重播",
+      "practiceMeasure": "量化新练习的连续空题"
+    },
+    {
+      "code": "R_PARAPHRASE",
+      "parent": "reading",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "reading"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null,
+      "observableRule": "题项词组和原文可以建立同义关系",
+      "counterEvidence": "单个错项不是认知证据",
+      "practiceMeasure": "改写表达的新题命中"
+    },
+    {
+      "code": "R_EVIDENCE_LOCATION",
+      "parent": "reading",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "reading"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "R_TRUE_FALSE_SCOPE",
+      "parent": "reading",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "reading"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "R_HEADING_MAIN_IDEA",
+      "parent": "reading",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "reading"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "S_FLUENCY",
+      "parent": "speaking",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "speaking"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "S_LEXICAL",
+      "parent": "speaking",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "speaking"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "S_GRAMMAR",
+      "parent": "speaking",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "speaking"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "S_PRONUNCIATION",
+      "parent": "speaking",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "speaking"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "W_TASK_FULFILMENT",
+      "parent": "writing",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "W_COHESION",
+      "parent": "writing",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "W_LEXICAL",
+      "parent": "writing",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "W_GRAMMAR",
+      "parent": "writing",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "W_DATA_INTERPRETATION",
+      "parent": "writing",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "X_VOCAB_PRECISION",
+      "parent": "cross-subject",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "listening",
+        "reading",
+        "speaking",
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "X_GRAMMAR_AGREEMENT",
+      "parent": "cross-subject",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "listening",
+        "reading",
+        "speaking",
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    },
+    {
+      "code": "X_PARAPHRASE",
+      "parent": "cross-subject",
+      "labels": {
+        "zh": null,
+        "en": null
+      },
+      "subjects": [
+        "listening",
+        "reading",
+        "speaking",
+        "writing"
+      ],
+      "requiredEvidenceKinds": [],
+      "allowedReliability": [],
+      "status": "reserved",
+      "replacedBy": null
+    }
+  ]
+}

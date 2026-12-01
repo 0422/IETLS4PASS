@@ -1,7 +1,7 @@
 // 2026-11-19：校验原版快照，转换可识别的学习资料并保留原版数据字段。
 import type { Backup, Document } from "../services/desktop";
-import { badges } from "./achievements";
-import { legacyAnnotations, legacyAnswers, legacyBank, legacyPracticeRecords, legacyTiming } from "./legacyImport";
+import { badges, retiredAchievementIds } from "./achievements";
+import { cleanLegacyArchive, legacyAnnotations, legacyAnswers, legacyBank, legacyPracticeRecords, legacyRetired, legacyTiming } from "./legacyImport";
 import { reviewPlanId } from "./readingReview";
 import type { ReviewPlan } from "./readingReview";
 import type { PracticeDraft, PracticeRecord, WordProgress } from "./types";
@@ -110,7 +110,7 @@ function recoveryDraft(value: unknown): PracticeDraft | undefined {
   const sourceId = str(item.sessionId || item.id);
   const id = `legacy-draft:${sourceId}`;
   const updatedAt = iso(item.updatedAt) || iso(item.endTime) || iso(item.createdAt);
-  if (item.kind !== "reading_draft" || item.suiteId != null || item.suitePosition != null
+  if (item.kind !== "reading_draft" || legacyRetired(item)
     || !examId || !bankId || !sourceId || !validId(id) || !updatedAt || !isObject(item.answers)) return undefined;
   const readingTiming = legacyTiming(item.readingTiming, id, examId, bankId, false);
   return {
@@ -220,7 +220,8 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   const recovered = new Map<string, PracticeDraft>();
   for (const item of array(data["recovery.drafts"])) {
     const draft = recoveryDraft(item);
-    if (!draft || records.has(`legacy:${str(object(item).sessionId)}`)) continue;
+    const sourceId = str(object(item).sessionId || object(item).id);
+    if (!draft || history.discarded.has(sourceId) || records.has(`legacy:${sourceId}`)) continue;
     draft.examId = canonicalExam(draft.bankId, draft.examId, aliases);
     if (draft.readingTiming) draft.readingTiming.examId = draft.examId;
     const key = `${draft.bankId}:${draft.examId}`;
@@ -229,7 +230,8 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   }
   for (const [key, draft] of recovered) add("drafts", key, draft);
   const unlocked = object(data["achievements.manual"]);
-  for (const [id] of badges) {
+  // 2026-12-01：同时迁移已被四行里程碑替代的旧听力成就标识。
+  for (const id of [...badges.map((badge) => badge[0]), ...retiredAchievementIds]) {
     if (!Object.hasOwn(unlocked, id)) continue;
     const value = unlocked[id];
     if (value === true || (isObject(value) && Object.hasOwn(value, "unlockedAt"))) {
@@ -239,7 +241,11 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   let archived = 0;
   for (const [layer, value] of Object.entries(data)) {
     if (layer.startsWith("system.") || layer.startsWith("backups.")) continue;
-    add("settings", `legacy-import:${layer}`, value);
+    // 2026-11-28：先验原包，再保存恢复层中仍属当前记录的内容。
+    const archivedValue = layer.startsWith("recovery.") || layer === "practice.reviewPlans"
+      ? cleanLegacyArchive(value, history.discarded) : value;
+    if (archivedValue === undefined) continue;
+    add("settings", `legacy-import:${layer}`, archivedValue);
     archived++;
   }
   if (!history.records.length && !documents.size) throw new Error("备份中没有可导入的学习记录或资料。");
