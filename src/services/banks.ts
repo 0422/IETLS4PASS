@@ -123,7 +123,8 @@ export function readingRecordsFor(
 
 // 2026-11-19：内置词表入口固定读取 IELTS 核心资源。
 // 2026-11-20：两份静态词表通过同一个选择入口加载。
-export async function readWordList(list: Exclude<VocabularyListId, "reading"> = "ielts_core"): Promise<VocabularyWord[]> {
+// 2026-12-01：听力真题生词来自本机记录，不读取静态词表文件。
+export async function readWordList(list: Exclude<VocabularyListId, "reading" | "listening"> = "ielts_core"): Promise<VocabularyWord[]> {
   if (list === "ielts_538") {
     // 2026-11-21：考点词仍按既有结构解析，源文件从词汇目录加载。
     return vocabularyPdfWords(await json<VocabularyPdfList>(vocabularyMedia("ielts_538.json")));

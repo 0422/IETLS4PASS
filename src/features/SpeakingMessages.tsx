@@ -28,7 +28,8 @@ export function SpeakingMessages({ messages, finished, hasVoice, canPlay, playin
   const [visible, setVisible] = useState(() => new Map<number, boolean>());
   const [menu, setMenu] = useState<ContextMenu>();
   const menuAction = useRef<HTMLButtonElement>(null);
-  const isVisible = (index: number) => visible.get(index) ?? (finished || !hasVoice);
+  // 2026-11-29：练习结束后无条件显示考官文本，之前的隐藏操作不再生效。
+  const isVisible = (index: number) => finished || !hasVoice || (visible.get(index) ?? false);
 
   useEffect(() => {
     if (!menu) return;
@@ -69,14 +70,14 @@ export function SpeakingMessages({ messages, finished, hasVoice, canPlay, playin
         {(examiner ? hasVoice : item.audioId) && <button className="speaking-voice-bar" type="button"
           data-playing={isPlaying || undefined} disabled={!canPlay}
           aria-label={isPlaying ? "停止播放" : examiner ? "播放考官问题" : "播放我的录音"}
-          aria-haspopup={examiner ? "menu" : undefined}
-          title={examiner ? "点击播放，右键可显示或隐藏文本" : "点击播放原录音"}
+          aria-haspopup={examiner && !finished ? "menu" : undefined}
+          title={examiner ? (finished ? "点击播放考官问题" : "点击播放，右键可显示或隐藏文本") : "点击播放原录音"}
           onClick={() => examiner ? onQuestion?.(item.content, index) : item.audioId && onAudio(item.audioId)}
-          onContextMenu={examiner ? (event) => {
+          onContextMenu={examiner && !finished ? (event) => {
             event.preventDefault();
             openMenu(index, event.currentTarget, event.clientX, event.clientY);
           } : undefined}
-          onKeyDown={examiner ? (event) => {
+          onKeyDown={examiner && !finished ? (event) => {
             if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
             event.preventDefault();
             const rect = event.currentTarget.getBoundingClientRect();

@@ -11,10 +11,16 @@ import { defaultExaminerVoice, examinerVoices, isExaminerVoice } from "../domain
 import type { ExaminerVoice } from "../domain/kokoroSpeech";
 import {
   // 2026-11-22：选题页面提交提示词文档标识与实际对话数据。
-  awaitingQuestion, beginLongTurn, examinerRequest, finishSpeaking, pauseSpeaking, recordSpeakingAnswer, speakingDeadline,
-  speakingElapsed, speakingLimits, speakingRoundCount, startSpeakingSession,
+  awaitingQuestion, beginLongTurn, examinerRequest, finishSpeaking, pauseSpeaking, recordSpeakingAnswer,
+  speakingDeadline, speakingElapsed, speakingLimits, speakingMode, speakingRoundCount, speakingRoundLimit,
+  speakingTimeLimit, startSpeakingSession,
 } from "../domain/speakingPractice";
-import type { SpeakingMessage, SpeakingSession } from "../domain/speakingPractice";
+import type { SpeakingMessage, SpeakingMode, SpeakingSession } from "../domain/speakingPractice";
+// 2026-11-29：AI 分析结果保存为独立文档，供学习诊断和多次练习对比。
+import { speakingAnalysisDocument, speakingCoachRequest, speakingProgressRequest } from "../domain/speakingAnalysis";
+import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
+// 2026-11-29：AI 分析的 Markdown 结果在右侧面板中显示。
+import { NoteMarkdown } from "./NoteMarkdown";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
 import type { Document } from "../services/desktop";
 // 2026-11-21：考官问题交给后台 Kokoro 合成。
@@ -26,6 +32,8 @@ import { useSpeakingRecorder } from "./useSpeakingRecorder";
 import type { SpeakingAudio } from "./useSpeakingRecorder";
 
 const sessionsKey = documentsKey("speaking-sessions");
+// 2026-11-29：口语分析独立于会话保存，重新分析只覆盖同一次练习的结果。
+const analysesKey = documentsKey("speaking-analyses");
 // 2026-11-21：保存开始下一轮时使用的考官音色。
 const voicePreferenceKey = "speaking-examiner-voice";
 const statuses = { questions: "问答", prepare: "准备", "long-turn": "陈述", "follow-up": "追问", finished: "已结束" };
@@ -84,6 +92,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const enabled = desktopAvailable();
   const cache = useQueryClient();
   const records = useQuery({ queryKey: sessionsKey, queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled });
+  // 2026-11-29：该话题的历史 AI 分析用于面板回看和多次练习对比。
+  const analyses = useQuery({ queryKey: analysesKey, queryFn: () => desktop.documents<SpeakingAnalysis>("speaking-analyses"), enabled });
   const models = useQuery({ queryKey: ["ai-model-connections"], queryFn: desktop.aiModels, enabled });
   // 2026-11-21：记住考试外选择的音色，场内回放使用会话中的音色。
   const voicePreference = useQuery({
@@ -100,6 +110,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   });
   const nextVoice = (voiceChange.isPending ? voiceChange.variables : voicePreference.data) ?? defaultExaminerVoice;
   const [selectedId, setSelectedId] = useState<string>();
+  // 2026-11-29：开始新一轮前选择严格计时或练习模式，沿用上次所处的模式。
+  const [mode, setMode] = useState<SpeakingMode>("timed");
   const sessions = (records.data ?? []).map(({ value }) => value).filter((item) => item.topicId === speakingTopicId(topic))
     .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
   const session = sessions.find(({ id }) => id === selectedId) ?? sessions[0];
@@ -113,8 +125,18 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const recordedAudio = useSpeakingPlayback(setError);
   const [operation, setOperation] = useState("");
   const [voicing, setVoicing] = useState(false);
+  // 2026-11-29：AI 分析面板和结果只在需要时展开或请求。
+  const [detail, setDetail] = useState(false);
+  const [analysing, setAnalysing] = useState(false);
+  const [analysisError, setAnalysisError] = useState("");
+  // 2026-11-29：多次练习对比只在本次页面内保存，可重新生成。
+  const [comparing, setComparing] = useState(false);
+  const [compareError, setCompareError] = useState("");
+  const [comparison, setComparison] = useState<{ signature: string; content: string }>();
   const [now, setNow] = useState(Date.now);
   const operationLock = useRef(false);
+  // 2026-11-29：操作进行中点击结束练习时，等操作收尾后再结束。
+  const endRequested = useRef(false);
   const mounted = useRef(false);
   const activeVoice = useRef<SpeechSynthesisUtterance>();
   // 2026-11-21：同一页面复用一个合成线程及其已生成音频。
@@ -130,13 +152,20 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const voiceInput = canTranscribe(models.data);
   const elapsed = session ? speakingElapsed(session, now) : 0;
   const remaining = session ? speakingDeadline(session) - elapsed : 0;
+  // 2026-11-29：严格计时按考试时长，练习模式放宽到兜底上限，Part 1 完全不计时。
+  const currentMode: SpeakingMode = session ? speakingMode(session) : topic.part === 1 ? "untimed" : mode;
+  const timed = currentMode === "timed";
+  const untimed = currentMode === "untimed";
+  const timeLimit = session ? speakingTimeLimit(session) : 0;
   // 2026-11-21：整场到点才释放，Part 2 各阶段之间复用同一设备。
-  const totalTimeReached = Boolean(session && elapsed >= speakingLimits[session.part].totalMs);
+  const totalTimeReached = Boolean(session && Number.isFinite(timeLimit) && elapsed >= timeLimit);
   const replyNeeded = Boolean(session && awaitingQuestion(session));
+  // 2026-11-29：Part 1 到达默认轮数后等待考生选择继续或结束。
+  const waitingForMore = Boolean(session && !replyNeeded && speakingRoundLimit(session));
   const isAnswerPhase = session?.phase === "long-turn" || session?.phase === "questions" || session?.phase === "follow-up";
   // 2026-11-21：即使在作答时间到点后，也允许确认到点前录下的回答。
   const voiceReview = voiceDraft?.sessionId === session?.id ? voiceDraft : undefined;
-  const canAnswer = Boolean(isAnswerPhase && !replyNeeded && !operation
+  const canAnswer = Boolean(isAnswerPhase && !replyNeeded && !waitingForMore && !operation
     && (voiceReview || (session?.runningSince != null && remaining > 0)));
 
   useEffect(() => {
@@ -161,9 +190,16 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
 
   useEffect(() => {
     if (!session || session.runningSince === null) return;
+    // 2026-11-29：Part 1 不计时，不需要定时刷新。
+    if (speakingMode(session) === "untimed") return;
     const timer = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(timer);
   }, [session?.id, session?.runningSince]);
+
+  // 2026-11-29：切换到某场练习时，开始按钮沿用该场的计时模式。
+  useEffect(() => {
+    if (session?.mode) setMode(session.mode);
+  }, [session?.id]);
 
   useEffect(() => {
     const list = transcript.current;
@@ -197,7 +233,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   function playSystemVoice(text: string, index?: number) {
     if (!hasSystemVoice) {
       stopVoice();
-      setError("当前系统语音不可用，可展开「查看题目」看考官问题。");
+      setError("当前系统语音不可用，可在题目区和对话记录中查看考官问题。");
       return;
     }
     const utterance = new SpeechSynthesisUtterance(text);
@@ -213,7 +249,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     utterance.onend = completeVoice;
     utterance.onerror = ({ error: reason }) => {
       if (!completeVoice() || reason === "canceled" || reason === "interrupted") return;
-      setError("播报失败，可重听或展开「查看题目」。");
+      setError("播报失败，可重听或在对话记录中查看问题。");
     };
     activeVoice.current = utterance;
     setVoicing(true);
@@ -245,7 +281,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       if (activeKokoro.current !== current) return;
       disposeKokoroAudio();
       setError(hasSystemVoice ? `Kokoro 播报失败，已使用系统语音。 ${errorText(reason)}`
-        : `Kokoro 播报失败，可右键显示问题。 ${errorText(reason)}`);
+        : `Kokoro 播报失败，可在对话记录中查看问题。 ${errorText(reason)}`);
       if (hasSystemVoice) playSystemVoice(text, index);
       else stopVoice();
     };
@@ -294,9 +330,10 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     }
   }
 
-  async function ask(value: SpeakingSession) {
+  // 2026-11-29：Part 1 到达默认轮数后，由「再问一题」强制继续提问。
+  async function ask(value: SpeakingSession, force = false) {
     // 2026-11-21：退出话题后保留已保存的回答，下次打开时才继续提问和计时。
-    if (!mounted.current || !awaitingQuestion(value)) return;
+    if (!mounted.current || (!force && !awaitingQuestion(value))) return;
     // 2026-11-22：每次考官发问读取最新的系统和口语提示词。
     const reply = await desktop.generateText(examinerRequest(topic, value));
     if (!mounted.current) return;
@@ -313,6 +350,46 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     // 2026-11-21：自动提问也高亮当前问题的语音条。
     // 2026-11-21：首个问题也使用新建会话记录的音色。
     if (hasVoice) void play(content, value.messages.length, voice, prepared);
+  }
+
+  // 2026-11-29：点击分析才请求模型，回看练习时不会自动产生额外调用。
+  async function analyse(value: SpeakingSession) {
+    if (analysing) return;
+    setAnalysing(true);
+    setAnalysisError("");
+    try {
+      // 2026-11-29：带上最近两次历史分析，让模型给出本轮相对上次的改进效果。
+      const previous = attempts
+        .filter((item) => item.sessionId !== value.id && item.startedAt < value.startedAt)
+        .slice(0, 2)
+        .reverse();
+      const reply = await desktop.generateText(speakingCoachRequest(topic, value, previous));
+      if (!mounted.current) return;
+      const document = speakingAnalysisDocument(topic, value, reply.content, reply.model);
+      // 2026-11-29：分析结果写入独立文档，学习诊断与练习对比读取同一份数据。
+      await desktop.put("speaking-analyses", document.id, document);
+      await cache.invalidateQueries({ queryKey: analysesKey });
+    } catch (reason) {
+      if (mounted.current) setAnalysisError(errorText(reason));
+    } finally {
+      if (mounted.current) setAnalysing(false);
+    }
+  }
+
+  // 2026-11-29：把同一话题多次练习的分析一起交给模型，比较进步与退步。
+  async function compareAttempts(items: SpeakingAnalysis[]) {
+    if (comparing || items.length < 2) return;
+    setComparing(true);
+    setCompareError("");
+    try {
+      const reply = await desktop.generateText(speakingProgressRequest(topic, items));
+      if (!mounted.current) return;
+      setComparison({ signature: items.map(({ createdAt }) => createdAt).join("|"), content: reply.content });
+    } catch (reason) {
+      if (mounted.current) setCompareError(errorText(reason));
+    } finally {
+      if (mounted.current) setComparing(false);
+    }
   }
 
   // 2026-11-21：发送语音回答时同时保存原录音与校对后的文字。
@@ -338,7 +415,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     void run("正在转写录音…", async () => {
       // 2026-11-21：最后一段录音已收齐，到达整场上限时在转写前释放设备。
       const paused = pauseSpeaking(session, audio.endedAt);
-      if (paused.elapsedMs >= speakingLimits[paused.part].totalMs) releaseMicrophone();
+      if (paused.elapsedMs >= speakingTimeLimit(paused)) releaseMicrophone();
       await persist(paused);
       if (!mounted.current) return;
       const recording = new Blob([new Uint8Array(audio.bytes)], { type: "audio/wav" });
@@ -385,21 +462,28 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     }
   }, [session?.id, finished, voiceInput, totalTimeReached]);
 
+  // 2026-11-29：Part 2 的「开始陈述」由计时到点或练习模式的手动操作共用。
+  async function startLongTurn(value: SpeakingSession) {
+    const prompt = "Please begin speaking now.";
+    const voice = value.examinerVoice ?? defaultExaminerVoice;
+    // 2026-11-21：合成 Part 2 指令的时间不从陈述环节扣除。
+    const prepared = await prepareQuestion(prompt, voice);
+    if (!mounted.current) return;
+    await persist(beginLongTurn(value, Date.now()));
+    if (hasVoice) void play(prompt, undefined, voice, prepared);
+  }
+
   useEffect(() => {
+    // 2026-11-29：练习模式没有阶段到点，只在兜底上限触发一次结束。
     if (!session || session.phase === "finished" || session.runningSince === null || remaining > 0 || operationLock.current) return;
     if (recorder.state !== "idle" && recorder.stop()) return;
     // 2026-11-21：整场到时且没有待收尾的录音时，直接释放麦克风。
     if (totalTimeReached) releaseMicrophone();
     void run("正在保存练习…", async () => {
       const time = Date.now();
-      if (session.phase === "prepare") {
-        // 2026-11-21：合成 Part 2 指令的时间不从陈述环节扣除。
-        const prompt = "Please begin speaking now.";
-        const voice = session.examinerVoice ?? defaultExaminerVoice;
-        const prepared = await prepareQuestion(prompt, voice);
-        if (!mounted.current) return;
-        await persist(beginLongTurn(session, Date.now()));
-        if (hasVoice) void play(prompt, undefined, voice, prepared);
+      // 2026-11-29：练习模式的准备阶段没有到点推进，到上限直接结束。
+      if (session.phase === "prepare" && timed) {
+        await startLongTurn(session);
       } else if (input.trim() && isAnswerPhase && !replyNeeded) {
         await submit(session, input, "text");
       } else {
@@ -407,7 +491,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       }
     });
   // 2026-11-21：到点处理区分本阶段和整场。
-  }, [session?.id, session?.revision, remaining, totalTimeReached, operation, recorder.state]);
+  }, [session?.id, session?.revision, remaining, totalTimeReached, timed, operation, recorder.state]);
 
   function begin() {
     setInput("");
@@ -416,9 +500,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       // 2026-11-21：开始新一轮前停止旧回放，将当前选择固定在会话中。
       stopVoice();
       recordedAudio.stop();
-      const practice = startSpeakingSession(topic, Date.now(), nextVoice);
-      prepareMicrophone(practice.id);
-      const saved = await persist(practice).catch((reason: unknown) => {
+      const created = startSpeakingSession(topic, Date.now(), nextVoice, mode);
+      prepareMicrophone(created.id);
+      const saved = await persist(created).catch((reason: unknown) => {
         releaseMicrophone();
         throw reason;
       });
@@ -426,34 +510,109 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     });
   }
 
+  // 2026-11-29：结束练习随时可点，录音未收尾时丢弃本次录音再保存。
+  async function endPractice(value: SpeakingSession) {
+    if (recorder.state !== "idle") recorder.stop(false);
+    releaseMicrophone();
+    stopVoice();
+    recordedAudio.stop();
+    previewAudio.current?.pause();
+    await run("正在保存练习…", async () => {
+      const saved = await persist(finishSpeaking(value, "manual", Date.now()));
+      if (!mounted.current) return;
+      setInput(""); setVoiceDraft(undefined);
+      // 2026-11-29：结束后直接给出本轮分析，看完分析可以再练一轮。
+      if (canAnalyse && !currentAnalysis && saved.messages.some(({ role }) => role === "user")) {
+        setDetail(true);
+        void analyse(saved);
+      }
+    });
+  }
+
+  // 2026-11-29：提问或转写进行中先记下结束请求，等当前操作收尾后自动结束。
+  function requestEnd() {
+    if (!session || finished) return;
+    if (operationLock.current) { endRequested.current = true; return; }
+    void endPractice(session);
+  }
+
+  useEffect(() => {
+    if (!endRequested.current) return;
+    // 2026-11-29：切换或已经被其他条件结束后，清掉这次结束请求。
+    if (!session || session.phase === "finished") { endRequested.current = false; return; }
+    if (operationLock.current) return;
+    endRequested.current = false;
+    void endPractice(session);
+  }, [operation, session?.revision]);
+
+  // 2026-11-29：顶部记录下拉和右侧练习列表共用同一套切换清理。
+  function selectSession(id: string) {
+    // 2026-11-21：录音连接随练习切换释放。
+    // 2026-11-21：切换到其他练习时重置自动连接归属。
+    releaseMicrophone();
+    setSelectedId(id); setInput(""); setError(""); setNow(Date.now());
+    // 2026-11-21：切换问答存档时释放未提交的临时录音。
+    setVoiceDraft(undefined);
+    stopVoice();
+    // 2026-11-21：切换练习时停止上一场的录音。
+    recordedAudio.stop();
+  }
+
   const messageText = error || (records.error ? errorText(records.error) : "");
-  const showCard = topic.part === 2 && (session?.phase === "prepare" || session?.phase === "long-turn");
   const showMessages = session?.messages ?? [];
+  const answered = showMessages.some((item) => item.role === "user");
+  // 2026-11-29：该话题已保存的分析，按练习开始时间倒序用于回看和对比。
+  const attempts = (analyses.data ?? []).map(({ value }) => value)
+    .filter((item) => item.topicId === speakingTopicId(topic))
+    .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+  const currentAnalysis = attempts.find((item) => item.sessionId === session?.id);
+  // 2026-11-29：这次练习还没分析时，把最近一次其他尝试的分析作为参考。
+  const previousAnalysis = attempts.find((item) => item.sessionId !== session?.id);
+  // 2026-11-29：这次练习又有了新回答时，提示可以重新分析。
+  const staleAnalysis = Boolean(currentAnalysis && session && currentAnalysis.messages !== session.messages.length);
+  const comparisonSignature = attempts.map(({ createdAt }) => createdAt).join("|");
+  const comparisonText = comparison?.signature === comparisonSignature ? comparison : undefined;
+  const canAnalyse = enabled && Boolean(models.data?.some(({ active, hasApiKey }) => active && hasApiKey));
+  // 2026-11-29：打开侧栏时还没有分析结果就自动请求一次。
+  function toggleAnalysis(value: SpeakingSession) {
+    if (detail) { setDetail(false); return; }
+    setDetail(true);
+    if (!currentAnalysis && canAnalyse && answered && !analysing) void analyse(value);
+  }
   return <section className="card speaking-practice" aria-label="口语对话">
-    <header className="speaking-toolbar">
-      {session && <div className="speaking-pace">
-        <b>{statuses[session.phase]}</b>
-        {!finished && <span className="time" role="timer" aria-label="剩余练习时间">{formatClock(Math.ceil(remaining / 1000) * 1000)}</span>}
-        {session.part === 2 && !finished && session.phase !== "follow-up" && <span className="muted">总剩余 {formatClock(speakingLimits[2].totalMs - elapsed)}</span>}
-        {isAnswerPhase && session.phase !== "long-turn" && <span className="muted">{speakingRoundCount(session)} / {speakingLimits[session.part].rounds} 轮</span>}
-        {session.endReason && <span className="muted">{endLabels[session.endReason]}</span>}
-      </div>}
-      <div className="table-actions speaking-actions">
+    {/* 2026-11-29：状态、练习记录、开始操作和结束/分析按钮同排，空间不足时才换行。 */}
+    <header className="speaking-head">
+      <div className="speaking-status">
+        {session && <div className="speaking-pace">
+          <b>{statuses[session.phase]}</b>
+          {/* 2026-11-29：Part 1 不计时，只保留轮数。 */}
+          {timed && !finished && <span className="time" role="timer" aria-label="剩余练习时间">{formatClock(Math.ceil(remaining / 1000) * 1000)}</span>}
+          {currentMode === "practice" && !finished && <>
+            <span className="time" role="timer" aria-label="已练习时间">已用 {formatClock(elapsed)}</span>
+            <span className="muted">上限 {formatClock(timeLimit)}</span>
+          </>}
+          {timed && session.part === 2 && !finished && session.phase !== "follow-up" && <span className="muted">总剩余 {formatClock(speakingLimits[2].totalMs - elapsed)}</span>}
+          {isAnswerPhase && session.phase !== "long-turn" && <span className="muted">
+            {speakingRoundCount(session)}{untimed ? "" : ` / ${speakingLimits[session.part].rounds}`} 轮
+          </span>}
+          {session.endReason && <span className="muted">{endLabels[session.endReason]}</span>}
+        </div>}
+        {sessions.length > 1 && <select aria-label="口语练习记录" value={session?.id} disabled={Boolean(operation) || recorder.state !== "idle"}
+          onChange={(event) => selectSession(event.currentTarget.value)}>
+          {sessions.map((item) => <option key={item.id} value={item.id}>{new Date(item.startedAt).toLocaleString()} · {statuses[item.phase]}{(item.mode ?? "timed") === "practice" ? " · 练习" : ""}</option>)}
+        </select>}
         {/* 2026-11-21：自动连接期间只提示状态，取消单独的麦克风按钮。 */}
         {recorder.microphone === "opening" && <span className="muted" role="status">正在连接麦克风…</span>}
-        {sessions.length > 1 && <select aria-label="口语练习记录" value={session?.id} disabled={Boolean(operation) || recorder.state !== "idle"} onChange={(event) => {
-          // 2026-11-21：录音连接随练习切换释放。
-          // 2026-11-21：切换到其他练习时重置自动连接归属。
-          releaseMicrophone();
-          setSelectedId(event.currentTarget.value); setInput(""); setError(""); setNow(Date.now());
-          // 2026-11-21：切换问答存档时释放未提交的临时录音。
-          setVoiceDraft(undefined);
-          stopVoice();
-          // 2026-11-21：切换练习时停止上一场的录音。
-          recordedAudio.stop();
-        }}>{sessions.map((item) => <option key={item.id} value={item.id}>{new Date(item.startedAt).toLocaleString()} · {statuses[item.phase]}</option>)}</select>}
-        {/* 2026-11-21：在开始按钮左侧选择下一场的考官音色。 */}
+        {/* 2026-11-21：在开始按钮左侧选择下一场使用的考官音色和计时模式。 */}
         {(!session || finished) && <>
+          {/* 2026-11-29：Part 1 不计时，不再显示计时模式。 */}
+          {topic.part !== 1 && <select aria-label="练习计时模式" value={mode} disabled={Boolean(operation)} onChange={(event) => {
+            const next = event.currentTarget.value;
+            if (next === "timed" || next === "practice") setMode(next);
+          }}>
+            <option value="timed">严格计时</option>
+            <option value="practice">练习模式</option>
+          </select>}
           <select aria-label="考官音色" value={nextVoice} disabled={!enabled || voicePreference.isPending || voiceChange.isPending || Boolean(operation)}
             onChange={(event) => {
               const voice = event.currentTarget.value;
@@ -463,101 +622,141 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
           </select>
           <button className="button primary" type="button"
             disabled={!enabled || records.isPending || voicePreference.isPending || voiceChange.isPending || Boolean(records.error || operation)} onClick={begin}>
-            {finished ? "开始新一轮" : "开始对话"}
+            {finished ? "再练一轮" : topic.part === 1 ? "开始练习" : mode === "timed" ? "开始计时" : "开始练习"}
           </button>
         </>}
-        {session && !finished && <button className="button secondary" type="button" disabled={Boolean(operation) || recorder.state !== "idle"} onClick={() => {
-          // 2026-11-21：点击结束即释放麦克风，保存记录无需维持录音连接。
-          // 2026-11-21：手动结束与计时结束共享释放流程。
-          releaseMicrophone();
-          stopVoice();
-          // 2026-11-21：提前结束时停止正在回放的录音。
-          recordedAudio.stop();
-          // 2026-11-21：手动结束后丢弃未提交的转写与试听。
-          previewAudio.current?.pause();
-          void run("正在保存练习…", async () => {
-            await persist(finishSpeaking(session, "manual", Date.now()));
-            if (mounted.current) { setInput(""); setVoiceDraft(undefined); }
-          });
-        }}>结束练习</button>}
+      </div>
+      {/* 2026-11-29：结束练习右侧是 AI 分析入口，点击后展开右侧分析栏。 */}
+      <div className="speaking-toolbar-end">
+        {session && !finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>}
+        <button className="button secondary speaking-analysis-toggle" type="button" aria-expanded={detail}
+          disabled={!session || !answered}
+          title={!session ? "开始练习后可分析本次对话" : answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
+          onClick={() => session && toggleAnalysis(session)}>AI 分析</button>
       </div>
     </header>
     {messageText && <p className="notice danger" role="alert">{messageText}</p>}
-    {showCard && <section className="speaking-cue"><h3>题卡</h3><p lang="en">{topic.cueCard || topic.title}</p></section>}
-    <details className="speaking-reference" key={session?.id ?? "reference"}>
-      <summary>查看题目</summary>
-      <div className="speaking-reference-body" lang="en">
-        {!showCard && topic.part === 2 && topic.cueCard && <p>{topic.cueCard}</p>}
-        {showMessages.some((item) => item.role === "assistant") && <><h3 lang="zh">考官已问</h3><ol>
-          {showMessages.flatMap((item, index) => item.role === "assistant" ? [<li key={index}>{item.content}</li>] : [])}
-        </ol></>}
-        {!!topic.questions.length && <><h3 lang="zh">题库参考题</h3><ol>{topic.questions.map((question, index) => <li key={index}>{question}</li>)}</ol></>}
-      </div>
-    </details>
-    <div className="speaking-transcript" ref={transcript} role="log" aria-label="口语练习记录" aria-live="polite">
-      {/* 2026-11-21：考官通过右键控制文字，用户语音回答同时显示录音和文字。 */}
-      {session && <SpeakingMessages key={session.id} messages={showMessages} finished={finished} hasVoice={hasVoice}
-        canPlay={recorder.state === "idle"} playingQuestion={playingQuestion} playingAudio={recordedAudio.playing}
-        onQuestion={play} onAudio={(audioId) => {
-          stopVoice();
-          previewAudio.current?.pause();
-          void recordedAudio.play(session.id, audioId);
-        }} />}
-      {operation && <p className="muted" role="status">{operation}</p>}
-    </div>
-    {session && replyNeeded && !operation && <button type="button" className="button secondary speaking-retry" onClick={() => void run("考官正在准备问题…", () => ask(session))}>
-      {showMessages.length ? "重试考官提问" : "开始考官提问"}
-    </button>}
-    {/* 2026-11-21：有待确认录音时继续显示预览，避免继续计时触发自动提交。 */}
-    {session && isAnswerPhase && !replyNeeded && session.runningSince === null && !operation && !voiceReview && <button type="button" className="button secondary speaking-retry"
-      onClick={() => void run("正在继续练习…", () => persist({ ...session, runningSince: Date.now() }))}>继续练习</button>}
-    {isAnswerPhase && <form className="speaking-answer" onSubmit={(event) => { event.preventDefault(); sendText(); }}>
-      {/* 2026-11-21：使用本次发送给 DeepSeek 的同一份 WAV 试听。 */}
-      {voiceReview && <div className="speaking-voice-review">
-        <span>试听录音</span>
-        {/* 2026-11-21：试听时停止聊天中的语音播放。 */}
-        <audio key={voiceReview.url} ref={previewAudio} src={voiceReview.url} aria-label="试听本次录音" controls preload="metadata"
-          onPlay={() => { stopVoice(); recordedAudio.stop(); }} />
-      </div>}
-      {/* 2026-11-21：转写成功可校对，转写失败可手动补写后再发送。 */}
-      <textarea aria-label="我的口语回答" lang="en" value={input} rows={2} placeholder={voiceReview ? "校对或补写转写内容后发送" : "输入英文回答"}
-        disabled={!canAnswer || recorder.state !== "idle"} onChange={(event) => setInput(event.currentTarget.value)} />
-      <div className="table-actions">
-        {/* 2026-11-21：已启用麦克风后可立即录音，预览期间可重录。 */}
-        {voiceReview ? <button className="button secondary" type="button" disabled={Boolean(operation) || !voiceInput || remaining <= 0}
-          onClick={discardForRetake} title={remaining <= 0 ? "作答时间已到，可以校对本次转写后发送。" : undefined}>重录</button>
-          : <button type="button" className={`button secondary speaking-microphone${recorder.state === "recording" ? " recording" : ""}`}
-          disabled={recorder.state === "finishing" || (recorder.state === "idle" && (!canAnswer || !voiceInput || voicing || recorder.microphone !== "ready"))}
-          title={!voiceInput ? "语音转写使用 DeepSeek 官方连接。" : recorder.microphone === "ready"
-            ? "按住说话，松开后转写" : "麦克风就绪后可录音"}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            // 2026-11-21：录制前先停止历史录音，避免回放声进入麦克风。
-            recordedAudio.stop();
-            void recorder.start();
-          }} onPointerUp={() => recorder.stop()} onPointerCancel={() => recorder.stop(false)} onLostPointerCapture={() => recorder.stop()}
-          onKeyDown={(event) => {
-            if (event.key !== " " && event.key !== "Enter") return;
-            event.preventDefault();
-            // 2026-11-21：键盘开始录音时同样停止历史回放。
-            if (!event.repeat) {
-              recordedAudio.stop();
-              void recorder.start();
-            }
-          }} onKeyUp={(event) => {
-            if (event.key !== " " && event.key !== "Enter") return;
-            event.preventDefault();
-            recorder.stop();
-          }} onBlur={() => recorder.stop(false)}>
-          {/* 2026-11-21：按实际收到音频、收尾的状态反馈。 */}
-          {/* 2026-11-21：连接状态在顶部显示，作答区只显示本轮录音状态。 */}
-          <Mic size={16} aria-hidden="true" />{recorder.state === "recording" ? "录音中 · 松开转写"
-            : recorder.state === "finishing" ? "正在收尾…" : "按住说话"}
+    {/* 2026-11-29：题目内容块始终展开，题卡和参考问题不再折叠。 */}
+    <section className="speaking-questions" aria-label="题目">
+      <h3>题目</h3>
+      {topic.cueCard ? <p lang="en">{topic.cueCard}</p> : null}
+      {topic.questions.length > 0 && <ol lang="en">{topic.questions.map((question, index) => <li key={index}>{question}</li>)}</ol>}
+    </section>
+    {/* 2026-11-29：左侧保留原有对话交互，右侧按需展开 AI 分析。 */}
+    <div className="speaking-body">
+      <div className="speaking-main">
+        <div className="speaking-transcript" ref={transcript} role="log" aria-label="口语练习记录" aria-live="polite">
+          {/* 2026-11-21：考官通过右键控制文字，用户语音回答同时显示录音和文字。 */}
+          {session && <SpeakingMessages key={session.id} messages={showMessages} finished={finished} hasVoice={hasVoice}
+            canPlay={recorder.state === "idle"} playingQuestion={playingQuestion} playingAudio={recordedAudio.playing}
+            onQuestion={play} onAudio={(audioId) => {
+              stopVoice();
+              previewAudio.current?.pause();
+              void recordedAudio.play(session.id, audioId);
+            }} />}
+          {operation && <p className="muted" role="status">{operation}</p>}
+        </div>
+        {session && replyNeeded && !operation && <button type="button" className="button secondary speaking-retry"
+          onClick={() => void run("考官正在准备问题…", () => ask(session))}>
+          {showMessages.length ? "重试考官提问" : "开始考官提问"}
         </button>}
-        <button className="button primary" type="submit" disabled={!canAnswer || !input.trim() || recorder.state !== "idle"}>发送</button>
+        {/* 2026-11-29：练习模式没有准备截止时间，由考生自己开始陈述。 */}
+        {session && !timed && session.phase === "prepare" && !operation && <button type="button" className="button secondary speaking-retry"
+          onClick={() => void run("正在开始陈述…", () => startLongTurn(session))}>开始陈述</button>}
+        {/* 2026-11-29：Part 1 完成默认轮数后不自动结束，可以继续提问或直接结束。 */}
+        {session && waitingForMore && !operation && <section className="speaking-more" aria-label="继续练习">
+          <p className="muted">已完成默认的 {speakingLimits[session.part].rounds} 轮问答。可以继续提问，或结束练习查看 AI 分析。</p>
+          <button type="button" className="button secondary speaking-retry"
+            onClick={() => void run("考官正在准备问题…", () => ask(session, true))}>再问一题</button>
+        </section>}
+        {/* 2026-11-21：有待确认录音时继续显示预览，避免继续计时触发自动提交。 */}
+        {session && isAnswerPhase && !replyNeeded && session.runningSince === null && !operation && !voiceReview && <button type="button" className="button secondary speaking-retry"
+          onClick={() => void run("正在继续练习…", () => persist({ ...session, runningSince: Date.now() }))}>继续练习</button>}
+        {isAnswerPhase && !waitingForMore && <form className="speaking-answer" onSubmit={(event) => { event.preventDefault(); sendText(); }}>
+          {/* 2026-11-21：使用本次发送给 DeepSeek 的同一份 WAV 试听。 */}
+          {voiceReview && <div className="speaking-voice-review">
+            <span>试听录音</span>
+            {/* 2026-11-21：试听时停止聊天中的语音播放。 */}
+            <audio key={voiceReview.url} ref={previewAudio} src={voiceReview.url} aria-label="试听本次录音" controls preload="metadata"
+              onPlay={() => { stopVoice(); recordedAudio.stop(); }} />
+          </div>}
+          {/* 2026-11-21：转写成功可校对，转写失败可手动补写后再发送。 */}
+          <textarea aria-label="我的口语回答" lang="en" value={input} rows={2} placeholder={voiceReview ? "校对或补写转写内容后发送" : "输入英文回答"}
+            disabled={!canAnswer || recorder.state !== "idle"} onChange={(event) => setInput(event.currentTarget.value)} />
+          <div className="table-actions">
+            {/* 2026-11-21：已启用麦克风后可立即录音，预览期间可重录。 */}
+            {voiceReview ? <button className="button secondary" type="button" disabled={Boolean(operation) || !voiceInput || remaining <= 0}
+              onClick={discardForRetake} title={remaining <= 0 ? "作答时间已到，可以校对本次转写后发送。" : undefined}>重录</button>
+              : <button type="button" className={`button secondary speaking-microphone${recorder.state === "recording" ? " recording" : ""}`}
+              disabled={recorder.state === "finishing" || (recorder.state === "idle" && (!canAnswer || !voiceInput || voicing || recorder.microphone !== "ready"))}
+              title={!voiceInput ? "语音转写使用 DeepSeek 官方连接。" : recorder.microphone === "ready"
+                ? "按住说话，松开后转写" : "麦克风就绪后可录音"}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                // 2026-11-21：录制前先停止历史录音，避免回放声进入麦克风。
+                recordedAudio.stop();
+                void recorder.start();
+              }} onPointerUp={() => recorder.stop()} onPointerCancel={() => recorder.stop(false)} onLostPointerCapture={() => recorder.stop()}
+              onKeyDown={(event) => {
+                if (event.key !== " " && event.key !== "Enter") return;
+                event.preventDefault();
+                // 2026-11-21：键盘开始录音时同样停止历史回放。
+                if (!event.repeat) {
+                  recordedAudio.stop();
+                  void recorder.start();
+                }
+              }} onKeyUp={(event) => {
+                if (event.key !== " " && event.key !== "Enter") return;
+                event.preventDefault();
+                recorder.stop();
+              }} onBlur={() => recorder.stop(false)}>
+              {/* 2026-11-21：按实际收到音频、收尾的状态反馈。 */}
+              {/* 2026-11-21：连接状态在顶部显示，作答区只显示本轮录音状态。 */}
+              <Mic size={16} aria-hidden="true" />{recorder.state === "recording" ? "录音中 · 松开转写"
+                : recorder.state === "finishing" ? "正在收尾…" : "按住说话"}
+            </button>}
+            <button className="button primary" type="submit" disabled={!canAnswer || !input.trim() || recorder.state !== "idle"}>发送</button>
+          </div>
+          {!voiceInput && models.isSuccess && <p className="muted">按住说话使用 DeepSeek 官方连接，当前可输入文字。</p>}
+        </form>}
       </div>
-      {!voiceInput && models.isSuccess && <p className="muted">按住说话使用 DeepSeek 官方连接，当前可输入文字。</p>}
-    </form>}
+      {session && detail && <aside className="speaking-detail" aria-label="AI 分析">
+        <div className="speaking-detail-head">
+          <h2>AI 分析</h2>
+          <button className="text-button" type="button" onClick={() => setDetail(false)}>收起</button>
+        </div>
+        {/* 2026-11-29：按每一轮我的回答给出问题、改进方向和示例回答。 */}
+        <p className="muted speaking-detail-hint">针对每一轮我的回答给出分析、改进方向和示例回答，只发送本题问答文本。</p>
+        {!canAnalyse && <p className="muted">需要在设置中启用带密钥的文本模型连接。</p>}
+        {analysisError && <p className="notice danger" role="alert">{analysisError}</p>}
+        {analysing && <p className="muted" role="status">正在请求模型分析本次问答…</p>}
+        {currentAnalysis && <>
+          {staleAnalysis && <p className="muted">这次练习有新内容，可重新分析。</p>}
+          <div className="speaking-detail-markdown"><NoteMarkdown content={currentAnalysis.content} /></div>
+        </>}
+        {!currentAnalysis && !analysing && answered && <p className="muted">这次练习还没有分析结果。</p>}
+        {!analysing && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button"
+          onClick={() => void analyse(session)}>{currentAnalysis ? "重新分析" : "开始分析"}</button>}
+        {/* 2026-11-29：看完分析后直接进入下一轮同一话题的练习。 */}
+        {finished && <p className="muted speaking-detail-hint">看完分析后点顶部「再练一轮」继续同一话题，练完可再次分析并对比。</p>}
+        {/* 2026-11-29：同一话题的多次练习在这里对照，练完一轮可先参考上一次的分析。 */}
+        {sessions.length > 1 && <section className="speaking-attempts" aria-label="多次练习">
+          <h3>多次练习</h3>
+          <p className="muted">该话题共 {sessions.length} 次练习，其中 {attempts.length} 次有 AI 分析。</p>
+          {!currentAnalysis && previousAnalysis && <details className="speaking-attempt-previous">
+            <summary>参考上次分析</summary>
+            <div className="speaking-detail-markdown"><NoteMarkdown content={previousAnalysis.content} /></div>
+          </details>}
+          {attempts.length > 1 && <button className="button secondary speaking-detail-again" type="button"
+            disabled={comparing || !canAnalyse} onClick={() => void compareAttempts(attempts)}>
+            {comparing ? "正在对比…" : comparisonText ? "重新对比" : "对比多次练习"}
+          </button>}
+          {compareError && <p className="notice danger" role="alert">{compareError}</p>}
+          {comparisonText && <div className="speaking-detail-markdown"><NoteMarkdown content={comparisonText.content} /></div>}
+          {comparison && !comparisonText && <p className="muted">练习记录有更新，可重新对比。</p>}
+        </section>}
+      </aside>}
+    </div>
   </section>;
 }

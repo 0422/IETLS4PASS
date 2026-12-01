@@ -27,6 +27,8 @@ pub(super) fn valid_highlights(value: &Value) -> bool {
         highlight["blockId"].as_str().is_some_and(|id| !id.is_empty())
             && range.is_some_and(|(start, end)| start < end)
             && highlight["text"].as_str().is_some_and(|text| !text.is_empty())
+            && highlight.get("learning").is_none_or(|mark| mark["source"].as_str().is_some_and(|source|
+                crate::ai_teacher::listening::valid_mark(mark,source,highlight)))
     }))
 }
 
@@ -37,17 +39,24 @@ pub(super) fn valid_draft(value: &Value) -> bool {
         && value["position"].as_f64().is_some_and(|position| position >= 0.0)
         // 2026-11-23：旧草稿可省略题面高亮，存在时校验标题块标识、选区和文字。
         && value.get("questionHighlights").map_or(true, valid_highlights)
+        && value.get("listeningSourceHash").is_none_or(|hash| hash.as_str().is_some_and(crate::ai_teacher::listening::valid_digest))
         && value["answers"].is_object()
 }
 
 #[tauri::command]
 pub fn save_listening_draft(db: State<'_, Database>, draft_id: String, draft: Value, expected: Option<DraftRevision>) -> CommandResult<Value> {
     key(&draft_id)?;
-    if !valid_draft(&draft) { return Err("听力草稿结构无效".into()); }
+    // 2026-11-28：单节写入与备份恢复使用同一旧草稿拦截条件。
+    if !valid_draft(&draft) || super::legacy::retired_draft(&draft_id, &draft) { return Err("听力草稿结构无效".into()); }
     key(draft["id"].as_str().unwrap_or_default())?;
     let mut connection = db.lock()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
     let current = current_draft(&transaction, &draft_id)?;
+    // 2026-11-28：同一次草稿可丢失版本证明，不能换成另一个版本后仍标为原题。
+    if current.as_ref().is_some_and(|previous| previous["id"] == draft["id"]
+        && !draft["listeningSourceHash"].is_null() && previous["listeningSourceHash"] != draft["listeningSourceHash"]) {
+        return Err("听力题源版本与草稿不符".into());
+    }
     if current.as_ref() == Some(&draft) { return Ok(draft); }
     let revision = match (current.as_ref(), expected) {
         (None, None) => 1,
@@ -67,7 +76,7 @@ pub fn save_listening_draft(db: State<'_, Database>, draft_id: String, draft: Va
 }
 
 #[tauri::command]
-pub fn commit_listening_section(db: State<'_, Database>, draft_id: String, record: Value, expected: DraftRevision) -> CommandResult<Value> {
+pub fn commit_listening_section(db: State<'_, Database>, draft_id: String, mut record: Value, expected: DraftRevision) -> CommandResult<Value> {
     key(&draft_id)?;
     key(&expected.id)?;
     if record["kind"] != "listening" || record["possible"].as_u64() != Some(10)
@@ -77,11 +86,24 @@ pub fn commit_listening_section(db: State<'_, Database>, draft_id: String, recor
     { return Err("听力 Section 成绩必须包含 10 道题".into()); }
     let mut connection = db.lock()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
-    if let Some(saved) = stored_record(&transaction, &record["id"])? { return Ok(saved); }
+    if stored_record(&transaction, &record["id"])?.is_some() {
+        return super::reading::accepted_record(&transaction, &record["id"]);
+    }
     let draft = current_draft(&transaction, &draft_id)?.ok_or_else(|| "听力草稿已结束，请返回列表".to_string())?;
-    if !matching(&draft, &expected) || draft["bankId"] != record["bankId"] || draft["examId"] != record["examId"]
+    if super::legacy::retired_draft(&draft_id, &draft) || !matching(&draft, &expected) || draft["bankId"] != record["bankId"] || draft["examId"] != record["examId"]
         || draft["answers"] != record["answers"] {
         return Err("听力草稿已更新，请返回列表重新继续做题".into());
+    }
+    // 2026-11-28：题源见证来自冻结的草稿，评分和作答仍走原有事务。
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("listeningSourceHash");
+        fields.remove("questionHighlights");
+        if let Some(highlights)=draft.get("questionHighlights") {
+            fields.insert("questionHighlights".into(),highlights.clone());
+        }
+        if let Some(hash) = draft["listeningSourceHash"].as_str().filter(|hash| crate::ai_teacher::listening::valid_digest(hash)) {
+            fields.insert("listeningSourceHash".into(), Value::String(hash.into()));
+        }
     }
     add_record(&transaction, &record)?;
     transaction.execute("DELETE FROM workspace_documents WHERE collection = 'listening-drafts' AND id = ?1", [draft_id]).map_err(message)?;

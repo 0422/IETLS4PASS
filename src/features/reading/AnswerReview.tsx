@@ -13,6 +13,7 @@ interface Props {
   showOutcome?: boolean;
   // 2026-11-27：听力总分与答案对比标题共用一行。
   headingAside?: ReactNode;
+  listeningAnnotation?: boolean;
 }
 
 // 2026-11-27：用已保存的得分和答案区分答对、答错、部分正确及未作答。
@@ -23,7 +24,7 @@ function answerOutcome({ userAnswer, points, possible }: AnswerResult): [string,
   return [points > 0 ? "部分正确" : "错误", "negative"];
 }
 
-export function AnswerReview({ details, explanation, onLocate, study = false, showOutcome = false, headingAside }: Props) {
+export function AnswerReview({ details, explanation, onLocate, study = false, showOutcome = false, headingAside, listeningAnnotation }: Props) {
   const notes = new Map(explanation?.questionExplanations?.flatMap((section) =>
     (section.items ?? []).filter((item) => item.questionId && item.text).map((item) => [item.questionId!, item.text!] as const)));
   return <section className="card review" aria-label="答案与解析">
@@ -52,9 +53,9 @@ export function AnswerReview({ details, explanation, onLocate, study = false, sh
       {explanation.questionExplanations.map((section, index) => <details key={index}>
         <summary>{section.sectionTitle || `解析 ${index + 1}`}</summary>
         {section.items?.length ? section.items.map((item, itemIndex) => <div key={itemIndex}>
-          <p>{item.text}</p>
+          <p data-listening-explanation={listeningAnnotation ? `explanation-${index}-${itemIndex}` : undefined}>{item.text}</p>
           {onLocate && item.questionId && <button type="button" className="text-button" onClick={() => onLocate(item.questionId!, item.text)}>定位第 {item.questionNumber ?? item.questionId} 题</button>}
-        </div>) : <p>{section.text}</p>}
+        </div>) : <p data-listening-explanation={listeningAnnotation ? `explanation-${index}` : undefined}>{section.text}</p>}
       </details>)}
     </div> : explanation === null && <p className="muted">上游快照未提供此篇解析。</p>}
     {Boolean(explanation?.passageNotes?.length) && <details className="passage-notes">

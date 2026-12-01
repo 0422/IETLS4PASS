@@ -207,6 +207,15 @@ interface CatalogItem {
 
 const sectionKey = (book: number, test: number, part: number) => `${book}-${test}-${part}`;
 
+// 2026-11-29：文件夹题源可能没有 scene 字段，用预设目录反查它所属的场景。
+export function sceneForSection(book?: number, test?: number, section?: number): ListeningScene | undefined {
+  if (book === undefined || test === undefined) return undefined;
+  for (const [scene, sections] of Object.entries(sectionsByScene) as [ListeningScene, readonly CatalogSection[]][]) {
+    if (sections?.some(([bookNo, testNo, part]) => bookNo === book && testNo === test && part === section)) return scene;
+  }
+  return undefined;
+}
+
 // 2026-11-20：按册展示固定的 Test 1–4 和 Section 1–4，题源就绪后关联对应节。
 export const listeningBooks = Array.from({ length: 16 }, (_, index) => 20 - index);
 const testNumbers = [1, 2, 3, 4];
@@ -216,9 +225,8 @@ export function listeningOrderGroups(book: number, rows: readonly ListeningRow[]
   // 2026-11-20：剑雅12的导出使用 Test 5–8，按资料原有编号展示。
   const tests = book === 12 && sources.some((row) => (row.test ?? 0) >= 5 && (row.test ?? 0) <= 8)
     ? testNumbers.map((test) => test + 4) : testNumbers;
-  return tests.map((test) => ({
-    test,
-    items: testNumbers.map((section) => {
+  return tests.map((test) => {
+    const items = testNumbers.map((section) => {
       const matching = sources.filter((row) => row.test === test && row.section === section);
       const exported = matching.find((row) => row.source.type === "folder" && row.source.entry.exportedListening);
       const row = matching.find((row) => row.potentialPractice &&
@@ -227,8 +235,9 @@ export function listeningOrderGroups(book: number, rows: readonly ListeningRow[]
       const audioRow = [exported, row, ...matching].find(canListenToRow);
       return { key: sectionKey(book, test, section), title: `Section ${section}`, row,
         subtitle: exported?.subtitle ?? row?.subtitle, audioRow };
-    }),
-  }));
+    }).filter((item) => item.row);
+    return { test, items };
+  }).filter((group) => group.items.length > 0);
 }
 
 // 2026-11-20：用书号、Test 和 Part 匹配已有题源，同时保留同场景中用户新加的题目。
@@ -257,10 +266,7 @@ export function listeningCatalogGroups(scene: ListeningScene, rows: readonly Lis
     const key = sectionKey(book, test, part);
     const title = `Test ${test} Part ${part}`;
     const matching = sources.get(key);
-    if (!matching) {
-      addItem(book, { key, title });
-      continue;
-    }
+    if (!matching) continue;
     for (const row of matching) {
       addItem(book, { key: row.id, title, row });
       included.add(row.id);
@@ -274,5 +280,6 @@ export function listeningCatalogGroups(scene: ListeningScene, rows: readonly Lis
   }
 
   return [...groups].sort(([leftBook], [rightBook]) => (rightBook ?? 0) - (leftBook ?? 0))
-    .map(([book, items]) => ({ book, items }));
+    .map(([book, items]) => ({ book, items }))
+    .filter((group) => group.items.length > 0);
 }

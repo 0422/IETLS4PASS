@@ -1,9 +1,12 @@
 // 2026-11-20：本机词条编辑沿用原来的复习标识，删除状态和内容编辑用同一条记录保存。
+import type { ListeningVocabularyMeta } from "./listeningVocabulary";
 import type { Word } from "./types";
 
 // 2026-11-20：单独保存考点词的资料元数据，编辑普通词条字段时继续显示原详解。
 // 2026-11-20：为 AWL 学术词汇表保留独立的编辑和复习标识。
-export type VocabularyListId = "ielts_core" | "ielts_538" | "awl" | "reading";
+// 2026-12-01：听力真题生词作为词汇基石的可选词表。
+export const vocabularyListIds = ["ielts_core", "ielts_538", "awl", "reading", "listening"] as const;
+export type VocabularyListId = (typeof vocabularyListIds)[number];
 interface VocabularyStudyFields {
   category: 1 | 2 | 3;
   rank?: number;
@@ -29,6 +32,8 @@ interface VocabularyWordFamily {
 
 export type VocabularyWord = Word & {
   title?: string;
+  // 2026-12-01：听力真题生词保留提取来源和练习信息。
+  listening?: ListeningVocabularyMeta;
   study?: VocabularyStudyFields & { notes: VocabularyStudyNote[] };
   wordFamily?: VocabularyWordFamily;
 };
@@ -63,7 +68,8 @@ export function vocabularyEntries(
     const display = edited?.kind === "replace" ? edited.word : word;
     // 2026-11-20：保留原资料的分类和详解，复习和编辑继续使用同一词条标识。
     // 2026-11-20：改拼写或释义后仍显示原词族资料。
-    entries.set(id, { ...display, id, title: word.title, study: word.study, wordFamily: word.wordFamily });
+    // 2026-12-01：听力真题生词的来源和练习信息随词条保留。
+    entries.set(id, { ...display, id, title: word.title, listening: word.listening, study: word.study, wordFamily: word.wordFamily });
   }
   return [...entries.values()];
 }

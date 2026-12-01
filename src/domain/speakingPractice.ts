@@ -7,6 +7,8 @@ import type { ExaminerVoice } from "./kokoroSpeech";
 
 export type SpeakingPhase = "questions" | "prepare" | "long-turn" | "follow-up" | "finished";
 export type SpeakingEndReason = "time" | "rounds" | "manual";
+// 2026-11-29：严格计时按 Part 时长自动结束，练习模式放宽到兜底上限，Part 1 完全不计时。
+export type SpeakingMode = "timed" | "practice" | "untimed";
 
 export interface SpeakingMessage {
   role: "assistant" | "user";
@@ -38,6 +40,8 @@ export interface SpeakingSession {
   endReason?: SpeakingEndReason;
   // 2026-11-21：旧存档可缺少此字段，回放时使用默认音色。
   examinerVoice?: ExaminerVoice;
+  // 2026-11-29：旧存档缺少此字段时按严格计时处理。
+  mode?: SpeakingMode;
 }
 
 // 2026-11-27：总览计数和练习记录采用相同的口语完成条件。
@@ -51,8 +55,9 @@ export const speakingLimits = {
   3: { totalMs: 300_000, rounds: 5 },
 } as const;
 
-// 2026-11-21：在新会话上固定考官音色，历史回放沿用该次选择。
-export function startSpeakingSession(topic: SpeakingTopic, now: number, examinerVoice: ExaminerVoice = defaultExaminerVoice): SpeakingSession {
+// 2026-11-21：在新会话上固定考官音色和计时模式，历史回放沿用该次选择。
+export function startSpeakingSession(topic: SpeakingTopic, now: number, examinerVoice: ExaminerVoice = defaultExaminerVoice,
+  mode: SpeakingMode = "timed"): SpeakingSession {
   const time = new Date(now).toISOString();
   return {
     id: crypto.randomUUID(), revision: 0, topicId: speakingTopicId(topic), title: topic.title, book: topic.book,
@@ -60,10 +65,35 @@ export function startSpeakingSession(topic: SpeakingTopic, now: number, examiner
     elapsedMs: 0, phaseStartedMs: 0, runningSince: topic.part === 2 ? now : null, messages: [],
     // 2026-11-21：只存音色标识，考官语音按需在本机合成。
     examinerVoice,
+    // 2026-11-29：Part 1 不计时，其余 Part 在开始时固定模式。
+    mode: topic.part === 1 ? "untimed" : mode,
   };
 }
 
+// 2026-11-29：Part 1 不再计时，旧记录里的 Part 1 也按不计时处理。
+export function speakingMode(session: SpeakingSession): SpeakingMode {
+  if (session.part === 1) return "untimed";
+  return session.mode ?? "timed";
+}
+
+export function speakingTimed(session: SpeakingSession) {
+  return speakingMode(session) === "timed";
+}
+
+// 2026-11-29：Part 1 没有时间上限，练习模式不按考试时长计时但有兜底上限。
+export const speakingPracticeFactor = 2;
+export function speakingTimeLimit(session: SpeakingSession) {
+  const mode = speakingMode(session);
+  if (mode === "untimed") return Number.POSITIVE_INFINITY;
+  const limit = speakingLimits[session.part].totalMs;
+  return mode === "practice" ? limit * speakingPracticeFactor : limit;
+}
+
 export function speakingDeadline(session: SpeakingSession) {
+  const mode = speakingMode(session);
+  // 2026-11-29：不计时和练习模式都没有阶段截止时间，只在兜底上限处结束。
+  if (mode === "untimed") return Number.POSITIVE_INFINITY;
+  if (mode === "practice") return speakingTimeLimit(session);
   const limit = speakingLimits[session.part].totalMs;
   if (session.phase === "prepare") return Math.min(limit, session.phaseStartedMs + 60_000);
   if (session.phase === "long-turn") return Math.min(limit, session.phaseStartedMs + 120_000);
@@ -103,9 +133,12 @@ export function recordSpeakingAnswer(
     ...(input === "voice" && audioId ? { audioId } : {}),
   };
   const next: SpeakingSession = { ...paused, messages: [...paused.messages, message] };
-  if (next.elapsedMs >= speakingLimits[next.part].totalMs) return finishSpeaking(next, "time", now);
+  // 2026-11-29：练习模式放宽到兜底上限；不计时的 Part 1 不按轮数结束，由考生自己结束。
+  if (next.elapsedMs >= speakingTimeLimit(next)) return finishSpeaking(next, "time", now);
   if (next.phase === "long-turn") return { ...next, phase: "follow-up", phaseStartedMs: next.elapsedMs };
-  if (speakingRoundCount(next) >= speakingLimits[next.part].rounds) return finishSpeaking(next, "rounds", now);
+  if (speakingMode(next) !== "untimed" && speakingRoundCount(next) >= speakingLimits[next.part].rounds) {
+    return finishSpeaking(next, "rounds", now);
+  }
   return next;
 }
 
@@ -114,12 +147,39 @@ export function beginLongTurn(session: SpeakingSession, now: number): SpeakingSe
   return { ...prepared, phase: "long-turn", phaseStartedMs: prepared.elapsedMs, runningSince: now };
 }
 
+// 2026-11-29：不计时的 Part 1 到达默认轮数后停止自动提问，由考生决定继续或结束。
+export function speakingRoundLimit(session: SpeakingSession) {
+  return speakingMode(session) === "untimed" && speakingRoundCount(session) >= speakingLimits[session.part].rounds;
+}
+
 export function awaitingQuestion(session: SpeakingSession) {
   const phase = session.phase;
   return (phase === "questions" || phase === "follow-up") && !session.endReason
+    && !speakingRoundLimit(session)
     && session.messages.at(-1)?.role !== "assistant";
 }
 
+
+// 2026-11-29：AI 分析按轮次对齐考官提问与考生回答。
+export interface SpeakingTurn {
+  question: string;
+  answer: string;
+}
+
+export function speakingTurns(session: SpeakingSession): SpeakingTurn[] {
+  const turns: SpeakingTurn[] = [];
+  for (const message of session.messages) {
+    if (message.role === "assistant") {
+      turns.push({ question: message.content, answer: "" });
+      continue;
+    }
+    // 2026-11-29：Part 2 的陈述没有考官消息，单独成为一轮并标明无提问。
+    const open = turns.at(-1);
+    if (open && !open.answer) open.answer = message.content;
+    else turns.push({ question: "", answer: message.content });
+  }
+  return turns;
+}
 
 // 2026-11-22：口语业务只传文档标识、题目数据与对话历史。
 export function examinerRequest(topic: SpeakingTopic, session: SpeakingSession) {

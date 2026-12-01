@@ -14,6 +14,10 @@ IELTS-practice-main/
 !/data/.gitkeep
 /resource/*
 !/resource/.gitkeep
+# 2026-12-01：9988 资源、抓取脚本和登录态只留在本机，不进入仓库。
+/resource/9988听力答案词/
+# 2026-12-01：编号调整前后的听力副本只留本机，避免音频和图片进入仓库。
+/.data-backup/
 
 # 2026-11-23：排除含模型密钥的 SQLite 数据库及其写入文件。
 ietls4pass.db

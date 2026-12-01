@@ -23,11 +23,12 @@ interface Props {
   highlights?: PassageHighlight[];
   // 2026-11-27：题面根据调用方提供的已保存判分展示颜色。
   answerFeedback?: AnswerFeedback;
+  disableAnswerAutocomplete?: boolean;
 }
 
 const selection = (answer: Answer | undefined) => Array.isArray(answer) ? answer : answer ? [answer] : [];
 
-export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCoverage, onSelection, highlights, answerFeedback }: Props) {
+export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCoverage, onSelection, highlights, answerFeedback,disableAnswerAutocomplete }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const passage = useRef<HTMLDivElement>(null);
   const groups = useRef<HTMLDivElement>(null);
@@ -88,6 +89,9 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
       zone.dataset.dropAnswer = id;
     }
 
+    // 2026-11-28：听力文本输入使用独立名称且关闭历史联想，保留已解析的题号绑定。
+    const inputScope=disableAnswerAutocomplete ? crypto.randomUUID() : "";
+    let inputIndex=0;
     for (const field of paper.querySelectorAll<Field>("input, select, textarea")) {
       let ids = questionIds(field.name || field.dataset.questionId || field.dataset.question, order);
       if (!ids.length) ids = questionIds(field.id, order);
@@ -110,6 +114,14 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
         const choice = field instanceof HTMLInputElement && ["checkbox", "radio"].includes(field.type)
           ? ` ${field.parentElement?.textContent?.trim() || field.value}` : "";
         field.setAttribute("aria-label", `第 ${label} 题${choice}`);
+      }
+      if (inputScope && (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement &&
+        ["text","search","number"].includes(field.type))) {
+        field.autocomplete="off";
+        field.setAttribute("autocorrect","off");
+        field.spellcheck=false;
+        field.removeAttribute("list");
+        field.name=`listening-${inputScope}-${inputIndex++}`;
       }
       ids.forEach((id) => ready.add(id));
     }
@@ -191,7 +203,7 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
       paper.removeEventListener("drop", drop);
       paper.removeEventListener("dragend", dragEnd);
     };
-  }, [exam, mediaUrl]);
+  }, [exam, mediaUrl,disableAnswerAutocomplete]);
 
   // 2026-11-19：高亮更新仅改变原文文字包裹，保持已有作答控件。
   useLayoutEffect(() => {

@@ -37,8 +37,15 @@ export async function importFolder(folder: BankFolder, previous?: FolderCatalog,
   const scan = await desktop.scanBank(folder.id);
   // 2026-11-20：升级听力目录索引后重新识别已下载的题源。
   // 2026-11-21：升级图片、答案和解析读取后重新扫描原有听力目录。
-  const revision = folder.kind === "listening" ? `listening-export-v2:${scan.revision}` : scan.revision;
-  if (!force && previous && previous.revision === revision) return { count: previous.entries.length, skipped: scan.skipped, changed: false };
+  // 2026-11-29：刷新旧听力目录，为已有 Section 补齐题型摘要。
+  // 2026-11-29：题型规则修正后重建旧索引，更新以输入框呈现的匹配题摘要。
+  const revision = folder.kind === "listening" ? `listening-export-v4:${scan.revision}` : scan.revision;
+  // 2026-11-29：版本相同的旧索引也可能缺少题型字段，需重扫一次补齐。空数组表示已识别但没有可用题型。
+  const questionTypesReady = folder.kind !== "listening" || previous?.entries.every((entry) =>
+    !entry.exportedListening || Array.isArray(entry.exportedListening.questionTypes));
+  if (!force && previous && previous.revision === revision && questionTypesReady) {
+    return { count: previous.entries.length, skipped: scan.skipped, changed: false };
+  }
   const { files } = scan;
   let aliases: FolderCatalog["aliases"];
   let entries: LocalEntry[] = [];
@@ -139,8 +146,17 @@ export async function folderReadingAsset(catalog: FolderCatalog, requestedId: st
     ? JSON.parse(text.replace(/^\uFEFF/, "")) as ReadingAsset
     : { exam: registeredJson<ReadingExam>(text, registrant),
       explanation: entry.explanation ? registeredJson<Explanation>(await desktop.bankText(catalog.folderId, entry.explanation), registrant) : null };
-  const { exam } = asset;
-  if (exam.examId !== id || !Array.isArray(exam.questionOrder) || !Array.isArray(exam.questionGroups) || !Array.isArray(exam.passage?.blocks)) {
+  // 2026-11-28：结构化目录题源必须匹配索引 ID，并符合单篇正文、题组和答案的契约。
+  const exam = asset?.exam;
+  if (exam?.examId !== id || typeof exam.meta?.title !== "string" || !["P1", "P2", "P3"].includes(exam.meta.category)
+    || !Array.isArray(exam.passage?.blocks) || !exam.passage.blocks.every((block) =>
+      typeof block?.blockId === "string" && typeof block.kind === "string" && (block.html === undefined || typeof block.html === "string"))
+    || !Array.isArray(exam.questionOrder) || !exam.questionOrder.every((question) => typeof question === "string")
+    || !Array.isArray(exam.questionGroups) || !exam.questionGroups.every((group) =>
+      typeof group?.groupId === "string" && typeof group.kind === "string" && typeof group.bodyHtml === "string"
+      && Array.isArray(group.questionIds) && group.questionIds.every((question) => typeof question === "string")
+      && (group.leadHtml === undefined || typeof group.leadHtml === "string"))
+    || !exam.answerKey || typeof exam.answerKey !== "object" || Array.isArray(exam.answerKey)) {
     throw new Error("登记数据与阅读索引不一致。");
   }
   const localMedia: Record<string, string> = {};

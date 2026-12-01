@@ -106,7 +106,10 @@
 
 将题目 JSON 放入 `data/writing/Task 1/` 或 `data/writing/Task 2/` 的分类目录。`meta.task` 填写 `Task 1` 或 `Task 2`，与目录一致。软件从 `meta` 读取题号、来源、题型和话题，用 `prompt.blocks` 或 `prompt.text` 展示题面，通过 `prompt.images` 关联本地图片，用 `modelAnswer` 展示范文。新增题目时保留题图子目录和文件名。
 
-作答视图提供计时和实时词数。正式提交写入 `writing-submissions`，保存正文、题目标识和提交时间。再次打开同一题可查看最近一次提交。
+作答视图提供计时和实时词数。正式提交写入 `writing-submissions`，保存正文、题目标识、提交时间、用时、词数和题源。再次打开同一题可查看最近一次提交。未提交的正文和累计用时保存在 `writing-drafts`，可在再次打开时继续；AI 批改结果按提交标识保存在 `writing-analyses`。题目页可切换到「历史」查看该题的全部正式提交。
+
+<!-- 2026-12-01：写作批改组合 Task Skill 文档，题图改用剑桥雅思出处指代。 -->
+提交后，标题行的「AI 分析」在作答区右侧展开第三栏，题面、作答/范文与分析三栏之间的分隔条可拖拽改宽。批改请求按顺序组合该 Task 的评分文档（`IELTS-Writing-Task1-Skill.md` 或 `IELTS-Writing-Task2-Skill.md`）与 `writing-coach.md` 输入模板，发送题面、作文、字数、用时和题源，并明确要求评分理由、评价和建议等说明文字使用简体中文，只保留英文原句、改写句和英文例句。Task 1 的题图不随请求发送，改用 `meta.book` 与 `meta.code` 生成的剑桥雅思册次、Test 和题号指代，模型无法确认图表内容时按 Skill 规则限制任务维度评分。打开面板会为当前提交自动批改一次，也可手动重新批改覆盖同一次提交的旧结果；全英文回复不写入批改记录，需要重新分析。两份 Skill 文档和 `writing-coach.md` 都在设置页的 Prompt 文档中注册，安装版首次使用时补齐默认内容。
 
 ## 成绩与恢复
 
@@ -130,6 +133,56 @@
 「AWL 学术词汇表」来自 `IELTS资料/词汇/` 下两份内容相同的 AWL PDF。每个词族占一个词条，10 个 Sublist 共 570 个词族。`wordFamily` 保存分组、原表斜体标示的常用词形、同族词形和来源页。去掉 `visualised` 在同一词族中的重复项后，共保留 2,541 个同族词形。原始词族信息与用户编辑的释义、音标等字段各自保存。
 
 「538 考点词」来自 `IELTS资料/词汇/` 的总表和七份详解。按总表实际标红内容归并后，共 526 个词条，其中 376 个为主词。`words[].study.noteIds` 指向 `notes` 中的详解，替换词可共享一个或多个主词的讲解。详解按词头匹配并保留原 PDF 文件名、页码和编号。遇到拼写变体或编号顺序不同的词，仍关联到相应词头。分级和重要性排行保留在原表字段中。
+
+## 9988 答案词资料包
+
+<!-- 2026-12-01：记录 9988 答案词的本地目录结构和字段，素材由用户本机导入。 -->
+`data/answer-words/` 存放《9988雅思听力真题答案词汇》的答案词、听写音频和配套章节音频，由 `resource/9988听力答案词/scripts/fetch-9988.mjs` 从用户自己的官网账号导入。该目录被 `.gitignore` 排除，不随安装包分发。
+
+```text
+data/answer-words/
+├── index.json            单元 49 个、专项 17 个，含播放参数
+├── units/<code>.json     每个单元一份，例如 A1-1、A35
+├── categories/<code>.json 每个易丢分专项一份，例如 C2A、C8C
+├── chapters.json         配套音频清单（139 段，三个章节）
+├── audio/words/<wordId>.mp3   单词发音，按站点 wordId 命名，全局唯一
+└── audio/chapters/<章节>-<序号>.mp3
+```
+
+接口原始返回（`/api/test/catalog`）留档在 `resource/9988听力答案词/raw/catalog.json`，只用于对账，运行时不读。
+
+| 字段 | 意义 |
+|---|---|
+| `format` | 单元/专项文件固定为 `ietls4pass-answer-words-item-v1` |
+| `kind` | `unit` 或 `category` |
+| `code`、`name` | 站点编号与显示名，名称里的 `{64个数字}` 是书上的词条数 |
+| `total`、`hasBeginning` | 站点认定的总条数；`hasBeginning` 表示含 1 条单元开场白，因此 `total = words.length + 1` |
+| `interval`、`randomable` | 常速听写间隔（秒）与是否随机乱序 |
+| `words[].number` | 该轮训练中的词序号，从 1 开始 |
+| `words[].text` | 正确答案原文；同一答案的多种写法用 `/` 连接，例如 `2.05 pm/2:05 pm` |
+| `words[].accepted` | 由 `text` 按 `/` 拆出的可接受写法 |
+| `words[].wordId` | 站点词条 ID，同时决定音频文件名，跨单元/专项复用时靠它去重 |
+| `words[].audio` | 相对资料根目录的音频路径 |
+| `words[].extraSeconds` | 站点的 `deltaSeconds`，可正可负；实际等待 = `interval + extraSeconds` |
+| `words[].tags` | 大类标签（`C1` 货币属性、`C2` 时间/日期/价格类），专项细分码不在此列 |
+| `words[].currency` | 0/1/2/3 对应无、`￡`、`$`、`€`，价格类答案的输入框前缀 |
+
+听写视图按 `interval + extraSeconds` 调度，结束后给 120 秒修改时间；判分用 `accepted` 逐个比对，`currency > 0` 时把符号拼回输入值，`tags` 含 `C2` 的条目允许人工改判为正确。
+
+每次提交写入 SQLite 的 `answer-word-attempts` 集合（不进四科成绩），结构如下。错词复盘用 `parentId` 指向上一轮，可多轮嵌套。
+
+```jsonc
+{
+  "id": "…", "kind": "unit", "code": "A1-1", "name": "Unit A1 (Block A1-1) 纯数字",
+  "speed": "normal", "parentId": null,
+  "startedAt": "…", "submittedAt": "…",
+  "words": [{ "wordId": "…", "text": "889740", "audio": "audio/words/….mp3",
+              "extraSeconds": -2, "tags": [], "currency": 0,
+              "input": "889740", "correct": true, "selfJudgment": false }]
+}
+```
+
+
 
 ## 备份
 

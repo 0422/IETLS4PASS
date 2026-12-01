@@ -13,7 +13,7 @@ const COLLECTION: &str = "speaking-sessions";
 pub(super) const AUDIO_COLLECTION: &str = "speaking-audio";
 const MAX_WAV_BYTES: usize = 44 + 120 * 16_000 * 2;
 
-fn recording_bytes(encoded: &str) -> CommandResult<Vec<u8>> {
+pub(super) fn recording_bytes(encoded: &str) -> CommandResult<Vec<u8>> {
     let invalid = || "口语录音不是有效的单声道 16 kHz PCM WAV。".to_string();
     if encoded.len() > MAX_WAV_BYTES.div_ceil(3) * 4 { return Err(invalid()); }
     let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
@@ -50,6 +50,8 @@ pub(super) fn valid_session(value: &Value) -> bool {
         && value["elapsedMs"].is_u64() && value["phaseStartedMs"].is_u64()
         // 2026-11-21：兼容没有预设考官音色的旧会话。
         && (value["examinerVoice"].is_null() || matches!(value["examinerVoice"].as_str(), Some("bf_emma" | "bm_george")))
+        // 2026-11-29：旧会话没有计时模式；Part 1 记录为 untimed，其余为计时或练习。
+        && (value["mode"].is_null() || matches!(value["mode"].as_str(), Some("timed" | "practice" | "untimed")))
         && (value["runningSince"].is_null() || value["runningSince"].is_u64())
         && value["messages"].as_array().is_some_and(|items| items.iter().all(|item| {
             matches!(item["role"].as_str(), Some("assistant" | "user")) && item["content"].is_string()
@@ -60,6 +62,18 @@ pub(super) fn valid_session(value: &Value) -> bool {
         }))
 }
 
+// 2026-11-29：口语 AI 分析按会话保存，随学习诊断和备份一起读写。
+pub(super) fn valid_analysis(value: &Value) -> bool {
+    value["id"].is_string() && value["sessionId"].is_string() && value["topicId"].is_string()
+        && value["title"].is_string() && matches!(value["part"].as_u64(), Some(1..=3))
+        && matches!(value["mode"].as_str(), Some("timed" | "practice" | "untimed"))
+        && value["startedAt"].is_string() && value["createdAt"].is_string() && value["model"].is_string()
+        && value["rounds"].is_u64() && value["messages"].is_u64()
+        // 2026-11-29：分析文档标识与会话一致，重新分析即可覆盖同一次练习。
+        && value["id"].as_str() == value["sessionId"].as_str()
+        && value["content"].as_str().is_some_and(|text| !text.trim().is_empty())
+}
+
 // 2026-11-27：在练习记录的批量删除事务中清理已结束会话及其录音。
 pub(super) fn delete_finished_session(connection: &Connection, id: &str) -> CommandResult<()> {
     key(id)?;
@@ -67,6 +81,10 @@ pub(super) fn delete_finished_session(connection: &Connection, id: &str) -> Comm
     if session["phase"].as_str() != Some("finished") {
         return Err("只能从练习记录删除已结束的口语会话。".into());
     }
+    // 2026-11-29：会话删除时一并清掉它的 AI 分析，避免诊断里留下孤立结果。
+    connection.execute(
+        "DELETE FROM workspace_documents WHERE collection = 'speaking-analyses' AND id = ?1", [id],
+    ).map_err(message)?;
     if let Some(messages) = session["messages"].as_array() {
         for audio_id in messages.iter().filter_map(|item| item["audioId"].as_str()) {
             connection.execute(

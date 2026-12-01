@@ -10,6 +10,12 @@ import type { VocabularyEdit, VocabularyEntry } from "../domain/vocabulary";
 const pageSize = 20;
 type WordForm = { id: string; word: string; meaning: string; example: string; freq: string; phonetic: string };
 
+// 2026-12-01：听力真题生词的提取时间按本机格式展示。
+function timeText(value?: string) {
+  const ms = value ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? new Date(ms).toLocaleString("zh-CN") : "—";
+}
+
 // 2026-11-20：计算菜单在列表可见区域内的方向，避免底部条目的操作被裁切。
 // 2026-11-21：课程笔记复用词汇列表的更多操作浮层定位。
 export function placeListMenu(menu: HTMLDetailsElement, listSelector = ".vocabulary-list-entries") {
@@ -188,8 +194,8 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
           onChange={(event) => setDraft({ ...draft, meaning: event.target.value })} /></label>
         <label>例句<textarea rows={3} value={draft.example} disabled={saving}
           onChange={(event) => setDraft({ ...draft, example: event.target.value })} /></label>
-        <label>词频<input type="number" min="0" step="any" value={draft.freq} disabled={saving}
-          onChange={(event) => setDraft({ ...draft, freq: event.target.value })} /></label>
+        {!selected?.listening && <label>词频<input type="number" min="0" step="any" value={draft.freq} disabled={saving}
+          onChange={(event) => setDraft({ ...draft, freq: event.target.value })} /></label>}
         {problem && <p role="alert" className="notice danger">{problem}</p>}
         <div className="table-actions">
           <button type="submit" className="button primary" disabled={saving}>{saving ? "正在保存…" : "保存"}</button>
@@ -198,9 +204,21 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
       </form> : selected && <dl className="vocabulary-word-fields">
         <div><dt>释义</dt><dd>{selected.meaning || "—"}</dd></div>
         <div><dt>例句</dt><dd>{selected.example || "—"}</dd></div>
-        <div><dt>词频</dt><dd>{selected.freq ?? "—"}</dd></div>
+        {!selected.listening && <div><dt>词频</dt><dd>{selected.freq ?? "—"}</dd></div>}
         <div><dt>音标</dt><dd>{selected.phonetic || "—"}</dd></div>
-        {selected.title && <div><dt>来源</dt><dd>{selected.title}</dd></div>}
+        {selected.title && <div><dt>{selected.listening ? "来源题目" : "来源"}</dt><dd>{selected.title}</dd></div>}
+        {/* 2026-12-01：听力真题生词显示专项训练原有的来源、状态和练习信息。 */}
+        {selected.listening && <>
+          <div><dt>生词类型</dt><dd>{selected.listening.source === "spelling" ? "拼写错误" : "高亮生词"}</dd></div>
+          {selected.listening.wrongAnswer && <div><dt>你曾写</dt><dd lang="en">{selected.listening.wrongAnswer}</dd></div>}
+          {selected.listening.context && <div><dt>语境 / 出处</dt><dd>{selected.listening.context}</dd></div>}
+          {selected.listening.note && <div><dt>标注备注</dt><dd>{selected.listening.note}</dd></div>}
+          <div><dt>出现次数</dt><dd>{selected.listening.times} 次</dd></div>
+          <div><dt>收录状态</dt><dd>{selected.listening.status === "new" ? "新增" : "已收录"}</dd></div>
+          <div><dt>练习情况</dt><dd>{selected.listening.mastered ? "已掌握" : "待练习"} · 已练 {selected.listening.reviews} 次</dd></div>
+          <div><dt>首次收录</dt><dd>{timeText(selected.listening.firstSeen)}</dd></div>
+          <div><dt>最近出现</dt><dd>{timeText(selected.listening.lastSeen)}</dd></div>
+        </>}
         {/* 2026-11-20：按原表区分分组、最常用词形和同族成员。 */}
         {wordFamily && <>
           <div><dt>AWL 分组</dt><dd lang="en">Sublist {wordFamily.sublist}</dd></div>

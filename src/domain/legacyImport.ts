@@ -20,14 +20,49 @@ function iso(value: unknown) {
 function legacyKind(raw: Record<string, unknown>, metadata: Record<string, unknown>, real: Record<string, unknown>) {
   const type = [raw.type, raw.examType, raw.kind, metadata.type, metadata.examType, real.type, real.examType, real.pageType]
     .map(string).join(" ").toLowerCase();
-  // 2026-11-28：仅排除旧组合成绩，单篇记录保留原有识别口径。
-  if (/suite|套题/.test(type) || [raw, metadata, real].some((item) => item.suiteId != null || item.suitePosition != null) || [
-    raw.suiteEntries, raw.children, raw.suiteRecords, raw.subRecords, raw.suiteResults,
-    raw.suiteEntrySummaries, real.suiteResults, real.subRecords,
-  ].some((value) => Array.isArray(value) && value.length > 0)) return null;
   if (/listen|听力/.test(type)) return "listening";
   if (/read|阅读/.test(type) || /^p[123]-/.test(string(raw.examId))) return "reading";
   return null;
+}
+
+// 2026-11-28：在原版数据投影前判断旧标记及明确的关联 ID。
+const childFields = ["children", "suiteEntries", "suiteRecords", "subRecords", "suiteResults", "suiteEntrySummaries"];
+const wrappers = ["raw", "realData", "metadata", "readingTiming", "pendingResult"];
+const retiredId = (id: string) => /^(?:legacy:)?suite:/.test(id);
+const sourceId = (item: Record<string, unknown>) => [item.id, item.recordId, item.sessionId, item.attemptId].map(string).find(Boolean) ?? "";
+
+export function legacyRetired(value: unknown): boolean {
+  const item = object(value);
+  return [item.type, item.examType, item.kind, item.pageType].map(string).some((kind) => /suite|套题/i.test(kind))
+    || retiredId(sourceId(item)) || item.suiteId != null || item.suitePosition != null
+    || childFields.some((field) => array(item[field]).length > 0)
+    || wrappers.some((field) => item[field] != null && legacyRetired(item[field]));
+}
+
+function collectChildren(value: unknown, output: Map<string, Record<string, unknown>[]>) {
+  const item = object(value);
+  for (const field of childFields) for (const child of array(item[field])) {
+    const childId = string(child) || sourceId(object(child));
+    if (childId) output.set(childId, [...(output.get(childId) ?? []), object(child)]);
+    collectChildren(child, output);
+  }
+  for (const field of wrappers) if (item[field] != null) collectChildren(item[field], output);
+}
+
+export function cleanLegacyArchive(value: unknown, discarded: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) {
+    const rows = value.map((row) => cleanLegacyArchive(row, discarded)).filter((row) => row !== undefined);
+    return value.length && !rows.length ? undefined : rows;
+  }
+  if (!value || typeof value !== "object") return value;
+  const item = object(value);
+  if (legacyRetired(item) || [item.id, item.recordId, item.sessionId, item.attemptId].some((id) => discarded.has(string(id)))) return undefined;
+  const fields = Object.entries(item).flatMap(([key, field]) => {
+    if (retiredId(key) || discarded.has(key)) return [];
+    const kept = cleanLegacyArchive(field, discarded);
+    return kept === undefined ? [] : [[key, kept]];
+  });
+  return Object.keys(item).length && !fields.length ? undefined : Object.fromEntries(fields);
 }
 
 // 2026-11-28：转换已有标识的正式单篇成绩，沿用原记录的得分证据。
@@ -139,6 +174,7 @@ export function legacyPracticeRecords(value: unknown, allowEmpty = false) {
   const root = object(value);
   const nested = object(root.data);
   let candidates: unknown[];
+  let layers: unknown[] = [];
   if (root.format === "ielts-atlas-data-v2") {
     const source = object(root.entities);
     const layer = (rows: unknown) => new Map(array(rows).map((row) => {
@@ -148,7 +184,9 @@ export function legacyPracticeRecords(value: unknown, allowEmpty = false) {
     const details = layer(source.practiceDetails);
     const annotations = layer(source.practiceAnnotations);
     // 2026-11-28：按记录 ID 合并原版单篇的摘要、答案和批注。
-    candidates = [...layer(source.practiceSummaries)].map(([id, summary]) => ({
+    const summaries = layer(source.practiceSummaries);
+    layers = [...summaries, ...details, ...annotations].map(([id, row]) => ({ ...row, id }));
+    candidates = [...summaries].map(([id, summary]) => ({
       ...summary, ...details.get(id), ...annotations.get(id), id,
     }));
   } else {
@@ -159,8 +197,27 @@ export function legacyPracticeRecords(value: unknown, allowEmpty = false) {
       object(root.exam_system_practice_records).data, object(nested.exam_system_practice_records).data,
     ].flatMap(array);
   }
-  const accepted = candidates.map((row) => normalize(row)).filter((row) => row !== null);
+  const children = new Map<string, Record<string, unknown>[]>();
+  const discarded = new Set<string>();
+  for (const row of [...candidates, ...layers].filter(legacyRetired)) {
+    const id = sourceId(object(row));
+    if (id) discarded.add(id);
+    collectChildren(row, children);
+  }
+  const explicitlyRetired = new Set(discarded);
+  for (const id of children.keys()) discarded.add(id);
+  const accepted = candidates.flatMap((row) => {
+    const item = object(row);
+    const id = sourceId(item);
+    if (legacyRetired(row) || (layers.length > 0 && explicitlyRetired.has(id)) || children.get(id)?.some((child) =>
+      !["kind", "bankId", "examId", "submittedAt"].some((field) => typeof child[field] === "string"
+        && typeof item[field] === "string" && child[field] !== item[field]))) return [];
+    const record = normalize(row);
+    if (!record) return [];
+    discarded.delete(id);
+    return [record];
+  });
   const records = [...new Map(accepted.map((record) => [record.id, record])).values()];
   if (!allowEmpty && !records.length) throw new Error("没有找到有原始标识的正式历史记录。");
-  return { records, ignored: candidates.length - records.length };
+  return { records, ignored: candidates.length - records.length, discarded };
 }

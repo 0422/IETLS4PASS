@@ -29,10 +29,47 @@ export interface WritingSubmission {
   title: string;
   answer: string;
   submittedAt: string;
+  // 2026-12-01：补存本次用时、词数和题源，历史回看不再依赖当前题库。
+  elapsedMs?: number;
+  wordCount?: number;
+  bankId?: string;
+  file?: string;
+  code?: string;
+  category?: string;
+}
+
+// 2026-12-01：未提交的正文和计时按题目保存，离开后可以继续。
+export interface WritingDraft {
+  id: string;
+  task: WritingTask;
+  questionId: string;
+  title: string;
+  bankId: string;
+  file: string;
+  answer: string;
+  elapsedMs: number;
+  updatedAt: string;
+}
+
+// 2026-12-01：AI 批改按提交标识保存，重新批改覆盖同一次提交的结果。
+export interface WritingAnalysis {
+  id: string;
+  submissionId: string;
+  task: WritingTask;
+  questionId: string;
+  title: string;
+  createdAt: string;
+  model: string;
+  content: string;
 }
 
 export function writingQuestionKey(task: WritingTask, id: string) {
   return `${task}:${id}`;
+}
+
+// 2026-12-01：作答题、草稿和历史共用同一套词数规则。
+export function writingWordCount(answer: string) {
+  return answer.match(/[\p{L}\p{N}]+(?:['’\u2010\u2011-][\p{L}\p{N}]+|(?<=\p{N})[.,]\p{N}+)*/gu)?.length ?? 0;
 }
 
 const object = (value: unknown): Record<string, unknown> =>

@@ -1,12 +1,14 @@
-// 2026-11-19：听力首页按场景展示真题，选中一节再进入作答或静听。
+// 2026-11-29：听力目录只保留作答和查看，答完题后在同一页显示答案、解析和精听。
+// 2026-11-29：移除独立的「详解」入口，交互只保留作答和已交卷两种状态。
 // 2026-11-19：听力首页只读取题库和练习状态。
 import { useQuery } from "@tanstack/react-query";
 import { Headphones } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 // 2026-11-20：分类链接和题目列表共用场景识别规则。
 // 2026-11-20：场景和顺序视图复用单节操作与成绩。
-import { canListenToRow, latestListeningResult, listeningRows, listeningScene, listeningScenes } from "../domain/listening";
-import type { ListeningDocument, ListeningDraft, ListeningRow, ListeningScene } from "../domain/listening";
+// 2026-11-29：两种题库视图复用同一份题型摘要。
+import { latestListeningResult, listeningPaperQuestionTypes, listeningRows, listeningScene, listeningScenes } from "../domain/listening";
+import type { ListeningDocument, ListeningDraft, ListeningQuestionType, ListeningRow, ListeningScene } from "../domain/listening";
 import { desktop, desktopAvailable, documentsKey, errorText, recordsKey } from "../services/desktop";
 import { ListeningSection } from "./ListeningSection";
 // 2026-11-20：读取求职和经营管理的真题目录。
@@ -19,16 +21,16 @@ import { useFolderBankSync } from "../services/folderBanks";
 // 2026-11-20：分类栏仅显示指定场景，保留未筛选的题库视图。
 type Category = ListeningScene | "全部";
 
-// 2026-11-20：允许直接进入本节的标准答案和详解。
 // 2026-11-20：选中的书号随练习链接保留，退出后可返回同一册。
-// 2026-11-27：区分个人交卷回看和标准答案详解。
-function listeningLink(scene: Category, id?: string, mode?: "restart" | "listen" | "review" | "result", book?: number) {
+// 2026-11-27：已交卷记录用回看模式打开，答案和解析在练习页内展示。
+function listeningLink(scene: Category, id?: string, mode?: "restart" | "result", book?: number) {
   const search = new URLSearchParams();
   if (book !== undefined) {
     search.set("view", "order");
     search.set("book", String(book));
   }
-  if (scene !== "全部") search.set("scene", scene);
+  // 2026-11-29：显式写入分类，scene=全部 表示用户清除了筛选。
+  search.set("scene", scene);
   if (id) search.set("section", id);
   if (mode) search.set("mode", mode);
   return `/listening${search.size ? `?${search}` : ""}`;
@@ -43,8 +45,9 @@ export function Listening() {
   const saved = useQuery({ queryKey: documentsKey("listening-drafts"), queryFn: () => desktop.documents<ListeningDraft>("listening-drafts"), enabled });
   const history = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled });
   const rows = listeningRows(documents.data ?? []);
-  // 2026-11-20：带旧场景名的链接也能定位到对应的新分类。
-  const scene = listeningScene(search.get("scene") ?? undefined) ?? "全部";
+  // 2026-11-29：按场景视图默认展示求职，scene=全部 时显示未筛选的全部题目。
+  const requestedScene = search.get("scene");
+  const scene: Category = requestedScene === "全部" ? "全部" : listeningScene(requestedScene ?? undefined) ?? "求职";
   // 2026-11-20：首次切到顺序视图选中剑雅20，保留当前场景供切回。
   const book = search.get("view") === "order"
     ? listeningBooks.find((item) => String(item) === search.get("book")) ?? listeningBooks[0] : undefined;
@@ -60,23 +63,29 @@ export function Listening() {
   // 2026-11-27：列表和回看共用交卷记录，以提交时间选出最近一次。
   const results = [...(history.data ?? [])].sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt));
 
+  // 2026-11-29：旧独立精听链接回到题库，由查看页打开精听。
+  if (mode === "listen") return <Navigate replace to={back} />;
+
   if (open) {
-    // 2026-11-20：只有作答依赖草稿，精听和详解可直接打开。
     // 2026-11-27：回看只读取正式交卷记录，保留本节未交卷的草稿。
-    const practice = mode !== "listen" && mode !== "review" && mode !== "result";
+    // 2026-11-29：只有 /listening?mode=result 读取已交卷记录，旧 review 链接按作答处理。
+  const practice = mode !== "result";
     if (practice && saved.isLoading) return <p className="muted">正在读取听力草稿…</p>;
     if (practice && saved.error) return <p className="notice danger" role="alert">{errorText(saved.error)} <Link to={back}>返回听力题库</Link></p>;
-    const result = mode === "result" ? latestListeningResult(open, results) : undefined;
+    // 2026-11-28：报告回到指定提交时，始终使用该次练习。
+    const attemptId = search.get("attempt");
+    const result = mode === "result" ? latestListeningResult(open, attemptId ? results.filter((record) => record.id === attemptId) : results) : undefined;
     if (mode === "result" && !result) {
       if (history.isLoading) return <p className="muted">正在读取交卷记录…</p>;
       return <p className="notice" role="status">{history.error ? errorText(history.error) : "本节暂无交卷记录。"} <Link to={back}>返回听力题库</Link></p>;
     }
     // 2026-11-27：题面和录音分开存放时，优先使用同册同节的精听资料。
-    const alternateAudio = open.book === undefined ? undefined : listeningOrderGroups(open.book, rows)
+    const alternateAudio = !result || open.book === undefined ? undefined : listeningOrderGroups(open.book, rows)
       .find(({ test }) => test === open.test)?.items.find(({ row }) => row?.section === open.section)?.audioRow;
     const intensiveRow = alternateAudio ?? open;
     const draft = drafts.get(open.id);
-    return <ListeningSection key={`${open.id}:${practice ? "practice" : mode}`} row={open} mode={mode} draft={draft}
+    // 2026-11-29：切换交卷记录时重新绑定本次练习的播放和标注状态。
+    return <ListeningSection key={`${open.id}:${result?.id ?? (practice ? "practice" : mode)}`} row={open} mode={mode} draft={draft}
       back={back} result={result} intensiveRow={intensiveRow} />;
   }
   if (id || (bank && exam)) {
@@ -85,11 +94,17 @@ export function Listening() {
   }
 
   const matching = scene === "全部" ? rows : rows.filter((row) => row.scene === scene);
+  const order = book !== undefined ? listeningOrderGroups(book, rows) : [];
   // 2026-11-20：顶栏切换题库视图，按顺序时在顶部横排显示各册。
   const views = <nav className="study-view-tabs" aria-label="听力题库视图">
     <Link to={listeningLink(scene, undefined, undefined, book ?? listeningBooks[0])} aria-current={book !== undefined ? "page" : undefined}>按顺序</Link>
     <Link to={listeningLink(scene)} aria-current={book === undefined ? "page" : undefined}>按场景</Link>
   </nav>;
+  // 2026-11-29：在我的结果前显示本节的题型。
+  const catalogHead = <thead><tr>
+    <th scope="col">听力真题</th><th scope="col" className="listening-question-types">题型</th>
+    <th scope="col">我的结果</th><th scope="col">练习答题</th>
+  </tr></thead>;
   if (book !== undefined) return <>
     {views}
     <nav className="listening-books" aria-label="剑雅册数">
@@ -97,22 +112,21 @@ export function Listening() {
         aria-current={item === book ? "page" : undefined}>剑雅{item}</Link>)}
     </nav>
     {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
-    <div className="card table-scroll listening-catalog">
+    {order.length ? <div className="card table-scroll listening-catalog">
       <table>
-        <thead><tr><th>听力真题</th><th>我的结果</th><th>练习答题</th></tr></thead>
-        {listeningOrderGroups(book, rows).map(({ test, items }) => <tbody key={test}>
-          <tr className="listening-book-heading"><th colSpan={3}>Test {test}</th></tr>
-          {items.map(({ key, title, row, subtitle, audioRow }) => row
+        {catalogHead}
+        {order.map(({ test, items }) => <tbody key={test}>
+          <tr className="listening-book-heading"><th colSpan={4}>Test {test}</th></tr>
+          {items.map(({ key, title, row, subtitle }) => row
             ? <ListeningCatalogRow key={key} row={row} scene={scene} book={book} displayTitle={title} subtitle={subtitle}
-                audioRow={audioRow} inProgress={drafts.get(row.id)?.examId === row.examId} result={latestListeningResult(row, results)} />
-            : <tr key={key}>
-              <td><b>{title}</b></td>
-              <td className="listening-result"><span className="muted" aria-label="尚未提交">—</span></td>
-              <td><ListeningActions scene={scene} book={book} /></td>
-            </tr>)}
+                inProgress={drafts.get(row.id)?.examId === row.examId} result={latestListeningResult(row, results)} />
+            : null)}
         </tbody>)}
       </table>
-    </div>
+    </div> : <section className="card empty">
+      <Headphones size={24} aria-hidden="true" />
+      <p>{documents.isLoading ? "正在读取听力题库…" : "本册暂无题源资料。"}</p>
+    </section>}
   </>;
   // 2026-11-20：预设目录和普通列表共用草稿、成绩与练习入口。
   const groups = scene === "全部" ? undefined : listeningCatalogGroups(scene, rows);
@@ -135,18 +149,13 @@ export function Listening() {
     {/* 2026-11-20：表格、空状态和错误提示共用右列。 */}
     <div>
       {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
-      {/* 2026-11-20：预设分类在题源就绪前也显示分组和目录条目。 */}
-      {groups || matching.length ? <div className="card table-scroll listening-catalog"><table>
+      {/* 2026-11-29：只展示实际有题源的条目，缺失的预设节不再显示占位行。 */}
+      {groups?.length || matching.length ? <div className="card table-scroll listening-catalog"><table>
         {/* 2026-11-20：表头明确标出听力练习的操作列。 */}
-        <thead><tr><th>听力真题</th><th>我的结果</th><th>练习答题</th></tr></thead>
-        {groups ? groups.map(({ book, items }) => <tbody key={book ?? "other"}>
-          <tr className="listening-book-heading"><th colSpan={3}>{book === undefined ? "其他资料" : `剑雅${book}`}</th></tr>
-          {items.map(({ key, title, row }) => row ? renderRow(row, title) : <tr key={key}>
-            {/* 2026-11-20：目录条目先显示操作位置，缺资料提示放到题名下方。 */}
-            <td>{title}<small>{documents.isLoading ? "正在读取资料…" : "待添加资料"}</small></td>
-            <td className="listening-result"><span className="muted" aria-label="尚未提交">—</span></td>
-            <td><ListeningActions scene={scene} /></td>
-          </tr>)}
+        {catalogHead}
+        {groups?.length ? groups.map(({ book, items }) => <tbody key={book ?? "other"}>
+          <tr className="listening-book-heading"><th colSpan={4}>{book === undefined ? "其他资料" : `剑雅${book}`}</th></tr>
+          {items.map(({ title, row }) => row ? renderRow(row, title) : null)}
         </tbody>) : <tbody>{matching.map((row) => renderRow(row))}</tbody>}
       </table></div> : <section className="card empty">
         <Headphones size={24} />
@@ -158,43 +167,45 @@ export function Listening() {
   </>;
 }
 
+// 2026-11-29：同节多种题型用斜线连接，缺少题型资料时保留列位置。
+function ListeningQuestionTypes({ types }: { types?: readonly ListeningQuestionType[] }) {
+  return <td className="listening-question-types">{types?.length ? types.join("/")
+    : <span className="muted" aria-label="暂无题型资料">—</span>}</td>;
+}
+
 // 2026-11-20：书号已在组标题显示时，行标题仅展示 Test 和 Part。
-// 2026-11-20：顺序视图的副标题和精听可从同节导出的资料读取。
-function ListeningCatalogRow({ row, scene, inProgress, result, displayTitle, subtitle = row.subtitle, book, audioRow }: {
+// 2026-11-20：顺序视图的副标题可从同节导出的资料读取。
+function ListeningCatalogRow({ row, scene, inProgress, result, displayTitle, subtitle = row.subtitle, book }: {
   row: ListeningRow; scene: Category; inProgress: boolean; result: ReturnType<typeof latestListeningResult>;
   displayTitle?: string;
-  subtitle?: string; book?: number; audioRow?: ListeningRow;
+  subtitle?: string; book?: number;
 }) {
+  // 2026-11-29：结构化练习直接读取题目，文件题源读取已扫描的目录索引。
+  const types = row.source.type === "paper"
+    ? listeningPaperQuestionTypes(row.source.part) : row.source.entry.exportedListening?.questionTypes;
   return <tr>
     {/* 2026-11-20：副标题使用可用的本地资料内容。 */}
     <td><b>{displayTitle ?? row.title}</b>{subtitle && <small>{subtitle}</small>}{inProgress && <small>进行中</small>}</td>
-    <td className="listening-result">{result ? <Link to={`/records/${encodeURIComponent(result.id)}`} title="查看本节最近一次结果">{result.points}/10</Link>
+    <ListeningQuestionTypes types={types} />
+    <td className="listening-result">{result ? <Link
+      to={`${listeningLink(scene, row.id, "result", book)}&attempt=${encodeURIComponent(result.id)}`}
+      title="查看本节最近一次结果">{result.points}/10</Link>
       : <span className="muted" aria-label="尚未提交">—</span>}</td>
     {/* 2026-11-20：已关联题源的条目使用与待添加条目一致的操作栏。 */}
-    {/* 2026-11-20：保留当前册数及本节不同题源的入口。 */}
     {/* 2026-11-27：用同一条记录决定成绩显示和回看入口。 */}
-    <td><ListeningActions scene={scene} row={row} inProgress={inProgress} book={book} audioRow={audioRow} hasResult={Boolean(result)} /></td>
+    <td><ListeningActions scene={scene} row={row} inProgress={inProgress} book={book} hasResult={Boolean(result)} /></td>
   </tr>;
 }
 
-// 2026-11-20：题目和音频独立决定入口状态，旧题源仍可进入精听手选音频。
-// 2026-11-20：题面与答案缺失时保留精听入口，并按来源分别生成链接。
-// 2026-11-27：按场景和按顺序的每行都显示交卷回看入口。
-function ListeningActions({ scene, row, inProgress, book, audioRow = row, hasResult }: {
-  scene: Category; row?: ListeningRow; inProgress?: boolean; book?: number; audioRow?: ListeningRow; hasResult?: boolean;
+// 2026-11-29：按场景和按顺序的目录行只保留答题和查看，答案与解析随交卷结果展示。
+function ListeningActions({ scene, row, inProgress, book, hasResult }: {
+  scene: Category; row?: ListeningRow; inProgress?: boolean; book?: number; hasResult?: boolean;
 }) {
-  const source = row?.source;
-  const canReview = source?.type === "paper" ? source.part.questions.length > 0
-    : source?.entry.exportedListening?.hasAnswers ?? Boolean(source?.entry.file);
   return <div className="table-actions listening-row-actions">
     <ListeningAction label="答题" to={row?.potentialPractice ? listeningLink(scene, row.id, undefined, book) : undefined}
       hint={inProgress ? "继续作答" : "开始作答"} unavailable="缺少可作答的本节题目" />
     <ListeningAction label="查看" to={row && hasResult ? listeningLink(scene, row.id, "result", book) : undefined}
       hint="回看最近一次交卷" unavailable="本节暂无交卷记录" />
-    <ListeningAction label="详解" to={row && canReview ? listeningLink(scene, row.id, "review", book) : undefined}
-      hint="查看标准答案与解析" unavailable="缺少本节题目或标准答案" />
-    <ListeningAction label="精听" to={audioRow && canListenToRow(audioRow) ? listeningLink(scene, audioRow.id, "listen", book) : undefined}
-      hint="打开音频练习" unavailable="缺少本节音频" />
   </div>;
 }
 

@@ -93,6 +93,8 @@ export interface PracticeRecord {
   annotations?: ReadingAnnotations;
   // 2026-11-27：交卷后可以恢复本次答题的听力题面高亮。
   questionHighlights?: PassageHighlight[];
+  // 2026-11-28：保留交卷时绑定的听力题源见证。
+  listeningSourceHash?: string;
 }
 
 export interface PracticeDraft {
@@ -135,6 +137,8 @@ export interface ReadingTiming {
 }
 
 export interface PassageHighlight {
+  // 2026-11-28：阅读沿用原有结构，听力可附加主动学习标注。
+  learning?: import("./aiTeacher/listeningMarks").ListeningMark;
   blockId: string;
   start: number;
   end: number;

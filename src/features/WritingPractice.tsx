@@ -84,11 +84,11 @@ export function WritingPractice() {
   // 2026-11-21：切换题目视图时保留列表类别，返回时恢复所选筛选条件。
   const listSearch = new URLSearchParams(search);
   for (const key of ["question", "folder", "mode"]) listSearch.delete(key);
-  const link = (id: string, file: string, viewingModel = false) => {
+  const link = (id: string, file: string, mode?: "model" | "history") => {
     const next = new URLSearchParams(listSearch);
     next.set("folder", id);
     next.set("question", file);
-    if (viewingModel) next.set("mode", "model");
+    if (mode) next.set("mode", mode);
     return `/writing-practice?${next}`;
   };
   const back = `/writing-practice${listSearch.size ? `?${listSearch}` : ""}`;
@@ -100,8 +100,11 @@ export function WritingPractice() {
     if (!folder || !question) return <p className="notice" role="status">
       {catalog.error ? errorText(catalog.error) : "本地目录中找不到这道写作题。"} <Link to={back}>返回写作题库</Link>
     </p>;
+    const view = search.get("mode");
     return <WritingExercise key={`${folder.id}:${question.file}`} question={question} folderId={folder.id} files={folder.files}
-      viewingModel={search.get("mode") === "model"} practice={link(folder.id, question.file)} model={link(folder.id, question.file, true)} back={back} />;
+      mode={view === "model" ? "model" : view === "history" ? "history" : "practice"}
+      practice={link(folder.id, question.file)} model={link(folder.id, question.file, "model")}
+      history={link(folder.id, question.file, "history")} back={back} />;
   }
 
   const unique = new Set<string>();
@@ -125,12 +128,15 @@ export function WritingPractice() {
     </nav>
     {/* 2026-11-20：按两个独立按钮组展示大作文筛选选项。 */}
     {/* 2026-11-20：用同一套按钮样式和选中状态展示所有写作筛选。 */}
-    <div className="writing-filters">
-      {filterGroups.map(({ key, label, options, selected }) => <div key={key} className="writing-filter-group" role="group" aria-label={label}>
+    <div className="filter-groups">
+      {filterGroups.map(({ key, label, options, selected }, index) => <div key={key} className="filter-group" role="group" aria-label={label}>
         <span aria-hidden="true">{label}</span>
-        <div className="writing-filter-options">
+        <div className="filter-options">
           {options.map((option) => <button key={option.id} className="button secondary" type="button"
             aria-pressed={option.id === selected.id} onClick={() => setWritingFilter(key, option.id)}>{option.label}</button>)}
+          {/* 2026-12-01：写作题数跟在最后一组筛选按钮的右侧，不再单独占一行。 */}
+          {index === filterGroups.length - 1 && folders.length > 0 &&
+            <span className="list-caption filter-count">{visible.length} / {questions.length} 道写作题</span>}
         </div>
       </div>)}
     </div>
@@ -140,7 +146,6 @@ export function WritingPractice() {
       <summary>{problems.length} 项写作题源读取失败</summary>
       <ul>{problems.map((problem, index) => <li key={index}>{problem}</li>)}</ul>
     </details>}
-    {folders.length > 0 && <p className="list-caption">{visible.length} / {questions.length} 道写作题</p>}
     {visible.length > 0 ? <div className="card table-scroll writing-catalog"><table>
       <thead><tr><th>题目</th><th>分类</th><th>操作</th></tr></thead>
       <tbody>{visible.map(({ bankId, question }) => <tr key={`${bankId}:${question.file}`}>
@@ -151,7 +156,7 @@ export function WritingPractice() {
         <td>{[question.category, ...question.topics].filter(Boolean).join(" · ")}</td>
         <td><div className="table-actions writing-row-actions">
           <Link className="button secondary" to={link(bankId, question.file)}>作答</Link>
-          <Link className="button secondary" to={link(bankId, question.file, true)}>范文</Link>
+          <Link className="button secondary" to={link(bankId, question.file, "model")}>范文</Link>
         </div></td>
       </tr>)}</tbody>
     </table></div> : <section className="card empty" aria-live="polite">

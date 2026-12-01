@@ -1,5 +1,5 @@
 // 2026-11-19：建立独立的桌面导航与功能路由，统一处理浏览器预览和页面错误。
-import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, CalendarDays, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
+import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 // 2026-11-19：收集页面边界和桌面窗口的异常状态。
 // 2026-11-19：在应用层维护侧栏展开状态。
@@ -12,8 +12,6 @@ import type { ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Library } from "../features/Library";
 import { Listening } from "../features/Listening";
-// 2026-11-27：总览练习记录可直接打开口语和写作回看。
-import { Records, RecordDetail, SpeakingRecordDetail, WritingRecordDetail } from "../features/Records";
 // 2026-11-21：设置子页分别加载系统、日志与 AI 模型。
 import { LogSettings, SystemSettings, ThemeEffect } from "../features/Settings";
 // 2026-11-27：窗口顶栏使用本机考试日期展示倒计时。
@@ -22,8 +20,11 @@ import { AiModelSettings } from "../features/AiModelSettings";
 import { SpeakingBank, seasonalSpeakingPath } from "../features/SpeakingBank";
 // 2026-11-20：写作练习进入可切换作文类型的页面。
 import { WritingPractice } from "../features/WritingPractice";
-// 2026-11-27：总览与练习记录共用视图导航。
-import { Overview, StudyViews } from "../features/StudyOverview";
+// 2026-11-29：总览不再提供练习记录视图。
+// 2026-11-29：学习诊断先开放听力；9988 答案词由后续实现计划接入。
+import { Diagnosis } from "../features/Diagnosis";
+import { Training } from "../features/Training";
+import { Overview } from "../features/StudyOverview";
 import { Vocabulary } from "../features/Vocabulary";
 // 2026-11-21：课程笔记在学习工具分组中提供独立页面。
 import { CourseNotes } from "../features/CourseNotes";
@@ -38,7 +39,7 @@ import { diagnosticReport, reportDiagnostic } from "../services/diagnostics";
 import { vocabularyRemovals } from "../services/vocabularyRemovals";
 
 
-// 2026-11-28：四科题库归入真题练习，AI 教师提供学习计划入口。
+// 2026-11-28：四科题库归入真题练习，诊断与提高提供学习诊断和 9988 答案词入口。
 const navigationGroups = [
   { title: "真题练习", links: [
     { path: "/listening", title: "听力题库", icon: Headphones },
@@ -46,22 +47,22 @@ const navigationGroups = [
     { path: "/speaking", title: "口语题库", icon: Mic },
     { path: "/writing-practice", title: "写作题库", icon: NotebookPen },
   ] },
-  { title: "AI教师", links: [
+  // 2026-12-01：AI 教师分组改为诊断与提高，专项训练更名为 9988 答案词。
+  { title: "诊断与提高", links: [
     { path: "/ai-examiner/diagnosis", title: "学习诊断", icon: ClipboardCheck },
-    { path: "/ai-examiner/training", title: "专项训练", icon: Target },
-    { path: "/ai-examiner/plan", title: "学习计划", icon: CalendarDays },
+    { path: "/ai-examiner/training", title: "9988答案词", icon: Target },
   ] },
 ];
 
-// 2026-11-28：在总览和设置上方分别展示能力提升与学习资料。
+// 2026-11-29：能力提升和学习资料按新名称展示。
 const utilityGroups = [
-  { title: "能力提升", links: [
-    { path: "/vocabulary", title: "词汇基石", icon: BookText },
-    { path: "/pronunciation", title: "发音纠正", icon: AudioLines },
+  { title: "基石", links: [
+    { path: "/vocabulary", title: "词汇", icon: BookText },
+    { path: "/pronunciation", title: "发音", icon: AudioLines },
   ] },
-  { title: "学习资料", links: [
-    { path: "/course-notes", title: "课程笔记", icon: NotebookPen },
-    { path: "/culture", title: "风土人情", icon: Globe },
+  { title: "笔记", links: [
+    { path: "/course-notes", title: "课程技巧", icon: NotebookPen },
+    { path: "/culture", title: "特色说明", icon: Globe },
   ] },
 ];
 
@@ -206,8 +207,8 @@ export function App() {
   // 2026-11-21：切换写作题时回到页面顶部，切换作答与范文时保留当前题。
   const writingQuestion = path === "/writing-practice" ? new URLSearchParams(location.search).get("question") : undefined;
   const topicPage = listeningSection || speakingTopic || writingQuestion;
-  // 2026-11-23：进入学习成就时，侧栏仍高亮总览。
-  const studyView = path === "/achievements" || path === "/statistics" || path === "/records" || path.startsWith("/records/");
+  // 2026-11-29：旧成就及统计链接仍定位到总览。
+  const studyView = path === "/achievements" || path === "/statistics";
   const activePath = reading ? "/library" : studyView ? "/" : path;
   // 2026-11-21：设置返回保留题目、筛选等 URL 参数。
   // 2026-11-28：旧 Prompt 链接跳转期间也沿用设置返回地址。
@@ -298,44 +299,33 @@ export function App() {
       {/* 2026-11-19：正文按路径重新挂载时一并重置页面错误状态。 */}
       <PageBoundary>
         <Routes>
-          {/* 2026-11-27：总览和练习记录共用切换栏，旧成就链接定位到总览。 */}
-          <Route element={<StudyViews />}>
-            <Route index element={<Overview />} />
-            <Route path="records" element={<Records />} />
-            <Route path="records/:id" element={<RecordDetail />} />
-            {/* 2026-11-27：独立定位同一话题的各场口语会话。 */}
-            <Route path="records/speaking/:id" element={<SpeakingRecordDetail />} />
-            {/* 2026-11-27：写作回看按提交标识打开当次正文。 */}
-            <Route path="records/writing/:id" element={<WritingRecordDetail />} />
-            <Route path="achievements" element={<Navigate to="/?section=achievements" replace />} />
-            <Route path="statistics" element={<Navigate to="/?section=achievements" replace />} />
-          </Route>
+          {/* 2026-11-29：总览直接展示，旧成就和练习记录链接回到总览。 */}
+          <Route index element={<Overview />} />
+          <Route path="achievements" element={<Navigate to="/?section=achievements" replace />} />
+          <Route path="statistics" element={<Navigate to="/?section=achievements" replace />} />
+          <Route path="records/*" element={<Navigate to="/" replace />} />
           <Route path="library" element={<Library />} />
           <Route path="reading/:bankId/:examId" element={<ReadingPractice />} />
           <Route path="listening" element={<Listening />} />
+          {/* 2026-11-29：旧版完整报告页已移除，旧链接回到听力题库。 */}
+          <Route path="listening/report/*" element={<Navigate to="/listening" replace />} />
           {/* 2026-11-19：口语目录题源入口。 */}
           <Route path="speaking" element={<SpeakingBank />} />
           {/* 2026-11-20：小作文和大作文通过写作练习页切换。 */}
           <Route path="writing-practice" element={<WritingPractice />} />
           {/* 2026-11-28：原季度口语入口跳转到口语题库的季度新题视图。 */}
           <Route path="speaking-practice" element={<Navigate to={seasonalSpeakingPath} replace />} />
-          {/* 2026-11-28：AI 教师提供独立的诊断、专项训练和学习计划页面。 */}
-          <Route path="ai-examiner/diagnosis" element={<section className="card empty">
-            <ClipboardCheck size={24} aria-hidden="true" /><p>暂无学习诊断。</p>
-          </section>} />
-          <Route path="ai-examiner/training" element={<section className="card empty">
-            <Target size={24} aria-hidden="true" /><p>暂无专项训练。</p>
-          </section>} />
-          <Route path="ai-examiner/plan" element={<section className="card empty">
-            <CalendarDays size={24} aria-hidden="true" /><p>暂无学习计划。</p>
-          </section>} />
+          {/* 2026-12-01：学习诊断与 9988 答案词并列，9988 页面由后续实现计划接入。 */}
+          <Route path="ai-examiner/diagnosis" element={<Diagnosis />} />
+          <Route path="ai-examiner/training" element={<Training />} />
+          <Route path="ai-examiner/plan" element={<Navigate to="/ai-examiner/diagnosis" replace />} />
           <Route path="culture" element={<section className="card empty">
-            <Globe size={24} aria-hidden="true" /><p>暂无风土人情资料。</p>
+            <Globe size={24} aria-hidden="true" /><p>暂无特色说明资料。</p>
           </section>} />
           <Route path="vocabulary" element={<Vocabulary />} />
           {/* 2026-11-22：发音纠正先提供独立入口，提示词可在 Prompt 文档中编辑。 */}
           <Route path="pronunciation" element={<section className="card empty">
-            <AudioLines size={24} aria-hidden="true" /><p>暂无发音纠正练习。</p>
+            <AudioLines size={24} aria-hidden="true" /><p>暂无发音练习。</p>
           </section>} />
           {/* 2026-11-28：兼容移动前的 Prompt 文档链接。 */}
           <Route path="prompts" element={<Navigate to="/settings/prompts" replace />} />

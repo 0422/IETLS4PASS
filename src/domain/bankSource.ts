@@ -2,6 +2,8 @@
 import type { Answer, Answers, Category, ExamEntry, ReadingExam, ReadingGroup } from "./types";
 // 2026-11-19：听力扫描按剑雅 Section 文件名识别分节。
 import { cambridgeIdentity, listeningScene } from "./listening";
+// 2026-11-29：目录索引存储听力题型摘要供列表直接使用。
+import type { ListeningQuestionType } from "./listening";
 // 2026-11-20：导出目录登记标题和题面状态，精听原文随本节打开。
 import { parseListeningExport } from "./listeningExport";
 
@@ -18,7 +20,8 @@ export type LocalEntry = {
   pdf?: string;
   audio?: string;
   // 2026-11-20：精听导出可能只有录音和原文，题面及答案需独立判断。
-  exportedListening?: { hasQuestions: boolean; hasAnswers: boolean };
+  // 2026-11-29：旧目录及纯音频资料可以省略题型。
+  exportedListening?: { hasQuestions: boolean; hasAnswers: boolean; questionTypes?: ListeningQuestionType[] };
 };
 
 export interface FolderCatalog {
@@ -167,7 +170,9 @@ export async function discoverListeningExports(files: string[], rootLabel: strin
       return { examId: `local-${await pathId(file)}`, title: source.subtitle ? `${title} ${source.subtitle}` : title,
         category: `P${expected.section}` as LocalEntry["category"], kind: "listening-json", file, audio,
         scene: listeningScene(parent(file), rootLabel),
-        exportedListening: { hasQuestions: Boolean(source.part || source.questionText || source.questionBlocks.length), hasAnswers: source.hasAnswers } };
+        // 2026-11-29：复用导出解析结果，列表不再额外读取单节资料。
+        exportedListening: { hasQuestions: Boolean(source.part || source.questionText || source.questionBlocks.length),
+          hasAnswers: source.hasAnswers, questionTypes: source.questionTypes } };
     } catch {
       // 单份资料读错时保留同目录其他可用条目。
       return undefined;
@@ -282,16 +287,37 @@ export function localImageRefs(html: string, files: string[], directory: string,
   return template.innerHTML;
 }
 
+// 2026-11-28：复用旧 HTML 容器边界，按独立正文或作答页识别多篇阅读。
+const legacyPaperContainer = "[data-suite-id], .suite, .suite-container, .test-page, .practice-test, .test-set";
+const readingPassageMarker = "[data-passage-id], [data-reading-passage]";
+const legacyReadingPassage = ".passage, #passage, .reading-passage";
+const legacyReadingBody = `${legacyReadingPassage}, article, #left`;
+
+function hasMultipleReadingPassages(root: DocumentFragment) {
+  for (const selector of [readingPassageMarker, legacyReadingPassage]) {
+    const passages = [...root.querySelectorAll(selector)].filter((passage) =>
+      !passage.parentElement?.closest(selector) && (passage.textContent?.trim() || passage.querySelector("img, table")));
+    const identities = new Set(passages.map((passage) => passage.getAttribute("data-passage-id")?.trim() || passage));
+    if (identities.size > 1) return true;
+  }
+  const pages = [...root.querySelectorAll(legacyPaperContainer)].filter((page) => {
+    const body = page.querySelector(`${legacyReadingBody}, ${readingPassageMarker}`);
+    return body && [...page.querySelectorAll("input[name], select[name], textarea[name]")].some((control) => !body.contains(control));
+  });
+  return pages.filter((page) => !pages.some((nested) => nested !== page && page.contains(nested))).length > 1;
+}
+
 // 2026-11-28：本机 HTML 只解析单篇阅读或单节听力。
 export function legacyHtmlPaper(html: string, entry: LocalEntry, files: string[], kind: "reading" | "listening") {
   const template = document.createElement("template");
   template.innerHTML = html;
   const root = template.content;
   if (kind === "listening") {
-    const selector = "[data-suite-id], .suite, .suite-container, .test-page, .practice-test, .test-set";
-    const sections = [...root.querySelectorAll(selector)].filter((element) =>
-      element.querySelector("input[name], select[name], textarea[name]") && !element.parentElement?.closest(selector));
+    const sections = [...root.querySelectorAll(legacyPaperContainer)].filter((element) =>
+      element.querySelector("input[name], select[name], textarea[name]") && !element.parentElement?.closest(legacyPaperContainer));
     if (sections.length > 1) throw new Error("请将听力 HTML 按 Section 分开存放。");
+  } else if (hasMultipleReadingPassages(root)) {
+    throw new Error("当前仅支持单篇阅读练习，请将多篇阅读资料拆分为独立 Passage 文件。");
   }
   const scripts = [...root.querySelectorAll("script")].map((script) => script.textContent ?? "");
   const keys = Object.assign({} as Answers, ...scripts.map(literalAnswers));
@@ -320,7 +346,9 @@ export function legacyHtmlPaper(html: string, entry: LocalEntry, files: string[]
     }
   }
   root.querySelectorAll("script,style,link,iframe,button").forEach((element) => element.remove());
-  const article = kind === "reading" ? root.querySelector<HTMLElement>("article, .passage, #passage, .reading-passage, #left") : undefined;
+  const article = kind === "reading"
+    ? root.querySelector<HTMLElement>(legacyReadingBody) ?? root.querySelector<HTMLElement>(readingPassageMarker)
+    : undefined;
   const passageHtml = article?.innerHTML ?? "";
   article?.remove();
   const body = document.createElement("div");

@@ -12,6 +12,9 @@ import type { ListeningDraft } from "../domain/listening";
 import type { SpeakingSession } from "../domain/speakingPractice";
 // 2026-11-19：为本机操作记录可导出的结构化诊断。
 import { reportDiagnostic } from "./diagnostics";
+// 2026-11-28：教师命令独立于四科练习和口语考官接口。
+import type { AnalysisPreview, AnalysisRequest, Job, ListeningSourceRequest, ListeningTeacherOverview,
+  ListeningTeacherStatus, OpenedListeningSource, Quality } from "../domain/aiTeacher/contracts";
 
 // 2026-11-19：增加独立听力资料集合和本机诊断读取。
 // 2026-11-19：学习工具持久化阅读词汇和已解锁成就。
@@ -20,13 +23,22 @@ export type Collection = "drafts" | "vocabulary" | "settings" | "banks" | "liste
   // 2026-11-21：口语对话加入本机文档查询与备份。
   // 2026-11-21：备份包含单独的口语录音附件。
   | "reading-words" | "achievements" | "listening-drafts" | "vocabulary-edits" | "speaking-sessions" | "speaking-audio"
+  // 2026-11-29：口语 AI 分析进入学习诊断，并跟随会话一起备份。
+  | "speaking-analyses"
   // 2026-11-27：听力回看批注和精听原文高亮也保存在本机。
   | "listening-highlights"
+  // 2026-11-29：学习诊断的场景总体分析按场景持久化，并进入工作区备份。
+  | "listening-scene-analyses"
   // 2026-11-23：作文正式提交作为本机文档保存和备份。
-  | "writing-submissions";
+  | "writing-submissions"
+  // 2026-12-01：写作草稿和 AI 批改随工作区保存。
+  | "writing-drafts" | "writing-analyses"
+  // 2026-12-01：9988 听写记录单独保存，不进入四科成绩。
+  | "answer-word-attempts";
 
 // 2026-11-23：本机的资源目录与可导出的练习记录分别管理。
-export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writing" | "vocabulary" | "notes" | "prompts" | "kokoro";
+// 2026-12-01：9988 答案词与阅读、词汇共用资源目录管理。
+export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writing" | "vocabulary" | "answer-words" | "notes" | "prompts" | "kokoro";
 export interface ResourceDirectory {
   kind: ResourceDirectoryKind;
   path: string;
@@ -177,6 +189,19 @@ function call<T>(command: string, args?: InvokeArgs) {
 }
 
 export const desktop = {
+  teacher: {
+    listeningStatus: () => call<ListeningTeacherStatus>("teacher_listening_status"),
+    openListeningSource: (request: ListeningSourceRequest) => call<OpenedListeningSource>("teacher_open_listening_source", { request }),
+    captureListening: (nativeId: string, token: string) => call<Quality>("teacher_capture_listening_evidence", { nativeId, token }),
+    overview: (nativeId: string) => call<ListeningTeacherOverview>("teacher_listening_overview", { nativeId }),
+    states: () => call<Record<string, { state: Job["state"] | null; hasReport: boolean }>>("teacher_listening_states"),
+    prepare: (request: AnalysisRequest) => call<AnalysisPreview>("teacher_prepare_analysis", { request }),
+    start: (attemptId: string, previewId: string, requestId: string, confirmExternal = false) =>
+      call<{ job: Job; reused: boolean }>("teacher_start_analysis", { attemptId, previewId, requestId, confirmExternal }),
+    job: (attemptId: string, jobId: string) => call<Job>("teacher_get_job", { attemptId, jobId }),
+    cancel: (attemptId: string, jobId: string, revision: number) =>
+      call<Job>("teacher_cancel_job", { attemptId, jobId, revision }),
+  },
   records: () => call<PracticeRecord[]>("list_records"),
   // 2026-11-19：使用草稿标识与版本校验，提交时清除对应听力草稿。
   saveListeningDraft: (draftId: string, draft: ListeningDraft, expected: Pick<ListeningDraft, "id" | "revision"> | null) =>
@@ -191,11 +216,9 @@ export const desktop = {
   saveReading: (id: string, writer: WriterRevision, draft: PracticeDraft) =>
     call<void>("save_reading_draft", { id, writer, draft }),
   applyReviewFeedback: (change: ReviewPlanChange) => call<void>("apply_review_feedback", { change }),
-  // 2026-11-27：练习记录按原始来源批量删除所选记录。
-  deleteRecords: (ids: string[], speakingSessionIds: string[] = [], writingSubmissionIds: string[] = []) =>
-    call<void>("delete_records", { ids, speakingSessionIds, writingSubmissionIds }),
   documents: <T>(category: Collection) => call<Document<T>[]>("list_documents", { category }),
-  put: <T>(category: Collection, id: string, value: T, unlessRecordId: string | null = null) =>
+  // 2026-11-28：读取和备份仍可使用 drafts，业务写入走 openReading/saveReading。
+  put: <T>(category: Exclude<Collection, "drafts">, id: string, value: T, unlessRecordId: string | null = null) =>
     call<void>("put_document", { document: { collection: category, id, value }, unlessRecordId }),
   // 2026-11-23：合并写入词条删除标记，保留原词表文件和复习记录。
   removeVocabularyWords: (ids: string[]) => call<void>("remove_vocabulary_words", { ids }),

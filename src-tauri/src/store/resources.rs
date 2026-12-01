@@ -10,7 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use super::{bank, message, CommandResult, Database};
 
-const KINDS: [&str; 8] = ["reading", "listening", "speaking", "writing", "vocabulary", "notes", "prompts", "kokoro"];
+const KINDS: [&str; 9] = ["reading", "listening", "speaking", "writing", "vocabulary", "answer-words", "notes", "prompts", "kokoro"];
 const WORD_FILES: [&str; 4] = ["ielts_core.json", "ielts_538.json", "awl.json", "ecdict.json"];
 const MODEL_FILES: [&str; 6] = [
     "config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model_quantized.onnx",
@@ -140,6 +140,13 @@ fn validate_directory(kind: &str, root: &Path) -> CommandResult<()> {
                 if !valid { return Err(format!("{name} 的词表结构无效。")); }
             }
         }
+        // 2026-12-01：9988 答案词目录用 index.json 标识，音频与单元文件按需读取。
+        "answer-words" => {
+            let index = json_file(root, "index.json")?;
+            if index["format"] != "ietls4pass-answer-words-v1" {
+                return Err("9988 答案词目录需要 ietls4pass-answer-words-v1 格式的 index.json。".into());
+            }
+        }
         "kokoro" => {
             for name in MODEL_FILES {
                 let file = enclosed_file(root, name).map_err(|_| format!("Kokoro 目录缺少 {name}。"))?;
@@ -233,6 +240,14 @@ fn asset_type(kind: &str, relative: &str) -> Option<&'static str> {
             "svg" => Some("image/svg+xml"),
             _ => None,
         },
+        // 2026-12-01：9988 答案词按扩展名放行清单、单元和音频文件。
+        "answer-words" => match Path::new(relative).extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "json" => Some("application/json"),
+            "mp3" => Some("audio/mpeg"),
+            "m4a" => Some("audio/mp4"),
+            "wav" => Some("audio/wav"),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -278,4 +293,40 @@ pub fn respond(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> 
         }
     }
     response.status(StatusCode::NOT_FOUND).body(Vec::new()).expect("valid resource response")
+}
+
+// 2026-12-01：9988 答案词进入资源目录管理，锁定类型、扩展名和目录校验的约定。
+#[cfg(test)]
+mod tests {
+    use super::{asset_type, validate_directory, validate_kind};
+
+    #[test]
+    fn answer_words_is_a_resource_kind() {
+        assert!(validate_kind("answer-words").is_ok());
+        assert!(validate_kind("unknown").is_err());
+    }
+
+    #[test]
+    fn answer_words_serves_index_and_audio() {
+        assert_eq!(asset_type("answer-words", "index.json"), Some("application/json"));
+        assert_eq!(asset_type("answer-words", "units/A1-1.json"), Some("application/json"));
+        assert_eq!(asset_type("answer-words", "audio/words/abc.mp3"), Some("audio/mpeg"));
+        assert_eq!(asset_type("answer-words", "audio/chapters/01-01.mp3"), Some("audio/mpeg"));
+        assert_eq!(asset_type("answer-words", "notes.txt"), None);
+    }
+
+    #[test]
+    fn answer_words_directory_requires_index() {
+        let raw = std::env::temp_dir().join("ietls4pass-answer-words-directory");
+        let _ = std::fs::remove_dir_all(&raw);
+        std::fs::create_dir_all(&raw).unwrap();
+        // 生产路径来自原生选择器，已是规范化路径；这里保持同样的形态。
+        let root = std::fs::canonicalize(&raw).unwrap();
+        assert!(validate_directory("answer-words", &root).is_err());
+        std::fs::write(root.join("index.json"), r#"{"format":"ietls4pass-answer-words-v1"}"#).unwrap();
+        assert!(validate_directory("answer-words", &root).is_ok());
+        std::fs::write(root.join("index.json"), r#"{"format":"other"}"#).unwrap();
+        assert!(validate_directory("answer-words", &root).is_err());
+        let _ = std::fs::remove_dir_all(&raw);
+    }
 }

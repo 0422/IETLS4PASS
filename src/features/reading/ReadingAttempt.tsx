@@ -237,7 +237,7 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
     {result && <>
       <div className="result-summary" role="status"><b>{result.points} / {result.possible} 分</b>
         <span>{writerId ? "已保存到本机练习记录" : "浏览器评分预览"}</span>
-        {writerId && <Link to={`/records/${result.id}`}>查看记录</Link>}
+        {writerId && <Link to={`/reading/${encodeURIComponent(initial.bankId)}/${encodeURIComponent(exam.examId)}?mode=replay&record=${encodeURIComponent(result.id)}`}>回放本次作答</Link>}
       </div>
       {writerId && <ReadingTimingPanel record={result} />}
       <AnswerReview details={result.details ?? []} explanation={explanation} onLocate={(id, note) => {

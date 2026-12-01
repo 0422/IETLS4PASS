@@ -4,10 +4,16 @@ import type { FolderCatalog, LocalEntry } from "./bankSource";
 import type { Answers, PassageHighlight, PracticeRecord, ReadingExam } from "./types";
 
 // 2026-11-20：统一听力题库的分类顺序，兼容含义对应的旧目录名和场景字段。
+// 2026-11-29：按相近场景分组排列，方便在相邻类别间切换。
 export const listeningScenes = [
-  "求职", "经营管理", "地理", "旅游", "日常生活", "建筑环境", "健康医疗",
-  "住宿", "运动", "图书馆", "保险", "新生入学", "作业讨论", "人文社科",
-  "生物", "课题研究",
+  // 工作与职场
+  "求职", "经营管理",
+  // 校园与学术
+  "新生入学", "图书馆", "作业讨论", "课题研究", "人文社科", "生物",
+  // 出行与户外
+  "地理", "旅游", "住宿", "运动",
+  // 日常生活与服务
+  "日常生活", "建筑环境", "健康医疗", "保险",
 ] as const;
 export type ListeningScene = (typeof listeningScenes)[number];
 
@@ -24,6 +30,13 @@ export interface ListeningPart { part: number; questions: ListeningQuestion[]; t
 export interface ListeningPaper { title: string; parts: ListeningPart[]; sourceName?: string; scene?: string }
 export type ListeningDocument = ListeningPaper | { title: string; catalog: FolderCatalog };
 
+// 2026-11-29：听力目录按原卷顺序汇总题型，简单 JSON 的选项在作答页按单选显示。
+export type ListeningQuestionType = "填空" | "单选" | "多选" | "匹配" | "地图";
+
+export function listeningPaperQuestionTypes(part: ListeningPart): ListeningQuestionType[] {
+  return [...new Set<ListeningQuestionType>(part.questions.map(({ options }) => options?.length ? "单选" : "填空"))];
+}
+
 export interface ListeningDraft {
   id: string;
   revision: number;
@@ -35,6 +48,7 @@ export interface ListeningDraft {
   answers: Answers;
   // 2026-11-23：续做时恢复本节题面高亮，旧草稿可省略此字段。
   questionHighlights?: PassageHighlight[];
+  listeningSourceHash?: string;
 }
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value)

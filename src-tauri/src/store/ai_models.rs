@@ -158,13 +158,13 @@ pub fn set_ai_model_variant(db: State<'_, Database>, id: i64, model: String) -> 
 pub(crate) fn load_text_model(db: &Database, id: Option<i64>) -> CommandResult<TextModel> {
     let connection = db.lock()?;
     connection.query_row(
-        "SELECT c.base_url, c.model, c.timeout_seconds, c.generation_parameters_json, s.api_key
+        "SELECT c.base_url, c.model, c.timeout_seconds, c.generation_parameters_json, s.api_key, c.id
          FROM ai_model_connections c LEFT JOIN ai_model_credentials s ON s.connection_id = c.id
          WHERE c.id = ?1 OR (?1 IS NULL AND c.active = 1)",
         [id],
         |row| Ok(TextModel {
             base_url: row.get(0)?, model: row.get(1)?, timeout_seconds: row.get(2)?,
-            parameters: json_column(row, 3)?, api_key: row.get(4)?,
+            parameters: json_column(row, 3)?, api_key: row.get(4)?, connection_id: row.get(5)?,
         }),
     ).optional().map_err(message)?.ok_or_else(|| {
         if id.is_some() { "模型连接已不存在。".into() } else { "请先在设置中启用一个文本模型连接。".into() }

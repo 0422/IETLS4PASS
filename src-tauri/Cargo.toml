@@ -5,6 +5,12 @@ version = "0.1.0"
 description = "IETLS4PASS desktop application"
 edition = "2021"
 
+# 2026-11-28：默认构建保持 Schema 9，隔离验收显式启用教师设施。
+[features]
+ai-teacher = []
+# 2026-11-28：隔离构建可通过同一任务链使用本机确定性模拟器。
+ai-teacher-mock = ["ai-teacher"]
+
 [build-dependencies]
 tauri-build = { version = "=2.7.4", features = [] }
 
@@ -15,6 +21,12 @@ serde = { version = "=1.0.229", features = ["derive"] }
 # 2026-11-19：备份 JSON 经前端读写后维持浮点数的往返精度。
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
+# 2026-11-28：教师任务复用锁定的运行时、时间、ID 和短数字表示。
+tokio = { version = "=1.54.1", features = ["time"] }
+time = { version = "=0.3.55", features = ["parsing", "formatting"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
+ryu = "=1.0.23"
+regex = "=1.12.4"
 # 2026-11-21：工作区语音附件以 Base64 随 JSON 备份保存。
 base64 = "=0.22.1"
 # 2026-11-19：使用 Della CRM 已锁定的原生目录选择与 PDF 打开组件。
@@ -24,3 +36,7 @@ tauri-plugin-opener = "=2.7.3"
 # 2026-11-21：复用 BeadDiffV2 的 Rust HTTPS 客户端调用文本模型。
 # 2026-11-21：语音转写使用 multipart 上传 PCM WAV。
 reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+
+# 2026-11-28：通过 Tauri 模拟运行时测试真实 IPC，数据库只使用内存夹具。
+[dev-dependencies]
+tauri = { version = "=2.12.5", features = ["test"] }

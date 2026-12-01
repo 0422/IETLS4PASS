@@ -46,6 +46,12 @@ pub(super) fn stored_record(connection: &Connection, id: &Value) -> CommandResul
     entry.map(read_json).transpose()
 }
 
+// 2026-11-28：重复提交只能回传已通过历史来源校验的成绩。
+pub(super) fn accepted_record(connection: &Connection, id: &Value) -> CommandResult<Value> {
+    super::read_records(connection)?.into_iter().find(|record| record["id"] == *id)
+        .ok_or_else(|| "已存成绩不属于当前支持的单练习记录。".into())
+}
+
 pub(super) fn has_writer(connection: &Connection, id: &str) -> CommandResult<bool> {
     connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM reading_draft_writers WHERE draft_id = ?1)", [id], |row| row.get(0),
@@ -54,7 +60,7 @@ pub(super) fn has_writer(connection: &Connection, id: &str) -> CommandResult<boo
 
 // 2026-11-28：只使用当前可回放的单篇阅读成绩及其复习资料。
 pub(super) fn has_replay_source(connection: &Connection, id: &Value) -> CommandResult<bool> {
-    Ok(stored_record(connection, id)?.is_some_and(|record| record["kind"] == "reading" && !super::retired_record(&record)))
+    Ok(super::read_records(connection)?.iter().any(|record| record["kind"] == "reading" && record["id"] == *id))
 }
 
 pub(super) fn remove_replay_data(connection: &Connection, id: &str) -> CommandResult<()> {
@@ -72,13 +78,19 @@ pub(super) fn remove_writer(connection: &Connection, id: &str) -> CommandResult<
 
 // 2026-11-28：继续按 30 天清理可续做的单篇草稿。
 pub(super) fn prune_stale_drafts(connection: &Connection) -> CommandResult<()> {
-    connection.execute(
-        "DELETE FROM workspace_documents WHERE collection = 'drafts'
-         AND id NOT LIKE 'suite:%'
-         AND json_extract(document_json, '$.suiteId') IS NULL
-         AND json_extract(document_json, '$.suitePosition') IS NULL
-         AND julianday(json_extract(document_json, '$.updatedAt')) <= julianday('now', '-30 days')", [],
+    // 2026-11-28：旧数据库中的归档由清理边界处理，过期维护只删除正常草稿。
+    let mut query = connection.prepare(
+        "SELECT id, document_json FROM workspace_documents WHERE collection = 'drafts'
+         AND julianday(json_extract(document_json, '$.updatedAt')) <= julianday('now', '-30 days')",
     ).map_err(message)?;
+    let stale = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(message)?.collect::<Result<Vec<_>, _>>().map_err(message)?;
+    for (id, raw) in stale {
+        if !super::legacy::retired_draft(&id, &read_json(raw)?) {
+            connection.execute("DELETE FROM workspace_documents WHERE collection = 'drafts' AND id = ?1", [&id])
+                .map_err(message)?;
+        }
+    }
     connection.execute(
         "DELETE FROM reading_draft_writers WHERE NOT EXISTS
          (SELECT 1 FROM workspace_documents WHERE collection = 'drafts' AND id = draft_id)", [],
@@ -120,7 +132,7 @@ pub fn open_reading_draft(
     // 2026-11-19：来源标识需要在接管草稿并移动新草稿值后继续使用。
     let exam = seed["examId"].as_str().ok_or_else(|| "缺少题目标识".to_string())?.to_owned();
     let bank = seed["bankId"].as_str().ok_or_else(|| "缺少题库标识".to_string())?.to_owned();
-    if id != format!("{bank}:{exam}") || super::retired_draft(&id, &seed) {
+    if id != format!("{bank}:{exam}") || super::legacy::retired_draft(&id, &seed) {
         return Err("草稿题目标识不一致".into());
     }
     let mut db = db.lock()?;
@@ -131,7 +143,7 @@ pub fn open_reading_draft(
     let draft = draft.unwrap_or(seed);
     let attempt = draft["id"].as_str().ok_or_else(|| "草稿缺少练习标识".to_string())?;
     key(attempt)?;
-    if super::retired_draft(&id, &draft) || draft["examId"].as_str() != Some(exam.as_str()) || draft["bankId"].as_str() != Some(bank.as_str())
+    if super::legacy::retired_draft(&id, &draft) || draft["examId"].as_str() != Some(exam.as_str()) || draft["bankId"].as_str() != Some(bank.as_str())
         || stored_record(&tx, &draft["id"])?.is_some() {
         return Err("草稿身份与当前题目不匹配。".into());
     }
@@ -153,7 +165,7 @@ pub fn save_reading_draft(
     let tx = db.transaction().map_err(message)?;
     let (attempt, revision) = writer_state(&tx, &id, &writer.writer_id)?;
     let previous = document(&tx, "drafts", &id)?.ok_or_else(|| "草稿不存在".to_string())?;
-    if draft["id"] != attempt || !same_attempt(&previous, &draft) || super::retired_draft(&id, &draft) {
+    if draft["id"] != attempt || !same_attempt(&previous, &draft) || super::legacy::retired_draft(&id, &draft) {
         return Err("草稿身份已变化。".into());
     }
     if writer.revision < revision || (writer.revision == revision && draft != previous) {

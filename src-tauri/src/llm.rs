@@ -75,6 +75,7 @@ impl GenerationParameters {
 
 // 2026-11-21：运行时连接只在 Rust 内部使用，密钥不序列化至前端。
 pub(crate) struct TextModel {
+    pub(crate) connection_id: i64,
     pub(crate) base_url: String,
     pub(crate) model: String,
     // 2026-11-21：运行时连接采用与 SQLite 读写一致的超时类型。
@@ -135,6 +136,45 @@ async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCo
     Ok(TextCompletion { content, model: reply.model, finish_reason: reply.finish_reason })
 }
 
+// 2026-11-28：以服务端实际返回的计数为准，兼容省略用量字段的提供商。
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TokenUsage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
+impl TokenUsage {
+    fn from_provider(value: &serde_json::Value) -> Option<Self> {
+        let tokens = |key| value[key].as_u64();
+        let usage = Self { prompt_tokens: tokens("prompt_tokens"), completion_tokens: tokens("completion_tokens"),
+            total_tokens: tokens("total_tokens") };
+        (usage.prompt_tokens.is_some() || usage.completion_tokens.is_some() || usage.total_tokens.is_some()).then_some(usage)
+    }
+}
+
+// 2026-11-29：只对识别出的官方 DeepSeek 长上下文模型启用对应的请求选项。
+pub(crate) fn deepseek_long_context(origin: &str, model: &str) -> bool {
+    origin == "https://api.deepseek.com" &&
+        matches!(model, "deepseek-flash" | "deepseek-v4-pro" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp")
+}
+
+// 2026-11-29：给听力报告留出结构化正文空间，同时尊重用户显式保存的推理设置。
+pub(crate) async fn complete_teacher_text(profile: &TextModel, messages: &[TextMessage], byte_limit: usize)
+    -> Result<(Option<String>, Option<TokenUsage>, Option<String>, Option<String>), String> {
+    let deepseek = reqwest::Url::parse(&profile.base_url)
+        .is_ok_and(|url| deepseek_long_context(&url.origin().ascii_serialization(), &profile.model));
+    let mut parameters = profile.parameters.clone();
+    let limit = if deepseek { 8192 } else { 4096 };
+    parameters.max_tokens = Some(parameters.max_tokens.unwrap_or(limit).min(limit));
+    if deepseek && parameters.thinking.is_none() && parameters.reasoning_effort.is_none() {
+        parameters.thinking = Some(Thinking { mode: ThinkingMode::Disabled });
+    }
+    let reply = openai_compatible::complete_with_limit(profile, messages, &parameters, Some(byte_limit), deepseek).await?;
+    Ok((reply.content, reply.usage, reply.returned_model, reply.finish_reason))
+}
+
 #[tauri::command]
 // 2026-11-22：统一加载系统文档与指定业务文档，再发送会话消息。
 pub async fn generate_llm_text(
@@ -142,6 +182,9 @@ pub async fn generate_llm_text(
 ) -> Result<TextCompletion, String> {
     if request.messages.iter().any(|message| matches!(&message.role, TextRole::System)) {
         return Err("系统提示词请通过 Prompt 文档配置。".into());
+    }
+    if request.prompt_ids.iter().any(|id| matches!(id.as_str(), prompts::TEACHER_SYSTEM | prompts::TEACHER_REPAIR | prompts::TEACHER_LISTENING)) {
+        return Err("教师 Prompt 由教师任务加载。".into());
     }
     let ids = std::iter::once(SYSTEM_PROMPT).chain(request.prompt_ids.iter().map(String::as_str));
     let system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;

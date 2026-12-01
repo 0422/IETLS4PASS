@@ -1,11 +1,16 @@
-// 2026-11-19：口语题库从绑定的本机 JSON 加载，按 Part、分类和关键词浏览。
+// 2026-11-19：口语题库从绑定的本机 JSON 加载，按 Part 和分类浏览。
+// 2026-12-01：分类改为横向按钮筛选，题数贴在按钮行右侧，不再提供关键词搜索。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-11-28：季度新题沿用原口语练习的空状态图标。
 import { MessagesSquare } from "lucide-react";
+import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { mergeSpeakingTopics, parseSpeakingFile, speakingParts, speakingTopicId, speakingTopicMatches } from "../domain/speaking";
+import { mergeSpeakingTopics, parseSpeakingFile, speakingParts, speakingTopicId } from "../domain/speaking";
 import type { SpeakingPart, SpeakingTopic } from "../domain/speaking";
-import { desktop, desktopAvailable, errorText } from "../services/desktop";
+// 2026-11-29：题库列表按话题显示练习状态。
+import { isSubmittedSpeakingSession } from "../domain/speakingPractice";
+import type { SpeakingSession } from "../domain/speakingPractice";
+import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
 import { folderRefreshInterval } from "../services/folderBanks";
 // 2026-11-21：真题详情复用独立的口语对话页面。
 import { SpeakingPractice } from "./SpeakingPractice";
@@ -53,10 +58,10 @@ export function useSpeakingCatalog(browsing = true) {
   });
 }
 
-function speakingLink(part: SpeakingPart, category = "", query = "", topic = "") {
+// 2026-12-01：分类筛选只保留按钮，链接不再携带搜索词。
+function speakingLink(part: SpeakingPart, category = "", topic = "") {
   const search = new URLSearchParams({ part: String(part) });
   if (category) search.set("category", category);
-  if (query) search.set("q", query);
   if (topic) search.set("topic", topic);
   return `/speaking?${search}`;
 }
@@ -66,6 +71,20 @@ export function SpeakingBank() {
   // 2026-11-28：以查询参数区分季度新题，原有 Part 和话题链接继续进入历年真题。
   const seasonal = search.get("view") === "seasonal";
   const catalog = useSpeakingCatalog(!seasonal);
+  // 2026-11-29：口语会话用于判断每个话题的练习状态，与总览使用同一份数据。
+  const sessions = useQuery({ queryKey: documentsKey("speaking-sessions"),
+    queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled: desktopAvailable() });
+  const states = useMemo(() => {
+    const map = new Map<string, { attempts: number; running: boolean }>();
+    for (const { value } of sessions.data ?? []) {
+      const state = map.get(value.topicId) ?? { attempts: 0, running: false };
+      // 2026-11-29：只有已结束且有回答的会话计入练习次数，进行中的会话单独标记。
+      if (isSubmittedSpeakingSession(value)) state.attempts += 1;
+      if (value.phase !== "finished") state.running = true;
+      map.set(value.topicId, state);
+    }
+    return map;
+  }, [sessions.data]);
   const part = speakingParts.find((item) => String(item) === search.get("part")) ?? 1;
   const views = <nav className="study-view-tabs speaking-view-tabs" aria-label="口语题库视图">
     <span className="speaking-view-label">历年真题：</span>
@@ -79,18 +98,18 @@ export function SpeakingBank() {
   </>;
 
   const category = search.get("category") ?? "";
-  const query = search.get("q") ?? "";
   const topicId = search.get("topic");
   const folders = catalog.data ?? [];
   const topics = mergeSpeakingTopics(folders.map((folder) => folder.topics)).filter((topic) => topic.part === part);
   const categories = [...new Set(topics.map((topic) => topic.category))];
-  const visible = topics.filter((topic) => (!category || topic.category === category) && speakingTopicMatches(topic, query));
+  const visible = topics.filter((topic) => !category || topic.category === category);
   const problems = folders.flatMap((folder) => folder.problems);
-  const back = speakingLink(part, category, query);
+  const back = speakingLink(part, category);
 
-  function filter(name: "category" | "q", value: string) {
+  // 2026-12-01：分类按钮直接写回地址栏参数，空值表示全部分类。
+  function setCategory(value: string) {
     const next = new URLSearchParams(search);
-    if (value) next.set(name, value); else next.delete(name);
+    if (value) next.set("category", value); else next.delete("category");
     setSearch(next, { replace: true });
   }
 
@@ -104,27 +123,38 @@ export function SpeakingBank() {
 
   return <>
     {views}
-    <div className="filter-bar">
-      <label className="search-field"><input type="search" aria-label="搜索口语话题" placeholder="搜索话题、题卡或问题" value={query}
-        onChange={(event) => filter("q", event.currentTarget.value)} /></label>
-      <label>分类<select value={category} onChange={(event) => filter("category", event.currentTarget.value)}>
-        <option value="">全部分类</option>
-        {categories.map((name) => <option key={name} value={name}>{name}</option>)}
-      </select></label>
-    </div>
-    {catalog.error && <p className="notice danger" role="alert">{errorText(catalog.error)}</p>}
+    {/* 2026-12-01：分类改成横向按钮，题数贴在按钮行右侧，和听力、写作的筛选交互一致。 */}
+    {categories.length > 0 && <div className="filter-groups">
+      <div className="filter-group" role="group" aria-label="分类">
+        <span aria-hidden="true">分类</span>
+        <div className="filter-options">
+          <button type="button" className="button secondary" aria-pressed={!category}
+            onClick={() => setCategory("")}>全部分类</button>
+          {categories.map((name) => <button key={name} type="button" className="button secondary"
+            aria-pressed={category === name} onClick={() => setCategory(name)}>{name}</button>)}
+          <span className="list-caption filter-count">{visible.length} / {topics.length} 个话题</span>
+        </div>
+      </div>
+    </div>}
+    {(catalog.error || sessions.error) && <p className="notice danger" role="alert">{errorText(catalog.error ?? sessions.error)}</p>}
     {problems.length > 0 && <details className="notice"><summary>{problems.length} 项口语题源读取失败</summary>
       <ul>{problems.map((problem, index) => <li key={`${index}:${problem}`}>{problem}</li>)}</ul>
     </details>}
-    <p className="list-caption">{visible.length} / {topics.length} 个话题</p>
     {visible.length ? <div className="card table-scroll"><table>
-      <thead><tr><th>话题</th><th>分类</th><th>来源</th><th>操作</th></tr></thead>
+      <thead><tr><th>话题</th><th>分类</th><th>来源</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>{visible.map((topic) => {
         const id = speakingTopicId(topic);
-        const to = speakingLink(part, category, query, id);
+        const to = speakingLink(part, category, id);
+        // 2026-11-29：未练习、进行中和已练习次数共用同一份会话数据，状态只占一行。
+        const state = states.get(id);
+        const practiced = Boolean(state && state.attempts > 0);
+        const status = state?.running ? "进行中" : practiced ? `已练习 ${state?.attempts ?? 0} 次` : "未练习";
+        const statusClass = state?.running ? " running" : practiced ? "" : " muted";
         return <tr key={id}><td><Link to={to}>{topic.title}</Link></td><td>{topic.category}</td>
           {/* 2026-11-21：详情页可直接开始口语练习。 */}
-          <td>{topic.book || "—"}</td><td><Link to={to}>练习</Link></td></tr>;
+          <td>{topic.book || "—"}</td>
+          <td><span className={`speaking-state${statusClass}`}>{status}</span></td>
+          <td><Link to={to}>{state?.running ? "继续练习" : practiced ? "再练一次" : "开始练习"}</Link></td></tr>;
       })}</tbody>
     </table></div> : <p className="card empty">{catalog.isLoading ? "正在读取口语题目…" : !folders.length
       ? "请在设置中选择口语目录或包含口语子目录的资料总目录。" : "当前筛选下没有口语话题。"}</p>}

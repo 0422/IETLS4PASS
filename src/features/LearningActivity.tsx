@@ -1,13 +1,12 @@
 // 2026-11-23：学习活动支持日历热力图、四科提交筛选与历史区段展开。
-import { CalendarDays, ChevronDown } from "lucide-react";
+import { CalendarDays } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { activityBlocks, activityBounds, activityShortcuts, addLocalDays } from "../domain/learningActivity";
+import { activityBlocks, activityBounds, activityShortcuts, activityStudyYear, addLocalDays } from "../domain/learningActivity";
 import type { ActivityBlock, ActivityRange } from "../domain/learningActivity";
 import { dayKey } from "../domain/records";
 // 2026-11-27：月历外观和交互由学习活动和考试计划共用。
 import { calendarWeekdays, MonthCalendar, startOfLocalMonth } from "./MonthCalendar";
 
-const dateLabel = new Intl.DateTimeFormat("zh-CN", { dateStyle: "long" });
 const heatLevels = ["0 次", "1 次", "2 次", "3 次", "4 次及以上"];
 
 function localTime(date: Date) {
@@ -145,11 +144,7 @@ function ActivityCalendar({ block, counts }: { block: ActivityBlock; counts: Rea
       ?? (index === 0 ? days.find((day) => day.visible) : undefined);
     return { days, month };
   });
-  const total = weeks.reduce((sum, week) => sum + week.days.reduce((subtotal, day) => subtotal + day.count, 0), 0);
   return <div className="activity-calendar-block">
-    <div className="activity-calendar-caption">
-      <b>{dateLabel.format(block.firstDay)} 至 {dateLabel.format(block.lastDay)}</b><span className="muted">{total} 次提交</span>
-    </div>
     <div className="activity-calendar-scroll">
       <div className="heatmap" role="group" aria-label="每天的提交次数" style={{ "--activity-weeks": weeks.length } as CSSProperties}>
         {[0, 2, 4, 6].map((row) => <span key={row} className="activity-weekday" style={{ gridRow: row + 2, gridColumn: 1 }}>周{calendarWeekdays[row]}</span>)}
@@ -166,7 +161,10 @@ function ActivityCalendar({ block, counts }: { block: ActivityBlock; counts: Rea
 }
 
 export function LearningActivity({ submittedDates }: { submittedDates: string[] }) {
-  const [range, setRange] = useState<ActivityRange>({ kind: "recent" });
+  // 2026-12-01：学习年度固定为 2026 年 11 月至 2027 年 10 月，范围选择暂不开放。
+  const [range, setRange] = useState<ActivityRange>({
+    kind: "custom", start: activityStudyYear.start.getTime(), end: activityStudyYear.end.getTime(),
+  });
   const [now, setNow] = useState(() => new Date());
   const [visibleBlocks, setVisibleBlocks] = useState(1);
   const [open, setOpen] = useState(false);
@@ -220,8 +218,10 @@ export function LearningActivity({ submittedDates }: { submittedDates: string[] 
     streak += 1;
     cursor = addLocalDays(cursor, -1);
   }
-  const rangeLabel = activityShortcuts.find(({ kind }) => kind === range.kind)?.label
-    ?? (range.kind === "custom" ? "自定义" : "最近 53 周");
+  // 2026-12-01：已学习天数按有提交的不同日期累计，和连续天数并排展示。
+  const learnedDays = activeDays.size;
+  const rangeLabel = `${activityStudyYear.start.getFullYear()}年${activityStudyYear.start.getMonth() + 1}月 – ${activityStudyYear.end.getFullYear()}年${activityStudyYear.end.getMonth() + 1}月`;
+  const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
 
   function closePicker() {
     setOpen(false);
@@ -230,14 +230,14 @@ export function LearningActivity({ submittedDates }: { submittedDates: string[] 
 
   return <section className="card activity">
     <div className="section-heading activity-toolbar" ref={toolbar}>
-      <h2><CalendarDays size={19} aria-hidden="true" />学习活动</h2>
+      <h2><CalendarDays size={19} aria-hidden="true" />学习活动<span className="muted activity-total">{total} 次提交</span></h2>
       <div className="activity-toolbar-actions">
+        <span className="muted">已学习 <b>{learnedDays} 天</b></span>
         <span className="muted">连续学习 <b>{streak} 天</b></span>
-        <button ref={trigger} type="button" className="button secondary" aria-haspopup="dialog" aria-expanded={open}
-          aria-controls={open ? "activity-range-picker" : undefined} aria-label={`时间范围，${rangeLabel}`} onClick={() => {
-            setNow(new Date());
-            setOpen(!open);
-          }}><CalendarDays size={15} aria-hidden="true" />{rangeLabel}<ChevronDown size={14} aria-hidden="true" /></button>
+        {/* 2026-12-01：学习年度固定，范围选择按钮暂不开放。 */}
+        <button ref={trigger} type="button" className="button secondary" disabled title={`学习活动固定为 ${rangeLabel}`}>
+          <CalendarDays size={15} aria-hidden="true" />{rangeLabel}
+        </button>
       </div>
       {open && <ActivityRangePicker range={range} now={now} earliest={earliest} onCancel={closePicker} onApply={(value) => {
         setNow(new Date());
