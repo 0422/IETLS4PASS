@@ -31,7 +31,7 @@ export function Dictation({ kind, code, speed, replayId }: {
   const startedAt = useRef(new Date().toISOString());
   const record = useRef<AnswerWordAttempt | null>(null);
   const inputs = useRef<Array<HTMLInputElement | null>>([]);
-  const rows = useRef<Array<HTMLTableRowElement | null>>([]);
+  const rows = useRef<Array<HTMLDivElement | null>>([]);
   const [order, setOrder] = useState<number[] | null>(null);
   const [phase, setPhase] = useState<"ready" | "playing" | "finished" | "submitted">("ready");
   const [position, setPosition] = useState(-1);
@@ -210,46 +210,40 @@ export function Dictation({ kind, code, speed, replayId }: {
     </div>
     {saved === "error" && <p className="notice danger" role="alert">听写记录保存失败。</p>}
     {problem && <p className="notice danger" role="alert">{problem}</p>}
-    <div className="card table-scroll">
-      <table className="dictation-table">
-        <thead><tr>
-          <th scope="col">序号</th><th scope="col">答案</th>
-          {submitted && <><th scope="col">正确答案</th><th scope="col">结果</th></>}
-        </tr></thead>
-        <tbody>
-          {visible.map((word, index) => <tr key={`${word.wordId}:${index}`} ref={(element) => { rows.current[index] = element; }}
-            aria-current={phase === "playing" && index === position}>
-            <td className="dictation-row-number">{index + 1}</td>
-            <td><span className="dictation-answer">
-              {word.currency > 0 && <span className="dictation-currency">{CURRENCY[word.currency]}</span>}
-              <input ref={(element) => { inputs.current[index] = element; }} type="text" autoComplete="off" spellCheck={false}
-                value={submitted ? word.input ?? "" : values[index] ?? ""} aria-label={`第 ${index + 1} 个答案`}
-                disabled={phase !== "playing" && phase !== "finished"}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setValues((current) => {
-                    const nextValues = [...current];
-                    nextValues[index] = value;
-                    return nextValues;
-                  });
-                }}
-                onKeyDown={(event) => next(event, index)} />
-            </span></td>
-            {submitted && <>
-              <td className="dictation-text">{word.text}
-                <button type="button" className="text-button" aria-label={`重听 ${word.text}`} onClick={() => listen(word)}>
-                  <Volume2 size={15} aria-hidden="true" />
-                </button>
-              </td>
-              <td className="dictation-result">
-                {word.correct || word.selfJudgment ? <Check size={16} aria-label="正确" /> : <X size={16} aria-label="错误" />}
-                {!word.correct && word.tags.includes("C2") && <button type="button" className="text-button"
-                  disabled={saved === "saving"} onClick={() => judge(index)}>{word.selfJudgment ? "撤销" : "判对"}</button>}
-              </td>
-            </>}
-          </tr>)}
-        </tbody>
-      </table>
+    <div className="card dictation-grid-card">
+      <div className="dictation-grid">
+        {visible.map((word, index) => {
+          const ok = Boolean(word.correct || word.selfJudgment);
+          return <div key={`${word.wordId}:${index}`} className="dictation-cell"
+            data-current={phase === "playing" && index === position} data-state={submitted ? (ok ? "ok" : "bad") : undefined}
+            ref={(element) => { rows.current[index] = element; }}>
+            <span className="dictation-index">{index + 1}</span>
+            {word.currency > 0 && <span className="dictation-currency">{CURRENCY[word.currency]}</span>}
+            <input ref={(element) => { inputs.current[index] = element; }} type="text" autoComplete="off" spellCheck={false}
+              value={submitted ? word.input ?? "" : values[index] ?? ""} aria-label={`第 ${index + 1} 个答案`}
+              disabled={phase !== "playing" && phase !== "finished"}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setValues((current) => {
+                  const nextValues = [...current];
+                  nextValues[index] = value;
+                  return nextValues;
+                });
+              }}
+              onKeyDown={(event) => next(event, index)} />
+            {submitted && <span className="dictation-mark">
+              {ok ? <Check size={15} aria-label="正确" /> : <X size={15} aria-label="错误" />}
+            </span>}
+            {submitted && !word.correct && <span className="dictation-key">{word.text}
+              <button type="button" className="text-button" aria-label={`重听 ${word.text}`} onClick={() => listen(word)}>
+                <Volume2 size={14} aria-hidden="true" />
+              </button>
+              {word.tags.includes("C2") && <button type="button" className="text-button"
+                disabled={saved === "saving"} onClick={() => judge(index)}>{word.selfJudgment ? "撤销" : "判对"}</button>}
+            </span>}
+          </div>;
+        })}
+      </div>
     </div>
   </>;
 }

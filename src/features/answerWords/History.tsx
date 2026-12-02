@@ -1,5 +1,5 @@
 // 2026-12-01：9988 听写记录，完整听写下面挂着它的多轮错词复盘。
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { desktopAvailable, errorText } from "../../services/desktop";
 import { Pagination } from "../Pagination";
@@ -14,8 +14,8 @@ interface HistoryRow {
 
 export function History() {
   const attempts = useAnswerWordAttempts();
-  const list = useRef<HTMLDivElement>(null);
-  const pageSize = useFitRows(list);
+  const fit = useFitRows();
+  const pageSize = fit.count;
   const [page, setPage] = useState(0);
 
   const rows = useMemo(() => {
@@ -59,7 +59,7 @@ export function History() {
   if (!rows.length) return <section className="card empty"><p>还没有听写记录。</p></section>;
 
   return <div className="card answer-word-card">
-    <div className="answer-word-list" ref={list}>
+    <div className="answer-word-list" ref={fit.ref}>
       <table className="answer-word-history">
         <thead><tr>
           <th scope="col">训练</th>

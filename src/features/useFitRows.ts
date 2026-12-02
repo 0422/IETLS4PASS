@@ -1,17 +1,21 @@
 // 2026-12-01：按列表可用高度决定每页条数，表头和行高都从实际渲染测量。
-import { useEffect, useState } from "react";
+// 2026-12-02：用回调 ref 拿到列表节点，节点晚于首次渲染出现时也会重新测量。
+import { useCallback, useEffect, useState } from "react";
 
-export function useFitRows(container: { current: HTMLElement | null }, minimum = 8, maximum = 80) {
+export function useFitRows(minimum = 8, maximum = 80, source: "viewport" | "container" = "viewport") {
+  const [element, setElement] = useState<HTMLElement | null>(null);
   const [count, setCount] = useState(minimum);
+  const ref = useCallback((node: HTMLElement | null) => setElement(node), []);
+
   useEffect(() => {
-    const element = container.current;
     if (!element) return;
     const update = () => {
       const header = element.querySelector("thead")?.getBoundingClientRect().height ?? 0;
       const row = element.querySelector("tbody tr")?.getBoundingClientRect().height ?? 0;
       if (!row) return;
-      // 列表顶部到窗口底部的距离就是可用高度，页面不滚动，翻页后位置不变。
-      const available = window.innerHeight - element.getBoundingClientRect().top - 20;
+      const available = source === "container"
+        ? element.clientHeight
+        : window.innerHeight - element.getBoundingClientRect().top - 20;
       const next = Math.floor((available - header) / row);
       setCount(Math.max(minimum, Math.min(maximum, Number.isFinite(next) ? next : minimum)));
     };
@@ -23,6 +27,7 @@ export function useFitRows(container: { current: HTMLElement | null }, minimum =
       window.removeEventListener("resize", update);
       observer.disconnect();
     };
-  }, [container, minimum, maximum]);
-  return count;
+  }, [element, minimum, maximum, source]);
+
+  return { ref, count };
 }

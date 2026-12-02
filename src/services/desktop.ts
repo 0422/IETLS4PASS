@@ -270,6 +270,8 @@ export const desktop = {
   createCourseNote: (title: string) => call<CourseNoteEntry>("create_course_note", { title }),
   saveCourseNote: (id: string, content: string, expectedRevision: string) =>
     call<CourseNote>("save_course_note", { id, content, expectedRevision }),
+  // 2026-12-02：重命名只改文件名，正文不变。
+  renameCourseNote: (id: string, title: string) => call<CourseNoteEntry>("rename_course_note", { id, title }),
   deleteCourseNote: (id: string) => call<void>("delete_course_note", { id }),
   // 2026-11-22：Prompt 文档和课程笔记共享 Markdown 读写结果格式。
   listPrompts: () => call<CourseNoteEntry[]>("list_prompt_documents"),

@@ -156,7 +156,7 @@ export function Diagnosis() {
     }
   }
   return <div className="diagnosis-page">
-    <div className="diagnosis-tabs" role="tablist" aria-label="学习诊断科目">
+    <div className="diagnosis-tabs" role="tablist" aria-label="AI 分析科目">
       {views.map(({ key, label, icon: ViewIcon }) => <button key={key} type="button" role="tab"
         aria-selected={view === key} className={view === key ? "diagnosis-tab active" : "diagnosis-tab"}
         onClick={() => setView(key)}>

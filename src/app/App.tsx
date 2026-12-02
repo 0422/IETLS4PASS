@@ -1,5 +1,5 @@
 // 2026-11-19：建立独立的桌面导航与功能路由，统一处理浏览器预览和页面错误。
-import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
+import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, Keyboard, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 // 2026-11-19：收集页面边界和桌面窗口的异常状态。
 // 2026-11-19：在应用层维护侧栏展开状态。
@@ -40,6 +40,7 @@ import { vocabularyRemovals } from "../services/vocabularyRemovals";
 
 
 // 2026-11-28：四科题库归入真题练习，诊断与提高提供学习诊断和 9988 答案词入口。
+// 2026-12-02：总览独立放在真题练习上方；发音并入诊断与提高。
 const navigationGroups = [
   { title: "真题练习", links: [
     { path: "/listening", title: "听力题库", icon: Headphones },
@@ -49,26 +50,25 @@ const navigationGroups = [
   ] },
   // 2026-12-01：AI 教师分组改为诊断与提高，专项训练更名为 9988 答案词。
   { title: "诊断与提高", links: [
-    { path: "/ai-examiner/diagnosis", title: "学习诊断", icon: ClipboardCheck },
+    { path: "/ai-examiner/diagnosis", title: "AI分析", icon: ClipboardCheck },
     { path: "/ai-examiner/training", title: "9988答案词", icon: Target },
+    { path: "/pronunciation", title: "发音纠正", icon: AudioLines },
+    // 2026-12-02：打字练习先放入口，后续用于作文词汇和精听。
+    { path: "/typing", title: "打字练习", icon: Keyboard },
   ] },
 ];
 
-// 2026-11-29：能力提升和学习资料按新名称展示。
+// 2026-12-02：基石分组取消，词汇移到设置左侧；课程技巧和特色说明改为备忘录、入乡随俗。
 const utilityGroups = [
-  { title: "基石", links: [
-    { path: "/vocabulary", title: "词汇", icon: BookText },
-    { path: "/pronunciation", title: "发音", icon: AudioLines },
-  ] },
   { title: "笔记", links: [
-    { path: "/course-notes", title: "课程技巧", icon: NotebookPen },
-    { path: "/culture", title: "特色说明", icon: Globe },
+    { path: "/course-notes", title: "备忘录", icon: NotebookPen },
+    { path: "/culture", title: "入乡随俗", icon: Globe },
   ] },
 ];
 
 const bottomLinks = [
-  // 2026-11-20：将总览放到设置左侧，原有草稿和归档仍从相应流程访问。
-  { path: "/", title: "总览", icon: LayoutDashboard },
+  // 2026-12-02：词汇与设置并排放在侧栏底部。
+  { path: "/vocabulary", title: "词汇", icon: BookText },
   { path: "/settings", title: "设置", icon: Settings2 },
 ];
 
@@ -271,17 +271,22 @@ export function App() {
             {/* 2026-11-21：设置侧栏直接显示子页名称，隐藏重复的分组标题。 */}
             {settingsLinks.map((link) => <SidebarLink key={link.path} link={link} activePath={activePath} collapsed={collapsed} />)}
           </nav>
-        </> : navigationGroups.map((group) => <SidebarGroup key={group.title} group={group} activePath={activePath} collapsed={collapsed} />)}
+        </> : <>
+          {/* 2026-12-02：总览独立放在真题练习分组上方，不带分组标题。 */}
+          <nav className="sidebar-group" aria-label="总览">
+            <SidebarLink link={{ path: "/", title: "总览", icon: LayoutDashboard }} activePath={activePath} collapsed={collapsed} />
+          </nav>
+          {navigationGroups.map((group) => <SidebarGroup key={group.title} group={group} activePath={activePath} collapsed={collapsed} />)}
+        </>}
       </div>
-      {/* 2026-11-20：底部导航的名称与两个可见入口一致。 */}
-      {/* 2026-11-20：底部区上方是词汇基石，下方并排放置总览和设置。 */}
+      {/* 2026-12-02：底部区上方是笔记分组，下方并排放置词汇和设置。 */}
       {/* 2026-11-21：工作区底部入口仅在主侧栏展示。 */}
       {!inSettings && <div className="sidebar-footer" id="sidebar-bottom">
         {/* 2026-11-28：底部工具分组随主侧栏一起折叠。 */}
         <div className="sidebar-utility">
           {utilityGroups.map((group) => <SidebarGroup key={group.title} group={group} activePath={activePath} collapsed={collapsed} />)}
         </div>
-        <nav className="sidebar-bottom" aria-label="总览与设置">
+        <nav className="sidebar-bottom" aria-label="词汇与设置">
           {bottomLinks.map((link) => <SidebarLink key={link.path} link={link} activePath={activePath} collapsed={collapsed} />)}
         </nav>
       </div>}
@@ -320,12 +325,16 @@ export function App() {
           <Route path="ai-examiner/training" element={<Training />} />
           <Route path="ai-examiner/plan" element={<Navigate to="/ai-examiner/diagnosis" replace />} />
           <Route path="culture" element={<section className="card empty">
-            <Globe size={24} aria-hidden="true" /><p>暂无特色说明资料。</p>
+            <Globe size={24} aria-hidden="true" /><p>暂无入乡随俗资料。</p>
           </section>} />
           <Route path="vocabulary" element={<Vocabulary />} />
           {/* 2026-11-22：发音纠正先提供独立入口，提示词可在 Prompt 文档中编辑。 */}
           <Route path="pronunciation" element={<section className="card empty">
-            <AudioLines size={24} aria-hidden="true" /><p>暂无发音练习。</p>
+            <AudioLines size={24} aria-hidden="true" /><p>暂无发音纠正资料。</p>
+          </section>} />
+          {/* 2026-12-02：打字练习先占位，后续接入作文词汇和精听。 */}
+          <Route path="typing" element={<section className="card empty">
+            <Keyboard size={24} aria-hidden="true" /><p>暂无打字练习。</p>
           </section>} />
           {/* 2026-11-28：兼容移动前的 Prompt 文档链接。 */}
           <Route path="prompts" element={<Navigate to="/settings/prompts" replace />} />

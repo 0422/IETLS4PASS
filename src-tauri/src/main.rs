@@ -131,6 +131,7 @@ fn main() {
             store::notes::create_course_note,
             store::notes::save_course_note,
             store::notes::delete_course_note,
+            store::notes::rename_course_note,
             // 2026-11-22：Prompt 文档可在独立页面读取和保存。
             store::prompts::list_prompt_documents,
             store::prompts::read_prompt_document,

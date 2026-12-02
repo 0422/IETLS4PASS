@@ -57,8 +57,17 @@ export interface AnswerWordChapters {
   tracks: AnswerWordTrack[];
 }
 
+// 2026-12-02：总览用去重词数做分母，由 fetch-9988.mjs 的 summary 生成。
+export interface AnswerWordSummary {
+  format: string;
+  generatedAt: string;
+  units: { files: number; words: number };
+  categories: { files: number; words: number };
+}
+
 export const answerWordChaptersKey = ["answer-words-chapters"] as const;
 export const answerWordIndexKey = ["answer-words-index"] as const;
+export const answerWordSummaryKey = ["answer-words-summary"] as const;
 export const answerWordItemKey = (kind: string, code: string) => ["answer-words-item", kind, code] as const;
 
 // 目录或文件缺失时页面显示空态，而不是报错。
@@ -85,6 +94,15 @@ export function useAnswerWordChapters() {
   return useQuery({
     queryKey: answerWordChaptersKey,
     queryFn: () => json<AnswerWordChapters>(resourceFile("answer-words", "chapters.json")),
+    staleTime: Infinity,
+    enabled: desktopAvailable(),
+  });
+}
+
+export function useAnswerWordSummary() {
+  return useQuery({
+    queryKey: answerWordSummaryKey,
+    queryFn: () => json<AnswerWordSummary>(resourceFile("answer-words", "summary.json")),
     staleTime: Infinity,
     enabled: desktopAvailable(),
   });

@@ -22,13 +22,13 @@ export function AnswerWordAudio() {
   const [search] = useSearchParams();
   const chapters = useAnswerWordChapters();
   const player = useRef<HTMLAudioElement>(null);
-  const list = useRef<HTMLDivElement>(null);
   const playWhenReady = useRef(false);
   const [selected, setSelected] = useState(0);
   const [page, setPage] = useState(0);
   const [track, setTrack] = useState({ time: 0, duration: 0, playing: false });
   const [problem, setProblem] = useState("");
-  const pageSize = useFitRows(list);
+  const fit = useFitRows();
+  const pageSize = fit.count;
 
   // 章节按 chapters.json 里出现的顺序分组，保持与站点一致。
   const groups = useMemo(() => {
@@ -145,7 +145,7 @@ export function AnswerWordAudio() {
     </div>
     {problem && <p className="notice danger" role="alert">{problem}</p>}
     <div className="card answer-word-card">
-      <div className="answer-word-list" ref={list}>
+      <div className="answer-word-list" ref={fit.ref}>
         <table className="answer-word-tracks">
           <thead><tr><th scope="col">音轨</th><th scope="col">操作</th></tr></thead>
           <tbody>

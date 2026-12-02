@@ -194,3 +194,22 @@ pub fn delete_course_note(app: AppHandle, notes: State<'_, CourseNotes>, id: Str
     let path = existing_note(&directory(&app, false)?, &id)?;
     fs::remove_file(path).map_err(message)
 }
+
+// 2026-12-02：重命名笔记即改名 Markdown 文件，正文和修订指纹保持不变。
+#[tauri::command]
+pub fn rename_course_note(app: AppHandle, notes: State<'_, CourseNotes>, id: String, title: String) -> CommandResult<CourseNoteEntry> {
+    let _lock = notes.lock()?;
+    let dir = directory(&app, false)?;
+    let path = existing_note(&dir, &id)?;
+    let next = format!("{}.md", title.trim());
+    let next_title = note_title(&next).ok_or("请输入有效的笔记标题。")?.to_owned();
+    if next == id {
+        return Ok(CourseNoteEntry { id, title: next_title });
+    }
+    let target = dir.join(&next);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err("已有同名笔记。".into());
+    }
+    fs::rename(&path, &target).map_err(message)?;
+    Ok(CourseNoteEntry { id: next, title: next_title })
+}

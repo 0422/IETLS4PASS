@@ -7,7 +7,7 @@ import type { WritingAnalysis, WritingQuestion, WritingSubmission, WritingTask }
 import { writingQuestionKey } from "../domain/writing";
 import {
   writingAnalysisScores, writingDiagnosisCategories, writingDiagnosisKey, writingDiagnosisPayload,
-  writingDiagnosisPrompt, writingDiagnosisSkill, writingDiagnosisStatistics,
+  writingDiagnosisPrompt, writingDiagnosisSkill,
 } from "../domain/writingDiagnosis";
 import type { WritingAnalysisScores, WritingDiagnosisMode, WritingDiagnosisReport, WritingDiagnosisRecord } from "../domain/writingDiagnosis";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
@@ -16,6 +16,8 @@ import {
   writingAnalysesKey, writingCatalogKey, writingDiagnosesKey, writingSubmissionsKey,
 } from "../services/writingBank";
 import { NoteMarkdown } from "./NoteMarkdown";
+// 2026-12-02：写作诊断列表按卡片高度分页。
+import { useFitRows } from "./useFitRows";
 
 interface DiagnosisEntry {
   analysis: WritingAnalysis;
@@ -50,6 +52,9 @@ export function WritingDiagnosis() {
   const [analyzing, setAnalyzing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [summaryError, setSummaryError] = useState("");
+  const [page, setPage] = useState(0);
+  const fit = useFitRows(5, 60, "container");
+  const pageSize = fit.count;
   const loading = submissions.isLoading || analyses.isLoading;
 
   // 2026-12-02：单次分析按提交关联题目，题型取提交时保存的分类，话题取当前题库。
@@ -94,7 +99,12 @@ export function WritingDiagnosis() {
   useEffect(() => {
     setSelected(undefined);
     setSummaryError("");
+    setPage(0);
   }, [task, mode, category]);
+
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageRows = rows.slice(currentPage * pageSize, currentPage * pageSize + pageSize);
 
   // 2026-12-02：汇总请求直接使用当前列表的记录，评分解析不到时不按零分计算。
   const records = useMemo<WritingDiagnosisRecord[]>(() => rows.map((entry) => ({
@@ -107,7 +117,6 @@ export function WritingDiagnosis() {
     scores: entry.scores,
     analysisReport: entry.analysis.content,
   })), [rows]);
-  const statistics = useMemo(() => writingDiagnosisStatistics(records), [records]);
 
   // 2026-12-02：每种筛选范围读取最新一份报告，切换筛选不会自动调用模型。
   const report = useMemo(() => {
@@ -220,35 +229,40 @@ export function WritingDiagnosis() {
     </div>}
     {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
     <section className="card diagnosis-results writing-diagnosis-list" aria-label="写作诊断记录">
-      <div className="section-heading">
-        <span className="muted">共 {rows.length} 篇 · 已估分 {statistics.scored_practice_count} 篇</span>
-      </div>
       {loading ? <p className="muted" role="status">正在读取写作分析结果…</p>
         : rows.length === 0 ? <p className="muted">当前筛选下暂无可分析的练习记录。</p>
-        : <div className="diagnosis-table-wrap">
-          <table className="diagnosis-table">
-            <thead><tr>
-              <th scope="col">题目</th><th scope="col">题型</th>{task === "2" && <th scope="col">话题</th>}
-              <th scope="col">得分</th><th scope="col">分析时间</th>
-            </tr></thead>
-            <tbody>{rows.map((entry) => <tr key={entry.analysis.id} tabIndex={0}
-              onClick={() => setSelected(entry)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(entry); }
-              }}>
-              <td><b>{entry.analysis.title}</b><small>{entry.code || entry.analysis.questionId}</small></td>
-              <td>{entry.questionType || "—"}</td>
-              {task === "2" && <td>{entry.topics.join("、") || "—"}</td>}
-              <td>{entry.scores.overall?.toFixed(1) ?? "—"}</td>
-              <td>{dateText(entry.analysis.createdAt)}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
+        : <>
+          <div className="diagnosis-table-wrap" ref={fit.ref}>
+            <table className="diagnosis-table">
+              <thead><tr>
+                <th scope="col">题目</th><th scope="col">题型</th>{task === "2" && <th scope="col">话题</th>}
+                <th scope="col">得分</th><th scope="col">分析时间</th>
+              </tr></thead>
+              <tbody>{pageRows.map((entry) => <tr key={entry.analysis.id} tabIndex={0}
+                onClick={() => setSelected(entry)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(entry); }
+                }}>
+                <td><b>{entry.analysis.title}</b><small>{entry.code || entry.analysis.questionId}</small></td>
+                <td>{entry.questionType || "—"}</td>
+                {task === "2" && <td>{entry.topics.join("、") || "—"}</td>}
+                <td>{entry.scores.overall?.toFixed(1) ?? "—"}</td>
+                <td>{dateText(entry.analysis.createdAt)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <nav className="diagnosis-pagination" aria-label="写作诊断分页">
+            <button type="button" className="button secondary" disabled={currentPage === 0}
+              onClick={() => setPage((value) => Math.max(0, value - 1))}>上一页</button>
+            <span>第 {currentPage + 1} / {pageCount} 页</span>
+            <button type="button" className="button secondary" disabled={currentPage >= pageCount - 1}
+              onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>下一页</button>
+          </nav>
+        </>}
     </section>
     <section className="card diagnosis-scene-analysis writing-diagnosis-summary" aria-label="写作汇总分析">
       <div className="section-heading diagnosis-analysis-heading">
         <h2>总体汇总分析</h2>
-        <span className="muted">{mode === "overall" ? "整体诊断" : category ? `${category}诊断` : "尚未选择分类"}</span>
       </div>
       {added > 0 && <p className="notice" role="status">有 {added} 条新增记录，建议重新汇总。</p>}
       {updated > 0 && <p className="notice" role="status">有 {updated} 条单次分析已更新，当前报告依据的是旧版本。</p>}

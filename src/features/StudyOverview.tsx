@@ -1,7 +1,7 @@
 // 2026-11-23：总览展示四科已提交次数、学习活动和题库完成进度。
 import { useQuery } from "@tanstack/react-query";
 // 2026-11-27：学习成就随总览展示，并从旧链接读取展开状态。
-import { BookOpen, Headphones, Mic, NotebookPen } from "lucide-react";
+import { BookOpen, CheckCheck, CircleCheck, Headphones, Layers, Mic, NotebookPen, Tags } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { listeningRows, type ListeningDocument } from "../domain/listening";
 import { mergeSpeakingTopics, speakingTopicId } from "../domain/speaking";
@@ -18,6 +18,8 @@ import { useSpeakingCatalog } from "./SpeakingBank";
 import { LearningActivity } from "./LearningActivity";
 // 2026-11-27：学习成就置于总览最底部。
 import { Achievements } from "./Achievements";
+// 2026-12-02：总览展示 9988 答案词的练习进度。
+import { useAnswerWordProgress } from "./answerWords/useAnswerWordProgress";
 
 export function Overview() {
   // 2026-11-27：保留旧成就及统计链接可直接定位的行为。
@@ -35,6 +37,8 @@ export function Overview() {
   const readingBank = readingBanks.data?.find(({ id }) => id === selectedReadingBank.data);
   const listeningSync = useFolderBankSync("listening");
   const readingSync = useFolderBankSync("reading", Boolean(readingBank));
+  // 2026-12-02：9988 的单元、专项覆盖和答对词数。
+  const answerWords = useAnswerWordProgress();
 
   // 2026-11-23：只统计正式提交，口语按有回答的已结束会话计一次。
   const records = history.data ?? [];
@@ -73,6 +77,13 @@ export function Overview() {
   const completedReading = readingRecordsFor(readingBank?.id ?? MAIN_BANK, reading, readingIndex.data, readingBanks.data ?? []);
 
   const recordsError = history.error || speakingSessions.error || writingSubmissions.error;
+  // 2026-12-02：单元/专项覆盖进度与答对词数，分母来自资料包的 summary.json。
+  const answerWordMetrics = [
+    { label: "答案词单元进度", icon: Layers, count: answerWords.progress.unitsPracticed, total: answerWords.progress.units },
+    { label: "答案词专项进度", icon: Tags, count: answerWords.progress.categoriesPracticed, total: answerWords.progress.categories },
+    { label: "答案词单元答对", icon: CheckCheck, count: answerWords.progress.unitWordsCorrect, total: answerWords.progress.unitWords },
+    { label: "答案词专项答对", icon: CircleCheck, count: answerWords.progress.categoryWordsCorrect, total: answerWords.progress.categoryWords },
+  ];
   // 2026-11-27：提交次数和题库进度共用单行卡片，进度只展示完成数和总数。
   const progress = [
     { label: "听力", icon: Headphones, count: history.data ? listening.length : null, total: listeningItems.size, completed: completedListening.size,
@@ -103,6 +114,14 @@ export function Overview() {
         {error ? <span className="metric-status" role="status" title={errorText(error)}>读取失败</span>
           : pending || pendingCount ? <span className="metric-status" role="status">读取中…</span>
           : <strong>{completed}/{total}</strong>}
+      </div>)}
+    </div>
+    <div className="metrics" role="group" aria-label="9988 答案词练习进度">
+      {answerWordMetrics.map(({ label, icon: Icon, count, total }) => <div className="metric" key={label}>
+        <Icon size={18} aria-hidden="true" /><span>{label}</span>
+        {answerWords.error ? <span className="metric-status" role="status" title={errorText(answerWords.error)}>读取失败</span>
+          : answerWords.loading ? <span className="metric-status" role="status">读取中…</span>
+          : <strong>{total ? `${count}/${total}` : "—"}</strong>}
       </div>)}
     </div>
     <LearningActivity submittedDates={[

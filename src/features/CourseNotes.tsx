@@ -1,6 +1,6 @@
 // 2026-11-21：左侧浏览本机笔记，右侧预览或编辑 Markdown。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { desktop, desktopAvailable, errorText } from "../services/desktop";
 import type { CourseNote, CourseNoteEntry } from "../services/desktop";
@@ -54,8 +54,20 @@ export function CourseNotes() {
       await cache.invalidateQueries({ queryKey: notesKey });
     },
   });
-  const error = list.error || note.error || create.error || save.error || remove.error;
-  const busy = create.isPending || save.isPending || remove.isPending;
+  // 2026-12-02：重命名只改文件名，正文与修订指纹保持不变。
+  const rename = useMutation({
+    mutationFn: ({ id: noteId, title: next }: { id: string; title: string }) => desktop.renameCourseNote(noteId, next),
+    onSuccess: async (entry, { id: previous }) => {
+      cache.setQueryData<CourseNoteEntry[]>(notesKey, (items) => items?.map((item) => item.id === previous ? entry : item));
+      cache.removeQueries({ queryKey: noteKey(previous), exact: true });
+      setSelectedId((current) => current === previous ? entry.id : current);
+      setDraft((current) => current?.id === previous ? { ...current, id: entry.id } : current);
+      setNotice("已重命名。");
+      await cache.invalidateQueries({ queryKey: notesKey });
+    },
+  });
+  const error = list.error || note.error || create.error || save.error || remove.error || rename.error;
+  const busy = create.isPending || save.isPending || remove.isPending || rename.isPending;
   const currentDraft = draft?.id === id ? draft : undefined;
 
   function discardDraft() {
@@ -67,25 +79,11 @@ export function CourseNotes() {
   }
 
   return <div className="course-notes">
-    {!enabled && <p className="notice course-notes-status">请在桌面应用中使用课程技巧。</p>}
+    {!enabled && <p className="notice course-notes-status">请在桌面应用中使用备忘录。</p>}
     {error && <p className="notice danger course-notes-status" role="alert">{errorText(error)}</p>}
     {notice && <p className="notice course-notes-status" role="status">{notice}</p>}
     <div className="course-notes-layout">
-      <section className="card course-notes-sidebar" aria-label="课程技巧列表">
-        <button className="button secondary course-note-add" type="button" disabled={!enabled || busy || creating} onClick={() => {
-          if (!discardDraft()) return;
-          create.reset();
-          remove.reset();
-          setCreating(true);
-        }}><Plus size={16} aria-hidden="true" />新增笔记</button>
-        {creating && <form className="course-note-create" onSubmit={(event) => { event.preventDefault(); create.mutate(title); }}>
-          <input aria-label="笔记标题" placeholder="笔记标题" value={title} required maxLength={120}
-            disabled={busy} onChange={(event) => setTitle(event.currentTarget.value)} />
-          <div className="table-actions">
-            <button className="button primary" type="submit" disabled={busy}>创建</button>
-            <button className="button secondary" type="button" disabled={busy} onClick={() => { setCreating(false); create.reset(); }}>取消</button>
-          </div>
-        </form>}
+      <section className="card course-notes-sidebar" aria-label="备忘录列表">
         {enabled && list.isLoading && <p className="muted" role="status">正在读取笔记…</p>}
         {enabled && list.data?.length === 0 && <p className="muted">暂无笔记。</p>}
         <ul className="course-notes-items" onScroll={(event) => {
@@ -108,6 +106,16 @@ export function CourseNotes() {
                 <button type="button" disabled={busy} onClick={(event) => {
                   const menu = event.currentTarget.closest("details");
                   if (menu) menu.open = false;
+                  const next = window.prompt("重命名笔记", entry.title)?.trim();
+                  if (!next || next === entry.title) return;
+                  save.reset();
+                  remove.reset();
+                  setNotice("");
+                  rename.mutate({ id: entry.id, title: next });
+                }}><Pencil size={14} aria-hidden="true" />重命名</button>
+                <button type="button" disabled={busy} onClick={(event) => {
+                  const menu = event.currentTarget.closest("details");
+                  if (menu) menu.open = false;
                   if (window.confirm(`删除笔记「${entry.title}」及其 Markdown 文件？`)) {
                     save.reset();
                     setNotice("");
@@ -117,6 +125,24 @@ export function CourseNotes() {
               </div>
             </details>
           </li>)}
+          {/* 2026-12-02：新增笔记作为列表最后一项，只显示 + 图标。 */}
+          <li className="course-note-add-row">
+            {creating ? <form className="course-note-create" onSubmit={(event) => { event.preventDefault(); create.mutate(title); }}>
+              <input aria-label="笔记标题" placeholder="笔记标题" value={title} required maxLength={120}
+                disabled={busy} onChange={(event) => setTitle(event.currentTarget.value)} />
+              <div className="table-actions">
+                <button className="button primary" type="submit" disabled={busy}>创建</button>
+                <button className="button secondary" type="button" disabled={busy} onClick={() => { setCreating(false); create.reset(); }}>取消</button>
+              </div>
+            </form> : <button className="course-note-add" type="button" aria-label="新增笔记" title="新增笔记"
+              disabled={!enabled || busy} onClick={() => {
+                if (!discardDraft()) return;
+                create.reset();
+                remove.reset();
+                rename.reset();
+                setCreating(true);
+              }}><Plus size={18} strokeWidth={2} aria-hidden="true" /></button>}
+          </li>
         </ul>
       </section>
       <section className="card course-note-detail" aria-label="笔记内容">

@@ -361,13 +361,8 @@ tbody tr:hover { background: var(--surface-muted); }
 }
 /* 2026-11-19：让成就进度随工作区宽度自动换行。 */
 .milestone-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(133px, 1fr)); gap: 10px; }
-/* 2026-12-01：听力成就按次数、场景、套题和得分分行展示。 */
-.milestone-rows { display: grid; gap: 16px; margin-block-start: 13px; }
-.milestone-row { display: grid; gap: 8px; }
-.milestone-row h3 { margin: 0; font-size: .82rem; font-weight: 650; color: var(--muted); }
-.milestone-row .milestone-list { margin-block-start: 0; }
+/* 2026-12-02：成就卡只留名称和状态，徽章按分类平铺。 */
 .milestone { display: grid; gap: 6px; background: var(--surface-muted); border-radius: 6px; padding: 8px 10px; }
-.milestone span { color: var(--muted); font-size: .78rem; }
 .milestone small { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); }
 /* 2026-11-28：总览成就的状态在浅色和深色主题下均可辨识。 */
 .milestone.milestone-unlocked { border: 1px solid var(--accent); border-inline-start: 4px solid var(--accent); background: var(--accent-light); }
@@ -631,7 +626,11 @@ tbody tr:hover { background: var(--surface-muted); }
 .course-notes-status { flex: none; }
 .course-notes-layout { display: grid; grid-template-columns: clamp(175px, 28%, 285px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 14px; flex: 1 1 0; min-height: 0; }
 .course-notes-sidebar, .course-note-detail { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 10px; }
-.course-note-add { align-self: start; }
+/* 2026-12-02：新增笔记作为列表最后一项，尺寸和边框与列表项一致，+ 居中。 */
+.course-note-add-row { list-style: none; display: flex; margin-block-start: 3px; }
+.course-note-add { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 34px; padding: 0 9px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 7px; }
+.course-note-add:hover:not(:disabled) { color: var(--link); border-color: var(--focus); background: var(--surface-muted); }
+.course-note-add:disabled { opacity: .58; }
 .course-note-create { display: grid; gap: 7px; }
 .course-note-create input { min-width: 0; width: 100%; }
 .course-notes-items { list-style: none; margin: 0; padding: 2px; min-height: 0; overflow: auto; flex: 1 1 0; }
@@ -796,17 +795,21 @@ tbody tr:hover { background: var(--surface-muted); }
 .answer-word-count { width: 1%; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 .answer-word-actions { width: 1%; white-space: nowrap; }
 .answer-word-actions .button { margin-left: 6px; }
-.dictation-row-number { width: 1%; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
-.dictation-answer { display: flex; align-items: center; gap: 4px; }
-.dictation-answer input { width: 100%; }
+/* 2026-12-02：听写答案用多列网格，短答案一行排多个。 */
+.dictation-grid-card { padding: 0; }
+.dictation-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; padding: 12px; }
+.dictation-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.dictation-cell[data-current="true"] { border-color: var(--focus); background: var(--accent-light); }
+.dictation-index { flex: none; min-width: 1.6em; text-align: end; color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.dictation-cell input { flex: 1 1 70px; min-width: 0; }
 .dictation-currency { flex: none; color: var(--muted); }
-.dictation-text { width: 1%; white-space: nowrap; }
-.dictation-result { width: 1%; text-align: end; }
-.dictation-table tr[aria-current="true"] td { background: var(--accent-light); }
+.dictation-mark { flex: none; display: inline-grid; place-items: center; color: var(--accent); }
+.dictation-cell[data-state="bad"] .dictation-mark { color: var(--danger); }
+.dictation-key { flex: 1 0 100%; display: flex; align-items: center; gap: 2px; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.dictation-cell .text-button { font-size: .8125rem; }
 /* 2026-12-01：听写记录里复盘轮次缩进显示。 */
 .answer-word-history-replay { padding-inline-start: 30px; color: var(--muted); }
 .answer-word-history-time { width: 1%; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
-.dictation-result .text-button { margin-inline-start: 6px; }
 .listening-attempt-player .listening-player-actions { margin-inline-start: auto; justify-content: flex-end; }
 .listening-attempt-time { border-inline-start: 1px solid var(--border); padding-inline-start: 8px; white-space: nowrap; }
 /* 2026-11-23：紧凑的题面高亮工具栏固定在听力题目滚动区上方。 */

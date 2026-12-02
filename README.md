@@ -36,11 +36,11 @@ Git 仓库中的 `data/` 和 `resource/` 仅保留目录占位。把已整理的
 | 写作 | `data/writing/` | 在 `Task 1/` 和 `Task 2/` 的分类子目录放题目 JSON。`meta` 提供题号、Task 和分类，`prompt` 提供题面与题图引用，`modelAnswer` 可提供范文。题图保留原有相对路径。 |
 | 词汇 | `data/vocabulary/` | IELTS 核心词表、538 考点词、AWL 和阅读词典分别使用 `ielts_core.json`、`ielts_538.json`、`awl.json` 和 `ecdict.json`。 |
 | 9988 答案词 | `data/answer-words/` | 根目录放 `index.json`，`format` 为 `ietls4pass-answer-words-v1`，配合 `units/`、`categories/`、`chapters.json` 与 `audio/`。用 `resource/9988听力答案词/scripts/fetch-9988.mjs` 从本人官网账号导入。 |
-| 本机文档 | `data/notes/`、`data/prompts/` | 课程笔记和 Prompt 使用 UTF-8 Markdown，可在软件内查看、编辑和保存。 |
+| 本机文档 | `data/notes/`、`data/prompts/` | 备忘录和 Prompt 使用 UTF-8 Markdown，可在软件内查看、编辑和保存。 |
 
 各格式的字段与示例见 [数据契约](docs/data-contracts.md)。已有上游阅读源目录时，可运行 `pnpm banks:convert "D:\path\to\IELTS-practice-main"` 生成 `data/reading/`。
 
-安装版默认在程序同目录的 `data/` 查找题库、词表和模型。课程笔记与 Prompt 默认存放在 `%APPDATA%\dev.ietls4pass.desktop\data\` 的对应子目录。资源目录设置可覆盖这些默认位置。
+安装版默认在程序同目录的 `data/` 查找题库、词表和模型。备忘录与 Prompt 默认存放在 `%APPDATA%\dev.ietls4pass.desktop\data\` 的对应子目录。资源目录设置可覆盖这些默认位置。
 
 ## 配置 AI
 
@@ -95,17 +95,17 @@ data/models/kokoro/
 
 ### 总览
 
-查看四科提交次数、题库进度、按学习年度展示的学习活动热力图，以及按听/说/读/写/其他分类的学习成就。
+查看四科提交次数、题库进度、9988 答案词的单元/专项练习进度、按学习年度展示的学习活动热力图，以及按听/说/读/写/其他分类的学习成就。
 
 ![总览中的四科提交次数、学习活动和练习进度](docs/screenshots/overview.jpg)
 
-### 课程笔记
+### 备忘录
 
 管理本机 Markdown 笔记。
 
-![课程笔记的列表和 Markdown 示例预览](docs/screenshots/course-notes.jpg)
+![备忘录的列表和 Markdown 示例预览](docs/screenshots/course-notes.jpg)
 
-### 学习诊断
+### AI 分析
 
 按听力、口语、阅读、写作切换。听力按真题列出最新 AI 分析，口语按每次练习列出分析结果；点击表项在弹窗中查看完整分析。
 
@@ -125,7 +125,7 @@ data/models/kokoro/
 
 ![系统设置的外观、资源目录和备份入口](docs/screenshots/settings.jpg)
 
-季度口语练习、发音纠正和风土人情目前为预留入口。
+季度口语练习、发音纠正、打字练习和风土人情目前为预留入口。
 
 ## 本机数据与 Git
 

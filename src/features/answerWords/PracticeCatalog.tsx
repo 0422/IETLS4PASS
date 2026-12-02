@@ -1,5 +1,5 @@
 // 2026-12-01：9988 听写训练的选择页，按单元或按易丢分专项进入常速/慢速听写。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { desktopAvailable, errorText } from "../../services/desktop";
 import { Pagination } from "../Pagination";
@@ -15,10 +15,10 @@ function displayName(name: string) {
 export function PracticeCatalog() {
   const [search] = useSearchParams();
   const index = useAnswerWordIndex();
-  const list = useRef<HTMLDivElement>(null);
   const kind = search.get("kind") === "category" ? "category" : "unit";
   const [page, setPage] = useState(0);
-  const pageSize = useFitRows(list);
+  const fit = useFitRows();
+  const pageSize = fit.count;
   const entries = kind === "unit" ? index.data?.units ?? [] : index.data?.categories ?? [];
   const pageCount = Math.max(Math.ceil(entries.length / pageSize), 1);
   const current = Math.min(page, pageCount - 1);
@@ -44,7 +44,7 @@ export function PracticeCatalog() {
       <Link to="?view=practice&kind=category" aria-current={kind === "category" ? "page" : undefined}>按易丢分专项</Link>
     </nav>
     <div className="card answer-word-card">
-      <div className="answer-word-list" ref={list}>
+      <div className="answer-word-list" ref={fit.ref}>
         <table className="answer-word-catalog">
           <thead><tr>
             <th scope="col">{kind === "unit" ? "单元" : "专项"}</th>

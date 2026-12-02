@@ -14,6 +14,8 @@ import { isSubmittedSpeakingSession } from "../domain/speakingPractice";
 import type { SpeakingSession } from "../domain/speakingPractice";
 import { desktop, desktopAvailable, documentsKey, errorText, recordsKey } from "../services/desktop";
 import { useWritingSubmissions } from "../services/writingBank";
+// 2026-12-02：9988 的练习进度参与成就投影。
+import { useAnswerWordProgress } from "./answerWords/useAnswerWordProgress";
 
 function useUnlocks() {
   return useQuery({ queryKey: documentsKey("achievements"), queryFn: () => desktop.documents<Unlock>("achievements"), enabled: desktopAvailable() });
@@ -28,6 +30,7 @@ export function AchievementProjection() {
   const listening = useQuery({ queryKey: documentsKey("listening"),
     queryFn: () => desktop.documents<ListeningDocument>("listening"), enabled: desktopAvailable() });
   const saved = useUnlocks();
+  const answerWords = useAnswerWordProgress();
   // 2026-12-01：听力四行成就直接从题库目录和正式成绩计算进度。
   const listeningRowList = useMemo(() => listeningRows(listening.data ?? []), [listening.data]);
   // 2026-11-29：口语和写作提交也计入练习次数、连续天数和各科技能成就。
@@ -39,7 +42,8 @@ export function AchievementProjection() {
       date: value.submittedAt, task: value.task, questionId: value.questionId,
       words: (value.answer ?? "").trim().split(/\s+/).filter(Boolean).length,
     })),
-  }), [records.data, speaking.data, writing.data, listeningRowList]);
+    answerWordUnlocks: answerWords.progress.unlocks,
+  }), [records.data, speaking.data, writing.data, listeningRowList, answerWords.progress]);
   useEffect(() => {
     if (!saved.data || !projected.size) return;
     const current = new Map(saved.data.map(({ id, value }) => [id, value]));
@@ -72,10 +76,13 @@ export function Achievements({ reveal }: { reveal: boolean }) {
   // 2026-12-01：听力分类显示四行里程碑，其他分类继续使用原有徽章。
   const progress = useMemo(() => listeningAchievementProgress(records.data ?? [], listeningRows(listening.data ?? [])),
     [records.data, listening.data]);
-  const milestoneRows = category === "listening" ? listeningMilestones(progress) : undefined;
-  const items = milestoneRows
-    ? milestoneRows.flatMap((row) => row.items)
-    : badges.filter(([, , , group]) => group === category).map(([id, title, info]) => ({ id, title, info }));
+  // 2026-12-02：听力分类合并 9988 答案词的四枚勋章，不再单独分类。
+  const items = category === "listening"
+    ? [
+      ...listeningMilestones(progress).flatMap((row) => row.items),
+      ...badges.filter(([id]) => id.startsWith("answer_words_")).map(([id, title]) => ({ id, title })),
+    ]
+    : badges.filter(([, , , group]) => group === category).map(([id, title]) => ({ id, title }));
   const unlocked = items.filter(({ id }) => lookup.has(id)).length;
 
   return <details className="card study-achievements" ref={details}>
@@ -99,22 +106,18 @@ export function Achievements({ reveal }: { reveal: boolean }) {
       <small>已解锁 {saved.isLoading ? "—" : unlocked} / {items.length}</small>
     </summary>
     {saved.error && <p className="notice danger" role="alert">{errorText(saved.error)}</p>}
-    {/* 2026-11-28：同时用状态文字、图形和轮廓区分已解锁与待解锁。 */}
-    {milestoneRows ? <div className="milestone-rows">{milestoneRows.map((row) => <section className="milestone-row" key={row.title}>
-      <h3>{row.title}</h3>
-      <div className="milestone-list">{row.items.map(({ id, title, info }) => <MilestoneCard key={id} id={id}
-        title={title} info={info} unlocked={lookup.has(id)} unlockedAt={lookup.get(id)?.unlockedAt} />)}</div>
-    </section>)}</div> : <div className="milestone-list">{items.map(({ id, title, info }) => <MilestoneCard key={id} id={id}
-      title={title} info={info} unlocked={lookup.has(id)} unlockedAt={lookup.get(id)?.unlockedAt} />)}</div>}
+    {/* 2026-12-02：成就只展示徽章卡片，不再分行加说明文本。 */}
+    <div className="milestone-list">{items.map(({ id, title }) => <MilestoneCard key={id} id={id}
+      title={title} unlocked={lookup.has(id)} unlockedAt={lookup.get(id)?.unlockedAt} />)}</div>
   </details>;
 }
 
-// 2026-12-01：单张成就卡同时用于四行听力里程碑和其他分类。
-function MilestoneCard({ id, title, info, unlocked, unlockedAt }: {
-  id: string; title: string; info: string; unlocked: boolean; unlockedAt?: string | null;
+// 2026-12-01：单张成就卡同时用于听力和其它分类。
+function MilestoneCard({ id, title, unlocked, unlockedAt }: {
+  id: string; title: string; unlocked: boolean; unlockedAt?: string | null;
 }) {
   return <div key={id} className={`milestone ${unlocked ? "milestone-unlocked" : "milestone-locked"}`}>
-    <b>{title}</b><span>{info}</span>
+    <b>{title}</b>
     {unlocked ? <small><Award size={14} aria-hidden="true" />已解锁 · {dateText(unlockedAt ?? undefined)}</small>
       : <small><LockKeyhole size={12} />待解锁</small>}
   </div>;

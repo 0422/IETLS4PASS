@@ -286,8 +286,16 @@ const writingBadges: Badge[] = [
 const listeningBadges: Badge[] = listeningMilestones(emptyListeningProgress)
   .flatMap((group) => group.items.map((item) => [item.id, item.title, item.info, "listening"] as const));
 
+// 2026-12-02：9988 答案词的四枚勋章放在听力的成就里。
+const answerWordBadges: Badge[] = [
+  ["answer_words_units_all", "单元全覆盖", "所有单元已练习", "listening"],
+  ["answer_words_categories_all", "专项全覆盖", "所有易丢分专项已练习", "listening"],
+  ["answer_words_units_correct", "单元全对", "单元中的答案词都写对过", "listening"],
+  ["answer_words_categories_correct", "专项全对", "专项中的答案词都写对过", "listening"],
+];
+
 export const badges: readonly Badge[] = [
-  ...otherBadges, ...readingBadges, ...listeningBadges, ...speakingBadges, ...writingBadges,
+  ...otherBadges, ...readingBadges, ...listeningBadges, ...speakingBadges, ...writingBadges, ...answerWordBadges,
 ];
 
 // 2026-12-01：已被四行里程碑替代的旧听力标识，仅用于导入旧备份中的解锁记录。
@@ -303,6 +311,8 @@ export interface AchievementFacts {
   writing?: WritingAchievementFact[];
   // 2026-12-01：听力题库目录提供场景、套题和全题库的完成度。
   listeningRows?: readonly ListeningAchievementRow[];
+  // 2026-12-02：9988 答案词的解锁时间由练习记录推算后传入。
+  answerWordUnlocks?: ReadonlyMap<string, Unlock>;
 }
 
 // 2026-11-29：口语、写作的提交时间与阅读、听力一起用于练习次数和连续天数，判分相关成就仍只看有分数的记录。
@@ -343,6 +353,9 @@ export function projectAchievements(records: PracticeRecord[], extra: Achievemen
   if (extra.listeningRows) {
     for (const [id, timestamp] of listeningAnalysis(records, extra.listeningRows).unlocks) set(id, timestamp);
   }
+
+  // 2026-12-02：9988 四个条件由 answerWordProgress 算出，时间取首次满足的那次提交。
+  for (const [id, value] of extra.answerWordUnlocks ?? []) set(id, value.unlockedAt);
 
   // 2026-11-29：阅读的题型覆盖、均分和满分。
   const readingTypes = new Set<string>();
