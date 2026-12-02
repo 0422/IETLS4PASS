@@ -13,7 +13,7 @@ import { writingQuestionKey, writingWordCount } from "../domain/writing";
 import type { WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
 import { useFolderMedia } from "../services/folderBanks";
-import { useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
+import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
 import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
 import { readingFragment } from "./reading/readingHtml";
 import { formatClock, usePracticeClock } from "./reading/usePracticeClock";
@@ -148,7 +148,17 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   const media = useFolderMedia(folderId, content.resources);
 
   // 2026-12-01：AI 分析在右侧展开，默认权重与题面、作答保持均衡。
-  const [analysisOpen, setAnalysisOpen] = useState(false);
+  // 2026-12-02：这次提交已有批改结果时，进入题目直接展开右侧分析，回看上次作答与分析。
+  const analyses = useWritingAnalyses();
+  const analyzed = useMemo(() => latest !== undefined && (analyses.data ?? [])
+    .some(({ value }) => value.submissionId === latest.id), [analyses.data, latest]);
+  const [analysisOpen, setAnalysisOpen] = useState(analyzed && viewingSubmission);
+  const openedAnalysis = useRef(analyzed && viewingSubmission);
+  useEffect(() => {
+    if (!analyzed || !viewingSubmission || openedAnalysis.current) return;
+    openedAnalysis.current = true;
+    setAnalysisOpen(true);
+  }, [analyzed, viewingSubmission]);
   const paneId = useId();
   const [weights, setWeights] = useState<Record<WritingPane, number>>({ question: 4, answer: 5, analysis: 4 });
   const layout = useRef<HTMLDivElement>(null);

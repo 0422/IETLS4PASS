@@ -12,6 +12,8 @@ import { ListeningReportInline } from "./aiTeacher/ListeningTeacher";
 import type { ListeningReportData } from "./aiTeacher/ListeningTeacher";
 import type { ListeningDiagnosisEntry } from "./aiTeacher/useListeningDiagnosis";
 import { useListeningDiagnosis } from "./aiTeacher/useListeningDiagnosis";
+// 2026-12-02：写作视图按 Task 与题型/话题汇总已保存的单次 AI 分析。
+import { WritingDiagnosis } from "./WritingDiagnosis";
 
 const views = [
   { key: "listening", label: "听力", icon: Headphones },
@@ -162,7 +164,7 @@ export function Diagnosis() {
       </button>)}
     </div>
     {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
-    {view !== "listening" ? <section className="card empty" aria-label={`${currentView.label}诊断`}>
+    {view === "writing" ? <WritingDiagnosis /> : view !== "listening" ? <section className="card empty" aria-label={`${currentView.label}诊断`}>
       <Icon size={24} aria-hidden="true" />
       <p>{currentView.label}诊断将在后续版本开放。</p>
     </section> : isLoading ? <p className="card">正在读取听力分析结果…</p> : <>

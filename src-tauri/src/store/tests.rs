@@ -11,11 +11,25 @@ use tauri::webview::InvokeRequest;
 const DRAFT_ID: &str = "bank:passage";
 
 fn workspace() -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    workspace_with(false)
+}
+
+// 2026-12-02：备份测试需要教师报告表时额外应用对应迁移。
+fn teacher_workspace() -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    workspace_with(true)
+}
+
+fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     let connection = Connection::open_in_memory().unwrap();
     connection.execute_batch(include_str!("../../migrations/001_practice.sql")).unwrap();
     connection.execute_batch(include_str!("../../migrations/002_reading_writers.sql")).unwrap();
     // 2026-11-28：用同一套模拟命令验证混合恢复、回退点和历史读取。
     connection.execute_batch(include_str!("../../migrations/004_backup_diagnostics.sql")).unwrap();
+    if teacher {
+        connection.execute_batch(include_str!("../../migrations/007_ai_models.sql")).unwrap();
+        connection.execute_batch(include_str!("../../migrations/008_llm_profiles.sql")).unwrap();
+        connection.execute_batch(include_str!("../../migrations/010_ai_teacher.sql")).unwrap();
+    }
     let app = mock_builder()
         .manage(Database(Some(Mutex::new(connection))))
         .invoke_handler(tauri::generate_handler![
@@ -289,4 +303,115 @@ fn writing_drafts_and_analyses_are_validated_before_storage() {
     let mut empty = analysis;
     empty["content"] = json!("");
     assert!(put(&webview, "writing-analyses", "sub-1", empty).is_err());
+}
+
+// 2026-12-02：教师报告与模型配置随备份迁移，API Key 仍只留本机。
+#[test]
+fn teacher_reports_and_model_settings_restore_without_credentials() {
+    let (app, webview) = teacher_workspace();
+    {
+        let database = app.state::<Database>();
+        let connection = database.lock().unwrap();
+        connection.execute_batch(r#"
+            INSERT INTO practice_records (id, submitted_at, record_json)
+            VALUES ('record-1', '2026-12-02T00:00:00Z',
+                    '{"id":"record-1","kind":"listening","title":"demo","submittedAt":"2026-12-02T00:00:00Z"}');
+            INSERT INTO learning_attempts
+              (attempt_id, subject, native_store, native_id, native_digest, adapter_version, question_key,
+               capture_source_version, completed_at_ms, completion_basis, summary_json, indexed_at_ms,
+               next_analysis_version)
+            VALUES ('att-1', 'listening', 'practice_records', 'record-1',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'adapter-v1',
+                    NULL, NULL, 1, 'submitted_at', '{"title":"demo"}', 1, 1);
+            INSERT INTO learning_evidence_blobs (content_hash, byte_length, data, created_at_ms)
+            VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 4, X'01020304', 1);
+            INSERT INTO learning_evidence_snapshots
+              (snapshot_id, attempt_id, manifest_hash, native_digest, source_version, quality, manifest_json,
+               created_at_ms)
+            VALUES ('snap-1', 'att-1',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    NULL, 'at_attempt', '{}', 1);
+            INSERT INTO learning_evidence_items
+              (snapshot_id, evidence_id, kind, storage, content_hash, blob_hash, locator_json, policy)
+            VALUES ('snap-1', 'ev-1', 'transcript_sentence', 'copy',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 'local_only');
+            INSERT INTO ai_analysis_jobs
+              (job_id, attempt_id, snapshot_id, version_no, request_id, request_digest, input_hash, mode, state,
+               phase, dispatch_state, run_count, remote_count, lease_token, lease_until_ms, next_run_at_ms,
+               revision, error_code, request_json, telemetry_json, created_at_ms, updated_at_ms)
+            VALUES ('job-1', 'att-1', 'snap-1', 1, 'req-1',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    'model', 'succeeded', 'done', 'response_committed', 1, 1, NULL, NULL, NULL, 1, NULL,
+                    '{}', '{}', 1, 1);
+            INSERT INTO ai_session_reports
+              (report_id, job_id, attempt_id, snapshot_id, version_no, schema_version, taxonomy_version,
+               report_hash, report_json, created_at_ms)
+            VALUES ('rep-1', 'job-1', 'att-1', 'snap-1', 1, 1, 'tax-v1',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{"ok":true}', 1);
+            INSERT INTO ai_weakness_observations
+              (observation_id, report_id, attempt_id, taxonomy_code, question_id, finding_id, reliability,
+               evidence_ids_json)
+            VALUES ('obs-1', 'rep-1', 'att-1', 'code.x', NULL, 'finding-1', 'observed', '["ev-1"]');
+            INSERT INTO ai_model_connections
+              (name, base_url, model, active, models_json, generation_parameters_json, timeout_seconds)
+            VALUES ('provider', 'https://api.example.com', 'model-a', 1, '["model-a"]', '{}', 60);
+            INSERT INTO ai_model_credentials (connection_id, api_key) VALUES (last_insert_rowid(), 'secret');
+        "#).unwrap();
+    }
+    let backup = invoke(&webview, "export_workspace", json!({})).unwrap();
+    assert_eq!(backup["teacher"]["attempts"][0]["reports"][0]["reportId"], "rep-1");
+    assert_eq!(backup["teacher"]["blobs"][0]["byteLength"], 4);
+    assert_eq!(backup["teacher"]["blobs"][0]["data"], "AQIDBA==");
+    assert_eq!(backup["models"][0]["name"], "provider");
+    assert!(backup["models"][0].get("apiKey").is_none());
+    assert!(!backup.to_string().contains("secret"));
+    {
+        let database = app.state::<Database>();
+        let connection = database.lock().unwrap();
+        connection.execute_batch(
+            "DELETE FROM ai_weakness_observations;
+             DELETE FROM ai_session_reports;
+             DELETE FROM ai_analysis_jobs;
+             DELETE FROM learning_evidence_items;
+             DELETE FROM learning_evidence_snapshots;
+             DELETE FROM learning_evidence_blobs;
+             DELETE FROM learning_attempts;",
+        ).unwrap();
+    }
+    let preview = invoke(&webview, "preview_workspace_restore",
+        json!({"backup": backup, "mode": "merge"})).unwrap();
+    assert_eq!(preview["incomingTeacherAttempts"], 1);
+    assert_eq!(preview["incomingModels"], 1);
+    let applied = invoke(&webview, "apply_workspace_restore",
+        json!({"backup": backup, "mode": "merge", "token": preview["token"]})).unwrap();
+    assert_eq!(applied["addedTeacherAttempts"], 1);
+    assert_eq!(applied["addedModels"], 0, "同名同地址的模型配置保留本机版本");
+    {
+        let database = app.state::<Database>();
+        let connection = database.lock().unwrap();
+        let reports: i64 = connection.query_row("SELECT count(*) FROM ai_session_reports", [], |row| row.get(0)).unwrap();
+        let blobs: i64 = connection.query_row("SELECT sum(byte_length) FROM learning_evidence_blobs", [], |row| row.get(0)).unwrap();
+        let key: String = connection.query_row("SELECT api_key FROM ai_model_credentials", [], |row| row.get(0)).unwrap();
+        assert_eq!((reports, blobs), (1, 4));
+        assert_eq!(key, "secret");
+        connection.execute_batch(
+            "DELETE FROM ai_model_credentials;
+             DELETE FROM ai_model_connections;",
+        ).unwrap();
+    }
+    let preview = invoke(&webview, "preview_workspace_restore",
+        json!({"backup": backup, "mode": "merge"})).unwrap();
+    let applied = invoke(&webview, "apply_workspace_restore",
+        json!({"backup": backup, "mode": "merge", "token": preview["token"]})).unwrap();
+    assert_eq!(applied["addedModels"], 1);
+    {
+        let database = app.state::<Database>();
+        let connection = database.lock().unwrap();
+        let models: i64 = connection.query_row("SELECT count(*) FROM ai_model_connections", [], |row| row.get(0)).unwrap();
+        let credentials: i64 = connection.query_row("SELECT count(*) FROM ai_model_credentials", [], |row| row.get(0)).unwrap();
+        assert_eq!((models, credentials), (1, 0), "恢复的模型配置不带密钥");
+    }
 }

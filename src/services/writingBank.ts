@@ -4,6 +4,8 @@ import { parseWritingQuestion, writingFileTask } from "../domain/writing";
 // 2026-11-23：写作作答页和总览订阅同一份已提交作文。
 // 2026-12-01：草稿和 AI 批改分别按题目、提交标识读取。
 import type { WritingAnalysis, WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
+// 2026-12-02：写作诊断的汇总报告按筛选范围读取。
+import type { WritingDiagnosisReport } from "../domain/writingDiagnosis";
 import { desktop, desktopAvailable, documentsKey, errorText } from "./desktop";
 import { folderRefreshInterval } from "./folderBanks";
 
@@ -11,6 +13,8 @@ export const writingCatalogKey = ["writing-catalog"] as const;
 export const writingSubmissionsKey = documentsKey("writing-submissions");
 export const writingDraftsKey = documentsKey("writing-drafts");
 export const writingAnalysesKey = documentsKey("writing-analyses");
+// 2026-12-02：写作诊断的汇总报告独立保存，切换筛选时读取对应范围的最新一份。
+export const writingDiagnosesKey = documentsKey("writing-diagnoses");
 
 // 2026-11-23：只有桌面端读取 SQLite 中的作文记录。
 export function useWritingSubmissions() {
@@ -30,6 +34,15 @@ export function useWritingDrafts() {
 // 2026-12-01：批改结果按提交标识读取，和正式提交一起进入备份。
 export function useWritingAnalyses() {
   return useQuery({ queryKey: writingAnalysesKey, queryFn: () => desktop.documents<WritingAnalysis>("writing-analyses"), enabled: desktopAvailable() });
+}
+
+// 2026-12-02：写作诊断读取所有已保存的汇总报告，筛选和版本比较交给页面。
+export function useWritingDiagnoses() {
+  return useQuery({
+    queryKey: writingDiagnosesKey,
+    queryFn: () => desktop.documents<WritingDiagnosisReport>("writing-diagnoses"),
+    enabled: desktopAvailable(),
+  });
 }
 
 interface WritingFolder {

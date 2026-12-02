@@ -1,11 +1,13 @@
 // 2026-11-20：写作练习沿用口语的顶部切换，小作文进入时按柱状图筛选。
 import { NotebookPen } from "lucide-react";
+import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 // 2026-11-23：题库去重和学习进度共用题目标识。
 import { writingQuestionKey } from "../domain/writing";
 // 2026-11-21：从本机写作目录读取分类列表，并打开同题的作答与范文视图。
 import { desktopAvailable, errorText } from "../services/desktop";
-import { useWritingCatalog } from "../services/writingBank";
+// 2026-12-02：已批改的题目在列表里直接显示为“已作答”。
+import { useWritingAnalyses, useWritingCatalog } from "../services/writingBank";
 import { WritingExercise } from "./WritingExercise";
 
 const tasks = [
@@ -53,6 +55,10 @@ export function WritingPractice() {
   const questionFile = search.get("question");
   const folderId = search.get("folder");
   const catalog = useWritingCatalog(!questionFile);
+  // 2026-12-02：列表按题目判断是否已有批改结果，作为“已作答”的入口标记。
+  const analyses = useWritingAnalyses();
+  const analyzed = useMemo(() => new Set((analyses.data ?? [])
+    .map(({ value }) => writingQuestionKey(value.task, value.questionId))), [analyses.data]);
   const task = tasks.find((item) => item.id === search.get("task")) ?? tasks[0];
   const chart = charts.find((item) => item.id === search.get("chart")) ?? charts[0];
   const smallEssay = task.id === "1";
@@ -148,17 +154,22 @@ export function WritingPractice() {
     </details>}
     {visible.length > 0 ? <div className="card table-scroll writing-catalog"><table>
       <thead><tr><th>题目</th><th>分类</th><th>操作</th></tr></thead>
-      <tbody>{visible.map(({ bankId, question }) => <tr key={`${bankId}:${question.file}`}>
-        <td>
-          <Link to={link(bankId, question.file)}><strong>{question.title}</strong></Link>
-          {question.prompt.text && <small className="writing-question-preview" lang="en">{question.prompt.text}</small>}
-        </td>
-        <td>{[question.category, ...question.topics].filter(Boolean).join(" · ")}</td>
-        <td><div className="table-actions writing-row-actions">
-          <Link className="button secondary" to={link(bankId, question.file)}>作答</Link>
-          <Link className="button secondary" to={link(bankId, question.file, "model")}>范文</Link>
-        </div></td>
-      </tr>)}</tbody>
+      <tbody>{visible.map(({ bankId, question }) => {
+        // 2026-12-02：批改过的题目把“作答”改为“已作答”，回车直接查看上次作答与分析。
+        const done = analyzed.has(writingQuestionKey(question.task, question.id));
+        return <tr key={`${bankId}:${question.file}`}>
+          <td>
+            <Link to={link(bankId, question.file)}><strong>{question.title}</strong></Link>
+            {question.prompt.text && <small className="writing-question-preview" lang="en">{question.prompt.text}</small>}
+          </td>
+          <td>{[question.category, ...question.topics].filter(Boolean).join(" · ")}</td>
+          <td><div className="table-actions writing-row-actions">
+            <Link className="button secondary" to={link(bankId, question.file)}
+              title={done ? "查看上次作答与 AI 分析" : undefined}>{done ? "已作答" : "作答"}</Link>
+            <Link className="button secondary" to={link(bankId, question.file, "model")}>范文</Link>
+          </div></td>
+        </tr>;
+      })}</tbody>
     </table></div> : <section className="card empty" aria-live="polite">
       <NotebookPen size={24} aria-hidden="true" />
       <p>{emptyMessage}</p>

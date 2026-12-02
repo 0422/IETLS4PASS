@@ -63,7 +63,11 @@ export function WritingAnalysisPanel({ question, submission, viewing }: {
   return <section className="writing-analysis">
     <div className="writing-analysis-heading">
       <h3>AI 分析</h3>
-      {viewing && <button type="button" className="text-button" disabled={!enabled || grading}
+      {/* 2026-12-02：批改时间和模型跟在标题右侧，正文直接进入结果。 */}
+      {analysis && <span className="muted writing-analysis-meta">
+        {dateText(analysis.createdAt)}{analysis.model ? ` · ${analysis.model}` : ""}
+      </span>}
+      {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || grading}
         onClick={() => void grade()}>{grading ? "正在分析…" : analysis ? "重新分析" : "开始分析"}</button>}
     </div>
     {!submission ? <p className="muted" role="status">提交作文后，可以在这里查看 AI 评分与评价。</p> : <>
@@ -74,12 +78,8 @@ export function WritingAnalysisPanel({ question, submission, viewing }: {
         <Link to="/settings/ai-models">打开 AI 模型设置</Link></p>}
       {analyses.error && <p className="notice danger" role="alert">{errorText(analyses.error)}</p>}
       {grading && <p className="muted" role="status">正在把题目、作文和评分标准发给模型，请稍候…</p>}
-      {analysis ? <>
-        <p className="muted writing-analysis-meta">
-          {dateText(analysis.createdAt)}{analysis.model ? ` · ${analysis.model}` : ""}
-        </p>
-        <NoteMarkdown content={analysis.content} />
-      </> : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p>
+      {analysis ? <NoteMarkdown content={analysis.content} />
+        : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p>
         : !grading && !error && viewing && <p className="muted" role="status">还没有分析结果。</p>}
     </>}
   </section>;

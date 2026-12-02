@@ -33,6 +33,8 @@ export type Collection = "drafts" | "vocabulary" | "settings" | "banks" | "liste
   | "writing-submissions"
   // 2026-12-01：写作草稿和 AI 批改随工作区保存。
   | "writing-drafts" | "writing-analyses"
+  // 2026-12-02：写作学习诊断的汇总报告按筛选范围保存，并随工作区备份。
+  | "writing-diagnoses"
   // 2026-12-01：9988 听写记录单独保存，不进入四科成绩。
   | "answer-word-attempts";
 
@@ -145,6 +147,9 @@ export interface Backup {
   format: "ietls4pass-backup-v1";
   records: PracticeRecord[];
   documents: Document<unknown>[];
+  // 2026-12-02：教师报告与模型配置随备份迁移；模型密钥仍只留本机。
+  teacher?: unknown;
+  models?: unknown;
   // 2026-11-19：新备份带校验，保留第一轮文件的兼容性。
   checksum?: string;
 }
@@ -156,13 +161,21 @@ export interface RestorePreview {
   verified: boolean;
   incomingRecords: number;
   incomingDocuments: number;
+  incomingTeacherAttempts: number;
+  incomingModels: number;
   existingRecords: number;
   existingDocuments: number;
   conflictingRecords: number;
   conflictingDocuments: number;
 }
 
-export interface RestoreResult { addedRecords: number; addedDocuments: number; rollbackId: number | null }
+export interface RestoreResult {
+  addedRecords: number;
+  addedDocuments: number;
+  addedTeacherAttempts: number;
+  addedModels: number;
+  rollbackId: number | null;
+}
 export interface BackupEntry {
   id: number;
   source: "manual" | "before-replace";

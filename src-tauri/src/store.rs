@@ -140,8 +140,70 @@ pub struct WorkspaceBackup {
     format: String,
     records: Vec<Value>,
     documents: Vec<Document>,
+    // 2026-12-02：教师报告与模型连接随工作区迁移；旧备份缺少这两段时按空处理。
+    #[serde(default, skip_serializing_if = "TeacherBackup::is_empty")]
+    teacher: TeacherBackup,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    models: Vec<ModelConnectionBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checksum: Option<String>,
+}
+
+// 2026-12-02：教师数据按学习尝试打包，证据内容单独按哈希存放。
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherBackup {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attempts: Vec<TeacherAttemptBackup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blobs: Vec<EvidenceBlobBackup>,
+}
+
+impl TeacherBackup {
+    pub(crate) fn is_empty(&self) -> bool { self.attempts.is_empty() && self.blobs.is_empty() }
+}
+
+// 2026-12-02：一次学习尝试连同它的快照、证据、任务、报告和薄弱点观察一起迁移。
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeacherAttemptBackup {
+    attempt: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    snapshots: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    items: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    jobs: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reports: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    observations: Vec<Value>,
+}
+
+// 2026-12-02：教师证据的二进制内容以 Base64 随备份保存，恢复时按内容哈希去重。
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceBlobBackup {
+    content_hash: String,
+    byte_length: u64,
+    data: String,
+    created_at_ms: i64,
+}
+
+// 2026-12-02：模型连接只迁移非敏感字段，API Key 仍保存在本机凭据表。
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConnectionBackup {
+    name: String,
+    base_url: String,
+    model: String,
+    #[serde(default)]
+    models: Value,
+    #[serde(default)]
+    generation_parameters: Value,
+    timeout_seconds: u32,
+    #[serde(default)]
+    active: bool,
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -175,6 +237,8 @@ fn collection(value: &str) -> CommandResult<()> {
         "writing-submissions" => Ok(()),
         // 2026-12-01：写作草稿和 AI 批改随工作区读写、备份和恢复。
         "writing-drafts" | "writing-analyses" => Ok(()),
+        // 2026-12-02：写作学习诊断的汇总报告按筛选范围保存，并随备份迁移。
+        "writing-diagnoses" => Ok(()),
         // 2026-11-27：保存听力回看批注和精听原文高亮。
         "listening-highlights" => Ok(()),
         // 2026-12-01：9988 听写记录独立于四科成绩，随工作区备份保存。
@@ -210,6 +274,21 @@ fn valid_writing_analysis(document: &Document) -> bool {
         && matches!(value["task"].as_str(), Some("1" | "2"))
         && ["submissionId", "questionId", "title", "createdAt", "model", "content"].into_iter()
             .all(|field| value[field].as_str().is_some_and(|text| !text.trim().is_empty()))
+}
+
+// 2026-12-02：写作汇总报告按筛选范围保存，正文、模型和依据列表必须完整。
+fn valid_writing_diagnosis(document: &Document) -> bool {
+    let value = &document.value;
+    value["id"].as_str() == Some(document.id.as_str())
+        && matches!(value["task"].as_str(), Some("1" | "2"))
+        && matches!(value["mode"].as_str(), Some("overall" | "by_question_type" | "by_topic"))
+        && ["createdAt", "model", "reportMarkdown", "skillName"].into_iter()
+            .all(|field| value[field].as_str().is_some_and(|text| !text.trim().is_empty()))
+        && value["category"].is_string()
+        && value["skillVersion"].is_string()
+        && value["practiceIds"].is_array()
+        && value["analysisIds"].is_array()
+        && value["practiceCount"].as_u64().is_some()
 }
 
 fn read_json(text: String) -> CommandResult<Value> {
@@ -474,6 +553,10 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
     }
     if document.collection == "writing-analyses" && !valid_writing_analysis(&document) {
         return Err("写作批改记录格式无效".into());
+    }
+    // 2026-12-02：汇总报告必须带齐筛选范围、依据列表和报告正文。
+    if document.collection == "writing-diagnoses" && !valid_writing_diagnosis(&document) {
+        return Err("写作诊断报告格式无效".into());
     }
     if document.collection == "listening-highlights" && !listening::valid_highlights(&document.value) {
         return Err("听力高亮格式无效".into());

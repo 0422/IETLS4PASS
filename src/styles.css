@@ -290,12 +290,13 @@ svg { flex: none; }
 .writing-pane-splitter::before { content: ""; position: absolute; inset-block: 8px; inset-inline-start: 4px; width: 1px; background: var(--border); }
 .writing-pane-splitter:hover::before, .writing-pane-splitter:focus-visible::before { width: 2px; background: var(--focus); }
 .writing-pane-splitter:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-/* 2026-12-01：AI 分析区沿用正文字体，标题和操作固定在面板顶部。 */
+/* 2026-12-01：AI 分析区沿用正文字体，标题、时间和操作固定在面板顶部。 */
 .writing-analysis-pane { font-family: inherit; }
 .writing-analysis { display: flex; flex-direction: column; gap: 8px; }
 .writing-analysis > .course-note-markdown { overflow: visible; font-size: .95rem; }
-.writing-analysis-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.writing-analysis-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .writing-analysis .writing-analysis-heading h3 { margin: 0; }
+.writing-analysis-heading .writing-analysis-action { margin-inline-start: auto; }
 .writing-analysis-meta { font-size: .82rem; }
 select, input:not([type="checkbox"], [type="radio"], [type="file"]), textarea { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 6px 8px; }
 select { min-height: 34px; max-width: 100%; }
@@ -1125,7 +1126,19 @@ tbody tr:hover { background: var(--surface-muted); }
 .diagnosis-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; color: var(--muted); }
 .diagnosis-scene-analysis { min-height: 180px; }
 .scene-analysis-content { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 2026-12-02：写作诊断的筛选行、半高列表和汇总报告。 */
+.writing-diagnosis { display: grid; gap: 16px; min-width: 0; }
+.writing-diagnosis-toolbar { margin-bottom: 0; }
+.writing-diagnosis-actions { margin-inline-start: auto; }
+.writing-diagnosis .filter-groups { margin-bottom: 0; }
+.writing-diagnosis-list { height: min(46vh, 520px); min-height: 240px; display: flex; flex-direction: column; }
+.writing-diagnosis-list .diagnosis-table-wrap { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
+.writing-diagnosis-list .diagnosis-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.writing-diagnosis-summary { min-height: 220px; }
+.writing-diagnosis-summary .diagnosis-analysis-heading { justify-content: space-between; }
+.writing-diagnosis-report .course-note-markdown { font-size: .95rem; }
 @media (max-width: 770px) {
   .diagnosis-layout { grid-template-columns: minmax(0, 1fr); }
   .diagnosis-scenes { flex-direction: row; flex-wrap: wrap; }
+  .writing-diagnosis-list { height: 52vh; }
 }

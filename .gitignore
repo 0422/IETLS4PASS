@@ -19,9 +19,11 @@ IELTS-practice-main/
 # 2026-12-01：编号调整前后的听力副本只留本机，避免音频和图片进入仓库。
 /.data-backup/
 
-# 2026-12-01：设计、审计和验收文档只留本机，不随仓库上传；README 引用的截图仍保留。
+# 2026-12-01：设计、审计和验收文档只留本机，不随仓库上传。
+# 2026-12-02：docs/screenshots 及其中的图片放开，随仓库上传（README 引用）。
 /docs/*
 !/docs/screenshots/
+!/docs/screenshots/**
 
 # 2026-11-23：排除含模型密钥的 SQLite 数据库及其写入文件。
 ietls4pass.db

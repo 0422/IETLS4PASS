@@ -73,7 +73,10 @@ export function Backups() {
       cache.removeQueries({ queryKey: ["reading-asset"] });
       cache.removeQueries({ queryKey: ["listening-asset"] });
       await cache.invalidateQueries();
-      setNotice(`${mode === "merge" ? "合并" : "覆盖"}完成。写入 ${result.addedRecords} 条成绩和 ${result.addedDocuments} 项资料。`
+      setNotice(`${mode === "merge" ? "合并" : "覆盖"}完成。写入 ${result.addedRecords} 条成绩和 ${result.addedDocuments} 项资料`
+        + (result.addedTeacherAttempts > 0 ? `、${result.addedTeacherAttempts} 次教师分析` : "")
+        + (result.addedModels > 0 ? `、${result.addedModels} 项模型配置` : "")
+        + "。"
         + (result.rollbackId === null ? "" : ` 可从本机回退点 #${result.rollbackId} 恢复。`));
     });
   }
@@ -99,7 +102,9 @@ export function Backups() {
     {input && <div className="folder-list">
       <h3>{sourceLabels[input.source]}恢复预览</h3>
       {preview && <>
-        <p>文件中有 {preview.incomingRecords} 条成绩和 {preview.incomingDocuments} 项资料。</p>
+        <p>文件中有 {preview.incomingRecords} 条成绩和 {preview.incomingDocuments} 项资料
+          {preview.incomingTeacherAttempts > 0 ? `、${preview.incomingTeacherAttempts} 次教师分析` : ""}
+          {preview.incomingModels > 0 ? `、${preview.incomingModels} 项模型配置` : ""}。</p>
         {mode === "merge" ? <p>同标识的 {preview.conflictingRecords} 条成绩和 {preview.conflictingDocuments} 项资料保留本机版本。</p>
           : <p>当前 {preview.existingRecords} 条成绩和 {preview.existingDocuments} 项资料会先存入回退点，再由文件内容覆盖。</p>}
         <p className="muted">{preview.verified || input.source === "legacy-v2" ? "文件校验已通过。" : "文件只提供结构校验。"}

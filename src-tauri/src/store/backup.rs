@@ -1,6 +1,9 @@
 // 2026-11-19：校验、预览与事务恢复共用同一份数据模型，覆盖前生成可回退快照。
-use super::{add_record, collection, key, message, read_documents, read_records, CommandResult, Database, Document, WorkspaceBackup};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use super::{add_record, collection, key, message, read_documents, read_records,
+    CommandResult, Database, Document, EvidenceBlobBackup, ModelConnectionBackup, TeacherAttemptBackup,
+    TeacherBackup, WorkspaceBackup};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use rusqlite::{params, Connection, OptionalExtension, ToSql, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -42,14 +45,157 @@ fn hash(value: &Value) -> String {
     format!("sha256-{:x}", hash.finalize())
 }
 
+// 2026-12-02：校验值仍只覆盖成绩和工作区文档，旧备份可以继续验签；教师和模型单独参与恢复预览令牌。
 fn content_hash(backup: &WorkspaceBackup) -> String {
     hash(&json!([backup.format, backup.records, backup.documents]))
+}
+
+fn has_table(connection: &Connection, name: &str) -> CommandResult<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name], |row| row.get(0),
+    ).map_err(message)
+}
+
+fn json_row(connection: &Connection, sql: &str, params: &[&dyn ToSql]) -> CommandResult<Option<Value>> {
+    let mut statement = connection.prepare(sql).map_err(message)?;
+    let text: Option<String> = statement.query_row(params, |row| row.get(0)).optional().map_err(message)?;
+    text.map(|text| serde_json::from_str(&text).map_err(message)).transpose()
+}
+
+fn json_rows(connection: &Connection, sql: &str, params: &[&dyn ToSql]) -> CommandResult<Vec<Value>> {
+    let mut statement = connection.prepare(sql).map_err(message)?;
+    let rows = statement.query_map(params, |row| row.get::<_, String>(0)).map_err(message)?;
+    let mut values = Vec::new();
+    for row in rows {
+        values.push(serde_json::from_str(&row.map_err(message)?).map_err(message)?);
+    }
+    Ok(values)
+}
+
+// 2026-12-02：教师数据按表投影成 JSON，任务只导出已结束的状态，避免恢复出失效的租约。
+const ATTEMPT_SQL: &str = "SELECT json_object(
+    'attemptId', attempt_id, 'subject', subject, 'nativeStore', native_store, 'nativeId', native_id,
+    'nativeDigest', native_digest, 'adapterVersion', adapter_version, 'questionKey', question_key,
+    'captureSourceVersion', capture_source_version, 'completedAtMs', completed_at_ms,
+    'completionBasis', completion_basis, 'summaryJson', summary_json, 'indexedAtMs', indexed_at_ms,
+    'nextAnalysisVersion', next_analysis_version)
+    FROM learning_attempts WHERE attempt_id = ?1";
+const SNAPSHOTS_SQL: &str = "SELECT json_object(
+    'snapshotId', snapshot_id, 'attemptId', attempt_id, 'manifestHash', manifest_hash,
+    'nativeDigest', native_digest, 'sourceVersion', source_version, 'quality', quality,
+    'manifestJson', manifest_json, 'createdAtMs', created_at_ms)
+    FROM learning_evidence_snapshots WHERE attempt_id = ?1 ORDER BY created_at_ms, snapshot_id";
+const ITEMS_SQL: &str = "SELECT json_object(
+    'snapshotId', item.snapshot_id, 'evidenceId', item.evidence_id, 'kind', item.kind,
+    'storage', item.storage, 'contentHash', item.content_hash, 'blobHash', item.blob_hash,
+    'locatorJson', item.locator_json, 'policy', item.policy)
+    FROM learning_evidence_items item
+    JOIN learning_evidence_snapshots snapshot ON snapshot.snapshot_id = item.snapshot_id
+    WHERE snapshot.attempt_id = ?1 ORDER BY item.snapshot_id, item.evidence_id";
+const JOBS_SQL: &str = "SELECT json_object(
+    'jobId', job_id, 'attemptId', attempt_id, 'snapshotId', snapshot_id, 'versionNo', version_no,
+    'requestId', request_id, 'requestDigest', request_digest, 'inputHash', input_hash, 'mode', mode,
+    'state', state, 'phase', phase, 'dispatchState', dispatch_state, 'runCount', run_count,
+    'remoteCount', remote_count, 'leaseToken', lease_token, 'leaseUntilMs', lease_until_ms,
+    'nextRunAtMs', next_run_at_ms, 'revision', revision, 'errorCode', error_code,
+    'requestJson', request_json, 'telemetryJson', telemetry_json,
+    'createdAtMs', created_at_ms, 'updatedAtMs', updated_at_ms)
+    FROM ai_analysis_jobs WHERE attempt_id = ?1
+      AND state IN ('succeeded', 'failed', 'canceled', 'interrupted')
+    ORDER BY version_no, job_id";
+const REPORTS_SQL: &str = "SELECT json_object(
+    'reportId', report_id, 'jobId', job_id, 'attemptId', attempt_id, 'snapshotId', snapshot_id,
+    'versionNo', version_no, 'schemaVersion', schema_version, 'taxonomyVersion', taxonomy_version,
+    'reportHash', report_hash, 'reportJson', report_json, 'createdAtMs', created_at_ms)
+    FROM ai_session_reports WHERE attempt_id = ?1 ORDER BY version_no, report_id";
+const OBSERVATIONS_SQL: &str = "SELECT json_object(
+    'observationId', observation_id, 'reportId', report_id, 'attemptId', attempt_id,
+    'taxonomyCode', taxonomy_code, 'questionId', question_id, 'findingId', finding_id,
+    'reliability', reliability, 'evidenceIdsJson', evidence_ids_json)
+    FROM ai_weakness_observations WHERE attempt_id = ?1 ORDER BY observation_id";
+
+fn read_blobs(connection: &Connection) -> CommandResult<Vec<EvidenceBlobBackup>> {
+    if !has_table(connection, "learning_evidence_blobs")? { return Ok(Vec::new()); }
+    let mut statement = connection.prepare(
+        "SELECT content_hash, byte_length, data, created_at_ms FROM learning_evidence_blobs
+         WHERE content_hash IN
+           (SELECT DISTINCT blob_hash FROM learning_evidence_items WHERE blob_hash IS NOT NULL)
+         ORDER BY content_hash",
+    ).map_err(message)?;
+    let rows = statement.query_map([], |row| Ok((
+        row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, i64>(3)?,
+    ))).map_err(message)?;
+    let mut blobs = Vec::new();
+    for row in rows {
+        let (content_hash, byte_length, data, created_at_ms) = row.map_err(message)?;
+        blobs.push(EvidenceBlobBackup {
+            content_hash, byte_length: byte_length.max(0) as u64,
+            data: STANDARD.encode(data), created_at_ms,
+        });
+    }
+    Ok(blobs)
+}
+
+fn read_teacher(connection: &Connection) -> CommandResult<TeacherBackup> {
+    if !has_table(connection, "learning_attempts")? { return Ok(TeacherBackup::default()); }
+    let mut attempt_ids = Vec::new();
+    {
+        let mut statement = connection.prepare(
+            "SELECT attempt_id FROM learning_attempts ORDER BY indexed_at_ms, attempt_id",
+        ).map_err(message)?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(message)?;
+        for row in rows { attempt_ids.push(row.map_err(message)?); }
+    }
+    let mut attempts = Vec::new();
+    for attempt_id in attempt_ids {
+        let Some(attempt) = json_row(connection, ATTEMPT_SQL, &[&attempt_id])? else { continue };
+        attempts.push(TeacherAttemptBackup {
+            attempt,
+            snapshots: json_rows(connection, SNAPSHOTS_SQL, &[&attempt_id])?,
+            items: json_rows(connection, ITEMS_SQL, &[&attempt_id])?,
+            jobs: json_rows(connection, JOBS_SQL, &[&attempt_id])?,
+            reports: json_rows(connection, REPORTS_SQL, &[&attempt_id])?,
+            observations: json_rows(connection, OBSERVATIONS_SQL, &[&attempt_id])?,
+        });
+    }
+    Ok(TeacherBackup { attempts, blobs: read_blobs(connection)? })
+}
+
+fn read_models(connection: &Connection) -> CommandResult<Vec<ModelConnectionBackup>> {
+    if !has_table(connection, "ai_model_connections")? { return Ok(Vec::new()); }
+    let mut statement = connection.prepare(
+        "SELECT name, base_url, model, models_json, generation_parameters_json, timeout_seconds, active
+         FROM ai_model_connections ORDER BY id",
+    ).map_err(message)?;
+    let rows = statement.query_map([], |row| Ok((
+        row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+        row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?,
+        row.get::<_, i64>(5)?, row.get::<_, i64>(6)?,
+    ))).map_err(message)?;
+    let mut models = Vec::new();
+    for row in rows {
+        let (name, base_url, model, models_json, parameters_json, timeout_seconds, active) = row.map_err(message)?;
+        models.push(ModelConnectionBackup {
+            name, base_url, model,
+            models: models_json.as_deref().map(serde_json::from_str::<Value>)
+                .transpose().map_err(message)?.unwrap_or_else(|| Value::Array(Vec::new())),
+            generation_parameters: parameters_json.as_deref().map(serde_json::from_str::<Value>)
+                .transpose().map_err(message)?.unwrap_or_else(|| Value::Object(Default::default())),
+            timeout_seconds: timeout_seconds.max(5) as u32,
+            active: active != 0,
+        });
+    }
+    Ok(models)
 }
 
 pub(super) fn snapshot(connection: &Connection) -> CommandResult<WorkspaceBackup> {
     let mut backup = WorkspaceBackup {
         format: FORMAT.into(), records: read_records(connection)?,
-        documents: read_documents(connection, None)?, checksum: None,
+        documents: read_documents(connection, None)?,
+        teacher: read_teacher(connection)?,
+        models: read_models(connection)?,
+        checksum: None,
     };
     backup.checksum = Some(content_hash(&backup));
     Ok(backup)
@@ -93,6 +239,8 @@ fn validate_document(document: &Document) -> CommandResult<()> {
         // 2026-12-01：写作草稿和 AI 批改同样按字段校验后恢复。
         "writing-drafts" => super::valid_writing_draft(document),
         "writing-analyses" => super::valid_writing_analysis(document),
+        // 2026-12-02：写作诊断的汇总报告随工作区备份迁移。
+        "writing-diagnoses" => super::valid_writing_diagnosis(document),
         // 2026-11-21：恢复口语录音时校验附件格式。
         super::speaking::AUDIO_COLLECTION => super::speaking::valid_audio(value),
         // 2026-11-29：恢复备份时核对口语分析结果与文档标识。
@@ -107,12 +255,113 @@ fn validate_document(document: &Document) -> CommandResult<()> {
     Ok(())
 }
 
+fn json_text(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| serde_json::from_str::<Value>(text).is_ok())
+}
+
+// 2026-12-02：教师备份按尝试校验关联关系，恢复前就能给出明确错误。
+fn validate_teacher(teacher: &TeacherBackup) -> CommandResult<()> {
+    if teacher.is_empty() { return Ok(()); }
+    let mut blobs = HashSet::new();
+    for blob in &teacher.blobs {
+        if blob.content_hash.len() != 64 || !blob.content_hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return Err("备份中的教师证据标识无效".into());
+        }
+        if blob.byte_length > 1_048_576 { return Err("备份中的教师证据超过大小上限".into()); }
+        let bytes = STANDARD.decode(&blob.data).map_err(|_| "备份中的教师证据不是有效编码".to_string())?;
+        if bytes.len() as u64 != blob.byte_length { return Err("备份中的教师证据长度不符".into()); }
+        if !blobs.insert(blob.content_hash.as_str()) { return Err("备份中有重复的教师证据".into()); }
+    }
+    let mut attempts = HashSet::new();
+    for bundle in &teacher.attempts {
+        let attempt = &bundle.attempt;
+        let attempt_id = required_key(&attempt["attemptId"])?;
+        if !attempts.insert(attempt_id) { return Err("备份中有重复的教师尝试".into()); }
+        if !matches!(attempt["subject"].as_str(), Some("listening" | "reading" | "speaking" | "writing"))
+            || !attempt["nativeStore"].is_string() || !attempt["nativeId"].is_string()
+            || !attempt["nativeDigest"].is_string() || !attempt["adapterVersion"].is_string()
+            || !json_text(&attempt["summaryJson"]) || attempt["indexedAtMs"].as_i64().is_none()
+            || attempt["nextAnalysisVersion"].as_i64().is_none() {
+            return Err("备份中的教师尝试结构无效".into());
+        }
+        let mut snapshots = HashSet::new();
+        for snapshot in &bundle.snapshots {
+            let snapshot_id = required_key(&snapshot["snapshotId"])?;
+            if snapshot["attemptId"].as_str() != Some(attempt_id) || !snapshots.insert(snapshot_id) {
+                return Err("备份中的教师证据快照关联无效".into());
+            }
+            if !snapshot["manifestHash"].is_string() || !snapshot["nativeDigest"].is_string()
+                || !json_text(&snapshot["manifestJson"]) || snapshot["createdAtMs"].as_i64().is_none() {
+                return Err("备份中的教师证据快照结构无效".into());
+            }
+        }
+        for item in &bundle.items {
+            required_key(&item["evidenceId"])?;
+            if !snapshots.contains(item["snapshotId"].as_str().unwrap_or_default()) {
+                return Err("备份中的教师证据缺少所属快照".into());
+            }
+            if !matches!(item["storage"].as_str(), Some("copy" | "reference")) || !json_text(&item["locatorJson"]) {
+                return Err("备份中的教师证据结构无效".into());
+            }
+            if let Some(blob) = item["blobHash"].as_str() {
+                if !blobs.contains(blob) { return Err("备份缺少教师证据内容".into()); }
+            }
+        }
+        let mut jobs = HashSet::new();
+        for job in &bundle.jobs {
+            let job_id = required_key(&job["jobId"])?;
+            if job["attemptId"].as_str() != Some(attempt_id) || !jobs.insert(job_id) {
+                return Err("备份中的教师任务关联无效".into());
+            }
+            if !matches!(job["state"].as_str(), Some("succeeded" | "failed" | "canceled" | "interrupted"))
+                || !snapshots.contains(job["snapshotId"].as_str().unwrap_or_default())
+                || !json_text(&job["requestJson"]) || !json_text(&job["telemetryJson"]) {
+                return Err("备份中的教师任务结构无效".into());
+            }
+        }
+        let mut reports = HashSet::new();
+        for report in &bundle.reports {
+            let report_id = required_key(&report["reportId"])?;
+            if report["attemptId"].as_str() != Some(attempt_id) || !reports.insert(report_id)
+                || !jobs.contains(report["jobId"].as_str().unwrap_or_default())
+                || !json_text(&report["reportJson"]) {
+                return Err("备份中的教师报告结构无效".into());
+            }
+        }
+        for observation in &bundle.observations {
+            required_key(&observation["observationId"])?;
+            if observation["attemptId"].as_str() != Some(attempt_id)
+                || !reports.contains(observation["reportId"].as_str().unwrap_or_default())
+                || !json_text(&observation["evidenceIdsJson"]) {
+                return Err("备份中的薄弱点观察结构无效".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// 2026-12-02：模型配置只校验非敏感字段，恢复时不会覆盖本机密钥。
+fn validate_models(models: &[ModelConnectionBackup]) -> CommandResult<()> {
+    for model in models {
+        if model.name.trim().is_empty() || model.base_url.trim().is_empty() || model.model.trim().is_empty() {
+            return Err("备份中的模型配置缺少名称或地址".into());
+        }
+        if !(5..=600).contains(&model.timeout_seconds)
+            || !model.models.is_array() || !model.generation_parameters.is_object() {
+            return Err("备份中的模型配置参数无效".into());
+        }
+    }
+    Ok(())
+}
+
 // 2026-11-28：先核对旧备份原件的校验值，再选取本项目仍支持的记录。
 fn prepare_restore(mut backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup> {
     if backup.format != FORMAT { return Err("备份格式不受支持".into()); }
     if let Some(checksum) = &backup.checksum {
         if checksum != &content_hash(&backup) { return Err("备份校验失败，文件内容可能发生过变化".into()); }
     }
+    validate_teacher(&backup.teacher)?;
+    validate_models(&backup.models)?;
     let original_counts = (backup.records.len(), backup.documents.len());
     // 2026-11-28：保留合法混合备份，同时清除退役子成绩及其资料的显式引用。
     let retired_ids = super::legacy::retain_records(&mut backup.records);
@@ -147,6 +396,9 @@ pub struct Preview {
     verified: bool,
     incoming_records: usize,
     incoming_documents: usize,
+    // 2026-12-02：教师分析与模型配置也进入恢复预览。
+    incoming_teacher_attempts: usize,
+    incoming_models: usize,
     existing_records: usize,
     existing_documents: usize,
     conflicting_records: usize,
@@ -157,9 +409,11 @@ fn preview(current: &WorkspaceBackup, backup: &WorkspaceBackup, mode: Mode) -> P
     let records: HashSet<_> = current.records.iter().filter_map(|record| record["id"].as_str()).collect();
     let documents: HashSet<_> = current.documents.iter().map(|item| (&item.collection, &item.id)).collect();
     Preview {
-        token: hash(&json!([&current.checksum, content_hash(backup), mode])),
+        token: hash(&json!([&current.checksum, content_hash(backup), mode,
+            &current.teacher, &backup.teacher, &current.models, &backup.models])),
         verified: backup.checksum.is_some(),
         incoming_records: backup.records.len(), incoming_documents: backup.documents.len(),
+        incoming_teacher_attempts: backup.teacher.attempts.len(), incoming_models: backup.models.len(),
         existing_records: current.records.len(), existing_documents: current.documents.len(),
         conflicting_records: backup.records.iter().filter_map(|record| record["id"].as_str()).filter(|id| records.contains(id)).count(),
         conflicting_documents: backup.documents.iter().filter(|item| documents.contains(&(&item.collection, &item.id))).count(),
@@ -181,16 +435,179 @@ pub fn preview_workspace_restore(db: State<'_, Database>, backup: WorkspaceBacku
 pub struct Applied {
     added_records: usize,
     added_documents: usize,
+    // 2026-12-02：教师分析与模型配置的写入数量。
+    added_teacher_attempts: usize,
+    added_models: usize,
     rollback_id: Option<i64>,
 }
 
+fn required_text<'a>(value: &'a Value, field: &str) -> CommandResult<&'a str> {
+    value[field].as_str().ok_or_else(|| format!("备份中的教师数据缺少 {field}"))
+}
+
+fn required_number(value: &Value, field: &str) -> CommandResult<i64> {
+    value[field].as_i64().ok_or_else(|| format!("备份中的教师数据缺少 {field}"))
+}
+
+// 2026-12-02：教师数据按尝试整包写入；本机已有同一练习时保留本机版本。
+fn insert_teacher(connection: &Connection, teacher: &TeacherBackup) -> CommandResult<usize> {
+    if teacher.is_empty() { return Ok(0); }
+    if !has_table(connection, "learning_attempts")? || !has_table(connection, "ai_session_reports")? {
+        return Err("当前数据库不支持恢复教师报告。".into());
+    }
+    for blob in &teacher.blobs {
+        let data = STANDARD.decode(&blob.data).map_err(|_| "备份中的教师证据不是有效编码".to_string())?;
+        connection.execute(
+            "INSERT OR IGNORE INTO learning_evidence_blobs (content_hash, byte_length, data, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![blob.content_hash, blob.byte_length as i64, data, blob.created_at_ms],
+        ).map_err(message)?;
+    }
+    let mut added = 0;
+    for bundle in &teacher.attempts {
+        let attempt = &bundle.attempt;
+        let attempt_id = required_text(attempt, "attemptId")?;
+        let native_store = required_text(attempt, "nativeStore")?;
+        let native_id = required_text(attempt, "nativeId")?;
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM learning_attempts
+             WHERE attempt_id = ?1 OR (native_store = ?2 AND native_id = ?3))",
+            params![attempt_id, native_store, native_id], |row| row.get(0),
+        ).map_err(message)?;
+        if exists { continue; }
+        connection.execute(
+            "INSERT OR IGNORE INTO learning_attempts
+             (attempt_id, subject, native_store, native_id, native_digest, adapter_version, question_key,
+              capture_source_version, completed_at_ms, completion_basis, summary_json, indexed_at_ms,
+              next_analysis_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![attempt_id, required_text(attempt, "subject")?, native_store, native_id,
+                required_text(attempt, "nativeDigest")?, required_text(attempt, "adapterVersion")?,
+                attempt["questionKey"].as_str(), attempt["captureSourceVersion"].as_str(),
+                attempt["completedAtMs"].as_i64(), required_text(attempt, "completionBasis")?,
+                required_text(attempt, "summaryJson")?, required_number(attempt, "indexedAtMs")?,
+                required_number(attempt, "nextAnalysisVersion")?],
+        ).map_err(message)?;
+        for snapshot in &bundle.snapshots {
+            connection.execute(
+                "INSERT OR IGNORE INTO learning_evidence_snapshots
+                 (snapshot_id, attempt_id, manifest_hash, native_digest, source_version, quality,
+                  manifest_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![required_text(snapshot, "snapshotId")?, attempt_id,
+                    required_text(snapshot, "manifestHash")?, required_text(snapshot, "nativeDigest")?,
+                    snapshot["sourceVersion"].as_str(), required_text(snapshot, "quality")?,
+                    required_text(snapshot, "manifestJson")?, required_number(snapshot, "createdAtMs")?],
+            ).map_err(message)?;
+        }
+        for item in &bundle.items {
+            connection.execute(
+                "INSERT OR IGNORE INTO learning_evidence_items
+                 (snapshot_id, evidence_id, kind, storage, content_hash, blob_hash, locator_json, policy)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![required_text(item, "snapshotId")?, required_text(item, "evidenceId")?,
+                    required_text(item, "kind")?, required_text(item, "storage")?,
+                    item["contentHash"].as_str(), item["blobHash"].as_str(),
+                    required_text(item, "locatorJson")?, required_text(item, "policy")?],
+            ).map_err(message)?;
+        }
+        for job in &bundle.jobs {
+            connection.execute(
+                "INSERT OR IGNORE INTO ai_analysis_jobs
+                 (job_id, attempt_id, snapshot_id, version_no, request_id, request_digest, input_hash, mode,
+                  state, phase, dispatch_state, run_count, remote_count, lease_token, lease_until_ms,
+                  next_run_at_ms, revision, error_code, request_json, telemetry_json, created_at_ms,
+                  updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                  ?18, ?19, ?20, ?21, ?22)",
+                params![required_text(job, "jobId")?, required_text(job, "attemptId")?,
+                    required_text(job, "snapshotId")?, required_number(job, "versionNo")?,
+                    required_text(job, "requestId")?, required_text(job, "requestDigest")?,
+                    required_text(job, "inputHash")?, required_text(job, "mode")?,
+                    required_text(job, "state")?, required_text(job, "phase")?,
+                    required_text(job, "dispatchState")?, required_number(job, "runCount")?,
+                    required_number(job, "remoteCount")?, job["leaseToken"].as_str(),
+                    job["leaseUntilMs"].as_i64(), job["nextRunAtMs"].as_i64(),
+                    required_number(job, "revision")?, job["errorCode"].as_str(),
+                    required_text(job, "requestJson")?, required_text(job, "telemetryJson")?,
+                    required_number(job, "createdAtMs")?, required_number(job, "updatedAtMs")?],
+            ).map_err(message)?;
+        }
+        for report in &bundle.reports {
+            connection.execute(
+                "INSERT OR IGNORE INTO ai_session_reports
+                 (report_id, job_id, attempt_id, snapshot_id, version_no, schema_version,
+                  taxonomy_version, report_hash, report_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![required_text(report, "reportId")?, required_text(report, "jobId")?,
+                    required_text(report, "attemptId")?, required_text(report, "snapshotId")?,
+                    required_number(report, "versionNo")?, required_number(report, "schemaVersion")?,
+                    required_text(report, "taxonomyVersion")?, required_text(report, "reportHash")?,
+                    required_text(report, "reportJson")?, required_number(report, "createdAtMs")?],
+            ).map_err(message)?;
+        }
+        for observation in &bundle.observations {
+            connection.execute(
+                "INSERT OR IGNORE INTO ai_weakness_observations
+                 (observation_id, report_id, attempt_id, taxonomy_code, question_id, finding_id,
+                  reliability, evidence_ids_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![required_text(observation, "observationId")?,
+                    required_text(observation, "reportId")?, required_text(observation, "attemptId")?,
+                    required_text(observation, "taxonomyCode")?, observation["questionId"].as_str(),
+                    required_text(observation, "findingId")?, required_text(observation, "reliability")?,
+                    required_text(observation, "evidenceIdsJson")?],
+            ).map_err(message)?;
+        }
+        added += 1;
+    }
+    Ok(added)
+}
+
+fn has_active_model(connection: &Connection) -> CommandResult<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ai_model_connections WHERE active = 1)", [], |row| row.get(0),
+    ).map_err(message)
+}
+
+// 2026-12-02：模型配置只补充本机缺失的连接，不覆盖已有配置，也不触碰本机密钥。
+fn insert_models(connection: &Connection, models: &[ModelConnectionBackup]) -> CommandResult<usize> {
+    if models.is_empty() { return Ok(0); }
+    if !has_table(connection, "ai_model_connections")? {
+        return Err("当前数据库不支持恢复模型配置。".into());
+    }
+    let mut added = 0;
+    for model in models {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_model_connections WHERE name = ?1 AND base_url = ?2)",
+            params![model.name, model.base_url], |row| row.get(0),
+        ).map_err(message)?;
+        if exists { continue; }
+        let active: i64 = if model.active && !has_active_model(connection)? { 1 } else { 0 };
+        connection.execute(
+            "INSERT INTO ai_model_connections
+             (name, base_url, model, active, models_json, generation_parameters_json, timeout_seconds)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![model.name, model.base_url, model.model, active,
+                serde_json::to_string(&model.models).map_err(message)?,
+                serde_json::to_string(&model.generation_parameters).map_err(message)?,
+                model.timeout_seconds],
+        ).map_err(message)?;
+        added += 1;
+    }
+    Ok(added)
+}
+
 fn merge(connection: &Connection, backup: WorkspaceBackup) -> CommandResult<Applied> {
-    let mut result = Applied { added_records: 0, added_documents: 0, rollback_id: None };
-    for record in backup.records {
+    let WorkspaceBackup { records, documents, teacher, models, .. } = backup;
+    let mut result = Applied {
+        added_records: 0, added_documents: 0, added_teacher_attempts: 0, added_models: 0, rollback_id: None,
+    };
+    for record in records {
         if add_record(connection, &record)? { result.added_records += 1; }
     }
     // 2026-11-21：先恢复消息，再恢复被保留会话所引用的录音。
-    let (audio, documents): (Vec<_>, Vec<_>) = backup.documents.into_iter()
+    let (audio, documents): (Vec<_>, Vec<_>) = documents.into_iter()
         .partition(|document| document.collection == super::speaking::AUDIO_COLLECTION);
     for document in documents.into_iter().chain(audio) {
         if document.collection == super::speaking::AUDIO_COLLECTION {
@@ -203,6 +620,8 @@ fn merge(connection: &Connection, backup: WorkspaceBackup) -> CommandResult<Appl
             params![document.collection, document.id, document.value.to_string()],
         ).map_err(message)?;
     }
+    result.added_teacher_attempts = insert_teacher(connection, &teacher)?;
+    result.added_models = insert_models(connection, &models)?;
     Ok(result)
 }
 
@@ -217,11 +636,25 @@ pub fn apply_workspace_restore(db: State<'_, Database>, backup: WorkspaceBackup,
     }
     let rollback_id = if matches!(mode, Mode::Replace) {
         let id = save_snapshot(&transaction, "before-replace", &current)?;
-        transaction.execute_batch(
+        let mut deletes = String::from(
             "DELETE FROM reading_draft_writers;
              DELETE FROM workspace_documents;
              DELETE FROM practice_records;",
-        ).map_err(message)?;
+        );
+        // 2026-12-02：覆盖工作区时一并清空教师报告；模型连接与密钥保留本机。
+        if has_table(&transaction, "learning_attempts")? {
+            deletes.push_str(
+                "
+             DELETE FROM ai_weakness_observations;
+             DELETE FROM ai_session_reports;
+             DELETE FROM ai_analysis_jobs;
+             DELETE FROM learning_evidence_items;
+             DELETE FROM learning_evidence_snapshots;
+             DELETE FROM learning_evidence_blobs;
+             DELETE FROM learning_attempts;",
+            );
+        }
+        transaction.execute_batch(&deletes).map_err(message)?;
         Some(id)
     } else { None };
     let result = Applied { rollback_id,..merge(&transaction, backup)? };
@@ -289,7 +722,8 @@ pub fn delete_workspace_backup(db: State<'_, Database>, id: i64) -> CommandResul
 #[test]
 fn checksummed_archive_is_validated_before_cleanup() {
     let mut original = WorkspaceBackup {
-        format: FORMAT.into(), records: vec![], checksum: None, documents: vec![Document {
+        format: FORMAT.into(), records: vec![], teacher: TeacherBackup::default(), models: vec![], checksum: None,
+        documents: vec![Document {
             collection: "settings".into(), id: "legacy-import:recovery.drafts".into(),
             value: json!([{"suiteId": "retired"}, {"id": "ordinary"}]),
         }],

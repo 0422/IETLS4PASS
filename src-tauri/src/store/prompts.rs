@@ -29,9 +29,10 @@ pub(crate) const SCENE_ANALYSIS_PROMPT: &str = "ai-teacher-scene.md";
 pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
 // 2026-11-29：口语回答分析、多次练习对比与考官文档一起在首次取用前补齐。
 // 2026-12-01：两份写作评分 Skill 也随核心文档补齐，安装版首次批改即可读取。
-const CORE_COUNT: usize = 9;
+// 2026-12-02：五份写作汇总分析 Skill 同样随核心文档补齐，学习诊断直接按文件名取用。
+const CORE_COUNT: usize = 14;
 // 2026-11-28：教师文档沿用原管理页的注册、初始化、编辑与保存。
-const DEFAULTS: [(&str, &str, &str); 12] = [
+const DEFAULTS: [(&str, &str, &str); 17] = [
     (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/system.md")),
     ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking-examiner.md")),
     ("speaking-coach.md", "雅思口语陪练分析", include_str!("../../default-prompts/speaking-coach.md")),
@@ -39,6 +40,11 @@ const DEFAULTS: [(&str, &str, &str); 12] = [
     (WRITING_COACH, "雅思写作批改", include_str!("../../default-prompts/writing-coach.md")),
     (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
     (WRITING_TASK2_SKILL, "雅思写作评分 Skill · Task 2", include_str!("../../default-prompts/IELTS-Writing-Task2-Skill.md")),
+    ("写作Task1-整体汇总分析.md", "写作诊断 · Task 1 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task1-overall.md")),
+    ("写作Task1-题型汇总分析.md", "写作诊断 · Task 1 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task1-type.md")),
+    ("写作Task2-整体汇总分析.md", "写作诊断 · Task 2 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task2-overall.md")),
+    ("写作Task2-题型汇总分析.md", "写作诊断 · Task 2 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task2-type.md")),
+    ("写作Task2-话题汇总分析.md", "写作诊断 · Task 2 话题汇总", include_str!("../../default-prompts/writing-diagnosis-task2-topic.md")),
     (MODEL_TEST_PROMPT, "AI 模型连接测试", include_str!("../../default-prompts/model-connection-test.md")),
     (SCENE_ANALYSIS_PROMPT, "雅思听力场景总体分析", include_str!("../../default-prompts/ai-teacher-scene.md")),
     (TEACHER_SYSTEM, "AI 教师公共系统指令", include_str!("../../default-prompts/ai-teacher-system.md")),
