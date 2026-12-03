@@ -6,7 +6,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { Link } from "react-router-dom";
+// import { Link } from "react-router-dom";
+// 2026-12-03：从词汇出处跳转时按提交 ID 打开对应作文。
+import { Link, useSearchParams } from "react-router-dom";
 import { localImageRefs, parent, safeRelative } from "../domain/bankSource";
 import { dateText } from "../domain/records";
 import { writingQuestionKey, writingWordCount } from "../domain/writing";
@@ -15,6 +17,10 @@ import { desktop, desktopAvailable, errorText, type Document } from "../services
 import { useFolderMedia } from "../services/folderBanks";
 import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
 import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
+// 2026-12-03：写作选区直接进入打字练习收录。
+import { readTypingSelection, TypingCaptureDialog } from "./TypingCapture";
+// 2026-12-03：题面、范文和批改正文支持持久化高亮。
+import { WritingHighlightActions } from "./WritingHighlights";
 import { readingFragment } from "./reading/readingHtml";
 import { formatClock, usePracticeClock } from "./reading/usePracticeClock";
 
@@ -106,8 +112,15 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   submissions: WritingSubmission[];
   submissionsError: unknown;
 }) {
+  // 2026-12-03：历史页支持定位来源提交，普通进入仍打开最近一次。
+  const [params] = useSearchParams();
+  const sourceSubmission = submissions.find(({ id }) => id === params.get("submission"))?.id;
   const cache = useQueryClient();
   const latest = submissions[0];
+  // 2026-12-03：保存选区快照，弹窗获得焦点后仍能收录原文。
+  const [typingSelection, setTypingSelection] = useState<ReturnType<typeof readTypingSelection>>();
+  const [captureTyping, setCaptureTyping] = useState(false);
+  useEffect(() => { setTypingSelection(undefined); setCaptureTyping(false); }, [mode, latest?.id]);
   // 2026-12-01：草稿为空且已有提交时显示最近一次正文，重新作答才进入编辑。
   const [draft, setDraft] = useState<string | null>(initial.editing ? initial.answer : null);
   const viewingSubmission = draft === null && latest !== undefined;
@@ -278,6 +291,10 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         <h2>{question.title}</h2>
       </div>
       <div className="table-actions">
+        {/* 2026-12-03：仅在选中可收录内容时显示操作。 */}
+        {/* {typingSelection && <button type="button" className="button secondary" onClick={() => setCaptureTyping(true)}>加入打字练习</button>} */}
+        {/* 2026-12-03：写作选区收录到词汇中心。 */}
+        {typingSelection && <button type="button" className="button secondary" onClick={() => setCaptureTyping(true)}>收录词汇</button>}
         {mode === "practice" && !viewingSubmission && <>
           <span className="time" role="timer" aria-label="作答计时"><Clock3 size={16} aria-hidden="true" />{formatClock(clock.elapsedMs)}</span>
           <button className="button secondary" type="button" disabled={save.isPending}
@@ -293,30 +310,54 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         </button>
       </div>
     </div>
-    <div className="writing-paper" ref={layout}>
+    {/* 2026-12-03：复用听力工具栏的高亮、标记和取消操作。 */}
+    <WritingHighlightActions root={layout} question={question} bankId={folderId}
+      mountedContent={[mode, media.loading, media.urls, analyses.data, analysisOpen]} />
+    {/* <div className="writing-paper" ref={layout}> */}
+    {/* 2026-12-03：支持用鼠标或键盘选择写作材料。 */}
+    <div className="writing-paper" ref={layout}
+      onMouseUp={(event) => { if (desktopAvailable()) setTypingSelection(readTypingSelection(event.currentTarget, event.target)); }}
+      onKeyUp={(event) => {
+        if (desktopAvailable() && (event.shiftKey || event.key.startsWith("Arrow") || event.key.toLowerCase() === "a")) {
+          setTypingSelection(readTypingSelection(event.currentTarget, event.target));
+        }
+      }}>
       <section className="paper-column writing-question-pane" aria-label="题目" style={{ flexGrow: weights.question }}>
         <h3>题目</h3>
-        <div lang="en">{media.loading ? <p className="muted" role="status">正在读取题图…</p>
+        {/* <div lang="en"> */}
+        {/* 2026-12-03：标识题面可收录区域。 */}
+        {/* <div lang="en" data-typing-surface="question"> */}
+        {/* 2026-12-03：题目范围使用固定锚点。 */}
+        <div lang="en" data-typing-surface="question" data-writing-highlight="question">{media.loading ? <p className="muted" role="status">正在读取题图…</p>
           : <WritingText {...content.prompt} urls={media.urls} />}</div>
       </section>
       {splitter("question", "answer")}
       <section className="paper-column writing-editor" aria-label="作答和范文" style={{ flexGrow: weights.answer }}>
         <nav className="study-view-tabs" aria-label="写作题目视图">{tabs}</nav>
         {mode === "model" ? content.examples.length > 0 ? <div className="writing-examples" lang="en">
-          {content.examples.map((example, index) => <article key={index}>
+          {/* {content.examples.map((example, index) => <article key={index}> */}
+          {/* 2026-12-03：范文注明来源区域。 */}
+          {content.examples.map((example, index) => <article key={index} data-typing-surface="example">
             {(content.examples.length > 1 || example.band) &&
               <h3>范文{content.examples.length > 1 ? ` ${index + 1}` : ""}{example.band ? ` · Band ${example.band}` : ""}</h3>}
-            <WritingText {...example} urls={media.urls} />
+            {/* <WritingText {...example} urls={media.urls} /> */}
+            {/* 2026-12-03：每篇范文单独定位，避免跨范文收录。 */}
+            <div data-writing-highlight={`example:${index}`}><WritingText {...example} urls={media.urls} /></div>
           </article>)}
         </div> : <p className="muted" role="status">暂无范文。</p>
           : mode === "history" ? <div className="writing-history">
-            {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id} className="writing-history-item" open={index === 0}>
+            {/* {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id} className="writing-history-item" open={index === 0}> */}
+            {/* 2026-12-03：优先打开出处对应的提交详情。 */}
+            {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id}
+              className="writing-history-item" open={sourceSubmission ? item.id === sourceSubmission : index === 0}>
               <summary>
                 <span>{dateText(item.submittedAt)}</span>
                 <span>{item.wordCount ?? writingWordCount(item.answer)} 词</span>
                 <span>{item.elapsedMs ? formatClock(item.elapsedMs) : "—"}</span>
               </summary>
-              <div className="writing-history-answer" lang="en">{item.answer}</div>
+              {/* <div className="writing-history-answer" lang="en">{item.answer}</div> */}
+              {/* 2026-12-03：保留实际选中的历史作文提交 ID。 */}
+              <div className="writing-history-answer" lang="en" data-typing-surface="submission" data-typing-submission={item.id}>{item.answer}</div>
             </details>)}
           </div>
           : <>
@@ -324,6 +365,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             {submissionsError && <p className="notice danger" role="alert">{errorText(submissionsError)}</p>}
             {save.error && <p className="notice danger" role="alert">{errorText(save.error)}</p>}
             <textarea className="writing-answer" aria-label="作文作答" placeholder="在此输入作文" lang="en"
+              // 2026-12-03：只读提交可收录，正在写作的草稿保持原作答交互。
+              data-typing-surface={viewingSubmission ? "submission" : undefined} data-typing-submission={viewingSubmission ? latest.id : undefined}
               readOnly={viewingSubmission || save.isPending} value={answer}
               onChange={(event) => { dirty.current = true; setDraft(event.currentTarget.value); }} />
             <div className="writing-answer-footer">
@@ -347,5 +390,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         </aside>
       </>}
     </div>
+    {/* 2026-12-03：独立弹窗维护收录内容。 */}
+    {captureTyping && typingSelection && <TypingCaptureDialog selection={typingSelection} question={question} bankId={folderId}
+      onClose={() => { setCaptureTyping(false); setTypingSelection(undefined); }} />}
   </section>;
 }

@@ -26,8 +26,13 @@ pub mod notes;
 pub mod prompts;
 // 2026-11-21：口语对话存档加入工作区备份和查询范围。
 pub mod speaking;
+// 2026-12-03：在现有文档存储上增加发音练习和独立模型配置。
+pub mod pronunciation;
+mod pronunciation_secret;
 // 2026-11-23：集中解析项目 data 默认目录及本机覆盖路径。
 pub mod resources;
+// 2026-12-03：打字本地写入和备份共用数据检查。
+mod typing;
 // 2026-11-28：在隔离数据库验证阅读草稿命令和备份恢复。
 #[cfg(test)]
 mod tests;
@@ -237,12 +242,18 @@ fn collection(value: &str) -> CommandResult<()> {
         "writing-submissions" => Ok(()),
         // 2026-12-01：写作草稿和 AI 批改随工作区读写、备份和恢复。
         "writing-drafts" | "writing-analyses" => Ok(()),
+        // 2026-12-03：写作原文高亮使用通用文档存储与备份。
+        "writing-highlights" => Ok(()),
         // 2026-12-02：写作学习诊断的汇总报告按筛选范围保存，并随备份迁移。
         "writing-diagnoses" => Ok(()),
         // 2026-11-27：保存听力回看批注和精听原文高亮。
         "listening-highlights" => Ok(()),
         // 2026-12-01：9988 听写记录独立于四科成绩，随工作区备份保存。
         "answer-word-attempts" => Ok(()),
+        // 2026-12-03：打字收录、练习轮次和队列调整进入本机文档与备份。
+        "typing-captures" | "typing-sessions" | "typing-dismissals" => Ok(()),
+        // 2026-12-03：发音记录和录音可参与工作区备份。
+        pronunciation::ATTEMPTS | pronunciation::AUDIO => Ok(()),
         _ => Err("未知的数据分类".into()),
     }
 }
@@ -274,6 +285,23 @@ fn valid_writing_analysis(document: &Document) -> bool {
         && matches!(value["task"].as_str(), Some("1" | "2"))
         && ["submissionId", "questionId", "title", "createdAt", "model", "content"].into_iter()
             .all(|field| value[field].as_str().is_some_and(|text| !text.trim().is_empty()))
+        // 2026-12-03：旧报告允许省略拼写证据，新报告校验证据结构。
+        && value.get("spellingErrors").is_none_or(|items| items.as_array().is_some_and(|items| items.iter().all(|error|
+            error["start"].is_u64() && ["wrong", "correct", "context"].iter().all(|key|
+                error[*key].as_str().is_some_and(|value| !value.trim().is_empty())))))
+}
+
+// 2026-12-03：写入和备份恢复共用写作高亮的来源及范围校验。
+fn valid_writing_highlights(value: &Value) -> bool {
+    ["bankId", "questionId", "title", "file"].iter().all(|key| value[*key].as_str().is_some_and(|text| !text.is_empty()))
+        && matches!(value["task"].as_str(), Some("1" | "2"))
+        && value["marks"].as_array().is_some_and(|marks| marks.iter().all(|mark| {
+            ["blockId", "text", "createdAt"].iter().all(|key| mark[*key].as_str().is_some_and(|text| !text.is_empty()))
+                && mark["start"].as_u64().zip(mark["end"].as_u64()).is_some_and(|(start, end)| start < end)
+                && mark["context"].is_string() && mark["vocabulary"].is_boolean()
+                && matches!(mark["surface"].as_str(), Some("question" | "example" | "analysis"))
+                && (mark["surface"].as_str() != Some("analysis") || mark["submissionId"].as_str().is_some_and(|id| !id.is_empty()))
+        }))
 }
 
 // 2026-12-02：写作汇总报告按筛选范围保存，正文、模型和依据列表必须完整。
@@ -372,11 +400,17 @@ pub(crate) fn teacher_verify_audio_reference(connection: &Connection, attempt: &
 }
 
 fn read_documents(connection: &Connection, category: Option<&str>) -> CommandResult<Vec<Document>> {
+    // 2026-12-03：发音密钥密文不进入文档列表及普通备份。
+    // let mut query = connection.prepare(
+    //     "SELECT collection, id, document_json FROM workspace_documents
+    //      WHERE (?1 IS NULL OR collection = ?1) ORDER BY collection, id",
+    // ).map_err(message)?;
     let mut query = connection.prepare(
         "SELECT collection, id, document_json FROM workspace_documents
-         WHERE (?1 IS NULL OR collection = ?1) ORDER BY collection, id",
+         WHERE collection <> ?2 AND (?1 IS NULL OR collection = ?1) ORDER BY collection, id",
     ).map_err(message)?;
-    let rows = query.query_map([category], |row| {
+    // let rows = query.query_map([category], |row| {
+    let rows = query.query_map(params![category, pronunciation::PRIVATE], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
     }).map_err(message)?;
     // 2026-11-28：快照和回放资料以实际接纳的阅读成绩为来源。
@@ -554,9 +588,17 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
     if document.collection == "writing-analyses" && !valid_writing_analysis(&document) {
         return Err("写作批改记录格式无效".into());
     }
+    // 2026-12-03：保存前核对写作高亮的锚点与出处。
+    if document.collection == "writing-highlights" && !valid_writing_highlights(&document.value) {
+        return Err("写作高亮格式无效".into());
+    }
     // 2026-12-02：汇总报告必须带齐筛选范围、依据列表和报告正文。
     if document.collection == "writing-diagnoses" && !valid_writing_diagnosis(&document) {
         return Err("写作诊断报告格式无效".into());
+    }
+    // 2026-12-03：防止损坏的打字轮次或来源进入本机工作区。
+    if typing::is_collection(&document.collection) && !typing::valid_document(&document) {
+        return Err("打字练习记录格式无效".into());
     }
     if document.collection == "listening-highlights" && !listening::valid_highlights(&document.value) {
         return Err("听力高亮格式无效".into());
@@ -595,10 +637,24 @@ pub async fn remove_vocabulary_words(app: tauri::AppHandle, ids: Vec<String>) ->
         let mut connection = db.lock()?;
         let transaction = connection.transaction().map_err(message)?;
         {
-            let mut insert = transaction.prepare_cached(
+            /* let mut insert = transaction.prepare_cached(
                 "INSERT INTO workspace_documents (collection, id, document_json)
                  VALUES ('vocabulary-edits', ?1, ?2)
                  ON CONFLICT(collection, id) DO UPDATE SET document_json = excluded.document_json",
+            ).map_err(message)?; */
+            // 2026-12-03：写作词条的删除标记保留最后编辑；重复删除不丢弃已保留的内容。
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO workspace_documents (collection, id, document_json)
+                 VALUES ('vocabulary-edits', ?1, ?2)
+                 ON CONFLICT(collection, id) DO UPDATE SET document_json = CASE
+                   WHEN excluded.id GLOB 'writing_words:*' OR excluded.id GLOB 'writing_errors:*' THEN
+                     CASE json_extract(workspace_documents.document_json, '$.kind')
+                       WHEN 'replace' THEN json_object('kind', 'remove', 'previousWord', json_extract(workspace_documents.document_json, '$.word'))
+                       WHEN 'remove' THEN workspace_documents.document_json
+                       ELSE excluded.document_json
+                     END
+                   ELSE excluded.document_json
+                 END",
             ).map_err(message)?;
             for id in ids {
                 insert.execute(params![id, r#"{"kind":"remove"}"#]).map_err(message)?;

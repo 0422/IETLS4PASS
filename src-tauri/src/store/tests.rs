@@ -32,11 +32,18 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
     }
     let app = mock_builder()
         .manage(Database(Some(Mutex::new(connection))))
+        // 2026-12-03：发音 IPC 验收只使用内存库，不连接个人桌面数据库。
+        .manage(super::pronunciation::PronunciationAssessmentService::default())
         .invoke_handler(tauri::generate_handler![
             super::list_documents, super::put_document, reading::open_reading_draft, reading::save_reading_draft,
             super::list_records, super::save_record, super::export_workspace,
             backup::preview_workspace_restore, backup::apply_workspace_restore, backup::read_workspace_backup,
             listening::save_listening_draft, listening::commit_listening_section,
+            // 2026-12-03：覆盖模型持久化、评估证据记录及离线路由。
+            super::pronunciation::pronunciation_settings, super::pronunciation::save_pronunciation_model,
+            super::pronunciation::select_pronunciation_model, super::pronunciation::delete_pronunciation_model,
+            super::pronunciation::test_pronunciation_model, super::pronunciation::save_pronunciation_attempt,
+            super::pronunciation::assess_pronunciation,
         ])
         .build(mock_context(noop_assets())).unwrap();
     let webview = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -414,4 +421,75 @@ fn teacher_reports_and_model_settings_restore_without_credentials() {
         let credentials: i64 = connection.query_row("SELECT count(*) FROM ai_model_credentials", [], |row| row.get(0)).unwrap();
         assert_eq!((models, credentials), (1, 0), "恢复的模型配置不带密钥");
     }
+}
+// 2026-12-03：通过测试进程内的 HTTP 夹具验证 IPC 路由和保存，不向产品注册模拟模型。
+#[test]
+fn pronunciation_ipc_routes_and_preserves_history() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, time::Duration};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for (path, payload) in [
+            ("GET /health?", json!({"schemaVersion": 1, "capabilities": {"reduction": "supported", "phoneme": "unsupported"}})),
+            ("POST /assess ", json!({"schemaVersion": 1, "modelVersion": "fixture-v1",
+                "findings": [{"ruleId":"reduction","status":"acceptableVariant","interval":{"startMs":0,"endMs":1}}]})),
+            ("POST /assess ", Value::Null),
+        ] {
+            let (mut client, _) = listener.accept().unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&mut client);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(path), "{line}");
+            let mut length = 0;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() { break; }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") { length = value.trim().parse().unwrap(); }
+                }
+            }
+            if length > 0 {
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["model"], "fixture");
+                assert_eq!(body["requiredCapabilities"], json!(["reduction"]));
+            }
+            drop(reader);
+            let body = payload.to_string();
+            let status = if payload.is_null() { "503 Service Unavailable" } else { "200 OK" };
+            write!(client, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+
+    let (_app, webview) = workspace();
+    let model = json!({"id":"model-a","name":"Test fixture only","providerId":"local","endpoint":endpoint,"model":"fixture",
+        "version":"seed","timeoutSeconds":5,"enabled":true,"parameters":{},"capabilities":{},"hasKey":false});
+    invoke(&webview, "save_pronunciation_model", json!({"model":model})).unwrap();
+    assert_eq!(invoke(&webview, "select_pronunciation_model", json!({"id":"model-a"})).unwrap()["selectedId"], "model-a");
+    let checked = invoke(&webview, "test_pronunciation_model", json!({"id":"model-a"})).unwrap();
+    assert_eq!(checked["models"][0]["capabilities"]["reduction"], "supported");
+
+    let mut wav = Vec::from(&b"RIFF\x46\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x22\x00\x00\x00"[..]);
+    wav.resize(78, 0);
+    let take = json!({"input":{"id":"recording-1","exerciseId":"weak-to-assess","recording":STANDARD.encode(wav)}});
+    invoke(&webview, "save_pronunciation_attempt", take.clone()).unwrap();
+    invoke(&webview, "save_pronunciation_attempt", take).unwrap();
+    let assessment_request = |id: &str, required: &str| json!({"request":{"requestId":id,"attemptId":"recording-1",
+        "reference":"I need to leave.","locale":"en-US","ruleIds":["reduction"],"required":[required]}});
+    assert!(invoke(&webview, "assess_pronunciation", assessment_request("unsupported", "phoneme")).is_err());
+    let assessed = invoke(&webview, "assess_pronunciation", assessment_request("assessment-1", "reduction")).unwrap();
+    assert_eq!(assessed["assessments"][0]["source"]["version"], "fixture-v1");
+    assert_eq!(assessed["assessments"][0]["findings"][0]["status"], "acceptableVariant");
+    assert!(invoke(&webview, "assess_pronunciation", assessment_request("assessment-2", "reduction")).is_err());
+    invoke(&webview, "select_pronunciation_model", json!({"id":null})).unwrap();
+    assert!(invoke(&webview, "assess_pronunciation", assessment_request("offline", "reduction")).is_err());
+    let history = documents(&webview, "pronunciation-attempts");
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["value"], assessed);
+    assert_eq!(invoke(&webview, "pronunciation_settings", json!({})).unwrap()["selectedId"], Value::Null);
+    server.join().unwrap();
 }

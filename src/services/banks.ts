@@ -5,7 +5,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { ExamEntry, PracticeRecord, ReadingAsset, ReadingIndex } from "../domain/types";
 // 2026-11-20：从打包的考点词词表解析逐词详解引用。
 import { vocabularyPdfWords } from "../domain/vocabulary";
-import type { VocabularyListId, VocabularyPdfList, VocabularyWord } from "../domain/vocabulary";
+// import type { VocabularyListId, VocabularyPdfList, VocabularyWord } from "../domain/vocabulary";
+// 2026-12-03：静态资源读取只接收注册为文件来源的词表。
+import type { StaticVocabularyListId, VocabularyPdfList, VocabularyWord } from "../domain/vocabulary";
 import { desktop, desktopAvailable, documentsKey } from "./desktop";
 // 2026-11-19：将已绑定的本机题库接入现有浏览和加载入口。
 import type { FolderCatalog } from "../domain/bankSource";
@@ -124,7 +126,9 @@ export function readingRecordsFor(
 // 2026-11-19：内置词表入口固定读取 IELTS 核心资源。
 // 2026-11-20：两份静态词表通过同一个选择入口加载。
 // 2026-12-01：听力真题生词来自本机记录，不读取静态词表文件。
-export async function readWordList(list: Exclude<VocabularyListId, "reading" | "listening"> = "ielts_core"): Promise<VocabularyWord[]> {
+// export async function readWordList(list: Exclude<VocabularyListId, "reading" | "listening"> = "ielts_core"): Promise<VocabularyWord[]> {
+// 2026-12-03：动态词表通过统一词表 Hook 读取本机数据。
+export async function readWordList(list: StaticVocabularyListId = "ielts_core"): Promise<VocabularyWord[]> {
   if (list === "ielts_538") {
     // 2026-11-21：考点词仍按既有结构解析，源文件从词汇目录加载。
     return vocabularyPdfWords(await json<VocabularyPdfList>(vocabularyMedia("ielts_538.json")));

@@ -3,20 +3,31 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookText, RefreshCw, Volume2 } from "lucide-react";
 // 2026-11-20：复习与分页浏览复用同一份已应用本机编辑的词表。
 // 2026-11-23：订阅后台删除队列，离开词汇页时提前提交剩余写入。
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+// import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+// 2026-12-03：有效词表的查询和即时删除状态移入共享 Hook。
+import { useEffect, useState } from "react";
 // 2026-12-01：听力真题生词作为下拉框中的可选项，并由查询参数直接定位。
-import { useSearchParams } from "react-router-dom";
+// import { useSearchParams } from "react-router-dom";
+// 2026-12-03：从当前词表进入打字配置。
+import { Link, useSearchParams } from "react-router-dom";
 import type { WordProgress } from "../domain/types";
-import { vocabularyEntries, vocabularyListIds } from "../domain/vocabulary";
+// import { vocabularyEntries, vocabularyListIds } from "../domain/vocabulary";
+// 2026-12-03：页面使用共享 Hook 返回的有效词条。
+import { vocabularyListIds } from "../domain/vocabulary";
 import type { VocabularyEdit, VocabularyListId } from "../domain/vocabulary";
-import { listeningVocabularyWords } from "../domain/listeningVocabulary";
-import { readWordList } from "../services/banks";
+// import { listeningVocabularyWords } from "../domain/listeningVocabulary";
+// import { readWordList } from "../services/banks";
 // 2026-11-19：阅读生词与原词表共用轮内学习和到期复习。
 import { desktop, desktopAvailable, documentsKey, downloadFile, errorText } from "../services/desktop";
 // 2026-11-23：删除和编辑保存共用本地查询缓存的更新逻辑。
-import { applyVocabularyEdits, vocabularyEditsKey, vocabularyRemovals } from "../services/vocabularyRemovals";
-import type { ReadingWord } from "./reading/ReadingDictionary";
-import { useListeningVocabulary } from "./useListeningVocabulary";
+// import { applyVocabularyEdits, vocabularyEditsKey, vocabularyRemovals } from "../services/vocabularyRemovals";
+// import type { ReadingWord } from "./reading/ReadingDictionary";
+// import { useListeningVocabulary } from "./useListeningVocabulary";
+// 2026-12-03：编辑和离页刷盘继续保留在词汇页。
+import { applyVocabularyEdits, vocabularyRemovals } from "../services/vocabularyRemovals";
+// import { useVocabularyEntries } from "./useVocabularyEntries";
+// 2026-12-03：下拉选项与打字训练共用词表登记和名称。
+import { useVocabularyEntries, vocabularyListLabels } from "./useVocabularyEntries";
 import { VocabularyBrowser } from "./VocabularyBrowser";
 
 const grades = { wrong: 0, hard: 3, good: 4, easy: 5 } as const;
@@ -55,7 +66,7 @@ export function Vocabulary() {
   const [mistakes, setMistakes] = useState(0);
   const [feedback, setFeedback] = useState("");
   const cache = useQueryClient();
-  // 2026-11-19：静态词汇资源只加载 IELTS 核心词表。
+  /* 2026-11-19：静态词汇资源只加载 IELTS 核心词表。
   // 2026-11-20：538 考点词按独立标识缓存，和核心词表共享浏览与复习逻辑。
   // 2026-12-01：听力真题生词来自本机听力记录，由独立查询维护。
   const words = useQuery({ queryKey: ["words", list], queryFn: () => list === "reading" || list === "listening" ? [] : readWordList(list),
@@ -70,6 +81,11 @@ export function Vocabulary() {
   const editsKey = vocabularyEditsKey;
   const edits = useQuery({ queryKey: editsKey, queryFn: () => desktop.documents<VocabularyEdit>("vocabulary-edits"), enabled: desktopAvailable() });
   const pendingRemovals = useSyncExternalStore(vocabularyRemovals.subscribe, vocabularyRemovals.pending);
+  */
+  // 2026-12-03：词表读取与打字练习共享，保留现有听力刷新入口。
+  // const { available, listening, loading, error: listError, editsReady, editsError } = useVocabularyEntries(list);
+  // 2026-12-03：写作动态词表提供本地刷新入口。
+  const { available, listening, writing, loading, error: listError, editsReady, editsError } = useVocabularyEntries(list);
   useEffect(() => () => { void vocabularyRemovals.flush(cache); }, [cache]);
   const update = useMutation({
     mutationFn: ({ id, value }: { id: string; value: VocabularyEdit }) => desktop.put("vocabulary-edits", id, value),
@@ -81,7 +97,7 @@ export function Vocabulary() {
   });
   const entries = new Map((progress.data ?? []).map((item) => [item.id, item.value]));
   const next = (value: string) => entries.get(value)?.nextReview ?? "";
-  // 2026-11-20：当前词表和复习队列同时应用改动，复习标识仍为原拼写。
+  /* 2026-11-20：当前词表和复习队列同时应用改动，复习标识仍为原拼写。
   // 2026-11-23：先计算已保存的词表，再共享即时隐藏结果给列表、分页、复习和导出。
   // 2026-12-01：听力真题生词使用本机提取结果作为词表来源。
   const savedEntries = useMemo(() => vocabularyEntries(list,
@@ -89,6 +105,7 @@ export function Vocabulary() {
     [list, readingWords, listeningWords, words.data, edits.data]);
   const available = useMemo(() => pendingRemovals.size
     ? savedEntries.filter(({ id }) => !pendingRemovals.has(id)) : savedEntries, [savedEntries, pendingRemovals]);
+  */
   const due = available.filter((item) => rounds[item.id] || !next(item.id) || Date.parse(next(item.id)) <= Date.now());
   // 2026-11-19：尚未进入轮内复习的词从普通队列取。
   const word = due.find((item) => (rounds[item.id]?.due ?? Infinity) <= turn)
@@ -153,9 +170,11 @@ export function Vocabulary() {
   const canSpeak = "speechSynthesis" in window;
   // 2026-11-20：初次读取编辑记录时等待，避免先显示已删除的词。
   // 2026-12-01：听力真题生词已有本机结果时立即展示，后台继续整理新记录。
-  const loading = words.isLoading || reading.isLoading || edits.isLoading
-    || (list === "listening" && listening.isLoading && !listening.words.length);
-  const error = words.error || reading.error || listening.error || edits.error || progress.error || store.error || update.error;
+  // const loading = words.isLoading || reading.isLoading || edits.isLoading
+  //   || (list === "listening" && listening.isLoading && !listening.words.length);
+  // const error = words.error || reading.error || listening.error || edits.error || progress.error || store.error || update.error;
+  // 2026-12-03：将共用词表的读取故障合并到原有错误提示。
+  const error = listError || progress.error || store.error || update.error;
   // 2026-11-20：词汇页占满正文，工具栏下按实际剩余高度布局。
   return <div className="vocabulary-page">
     {/* 2026-11-19：移除词汇模块页头，直接显示词表选择。 */}
@@ -169,15 +188,17 @@ export function Vocabulary() {
       update.reset();
       resetCard();
     }} disabled={editing || update.isPending || store.isPending}>
-      <option value="ielts_core">IELTS 核心词表</option>
+      {/* <option value="ielts_core">IELTS 核心词表</option> */}
       {/* 2026-11-20：加入总表与七份详解整理的考点词。 */}
-      <option value="ielts_538">538 考点词</option>
+      {/* <option value="ielts_538">538 考点词</option> */}
       {/* 2026-11-20：两份相同的 AWL 资料合为一个选项。 */}
-      <option value="awl">AWL 学术词汇表</option>
+      {/* <option value="awl">AWL 学术词汇表</option> */}
       {/* 2026-11-19：词表选项限定为雅思学习资料。 */}
-      <option value="reading">阅读生词</option>
+      {/* <option value="reading">阅读生词</option> */}
       {/* 2026-12-01：从听力做题记录和标注中整理的真题生词。 */}
-      <option value="listening">听力真题生词</option>
+      {/* <option value="listening">听力真题生词</option> */}
+      {/* 2026-12-03：两个写作词表沿用既有学习和复习流程。 */}
+      {vocabularyListIds.map((id) => <option value={id} key={id}>{vocabularyListLabels[id]}</option>)}
     </select>
       {/* 2026-11-20：分别标明待复习词数和当前词表总数。 */}
       <span>待复习 {due.length} · 共 {available.length} 词</span>
@@ -191,7 +212,19 @@ export function Vocabulary() {
             <RefreshCw size={16} aria-hidden="true" />刷新词表
           </button>
         </>}
-        <button type="button" className="button primary" disabled={editing || update.isPending || store.isPending || (!reviewing && (loading || progress.isLoading || !due.length || Boolean(edits.error)))}
+        {/* 2026-12-03：写作词表刷新只重新读取本机收录、高亮和已有批改。 */}
+        {(list === "writing_words" || list === "writing_errors") && <>
+          <span className="muted">{writing.refreshedAt ? `上次整理 ${new Date(writing.refreshedAt).toLocaleString("zh-CN")}` : "尚未整理"}</span>
+          <button type="button" className="button secondary" disabled={writing.loading} onClick={() => void writing.refresh()}>
+            <RefreshCw size={16} aria-hidden="true" />刷新词表
+          </button>
+        </>}
+        {/* 2026-12-03：用当前有效词表打开打字配置。 */}
+        {!editing && !reviewing && desktopAvailable() && !loading && !listError && available.length > 0 &&
+          <Link className="button secondary" to={`/typing?list=${list}`}>用此词表练打字</Link>}
+        {/* <button type="button" className="button primary" disabled={editing || update.isPending || store.isPending || (!reviewing && (loading || progress.isLoading || !due.length || Boolean(edits.error)))} */}
+        {/* 2026-12-03：继续沿用原复习按钮的可用条件。 */}
+        <button type="button" className="button primary" disabled={editing || update.isPending || store.isPending || (!reviewing && (loading || progress.isLoading || !due.length || Boolean(editsError)))}
           onClick={() => { resetCard(); setReviewing(!reviewing); }}>{reviewing ? "返回词表" : "开始复习"}</button>
       </div>
     </div>
@@ -201,7 +234,8 @@ export function Vocabulary() {
     <div className="vocabulary-browser-slot" hidden={reviewing}>
       {/* 2026-11-23：独立的删除队列不占用词条编辑的保存状态。 */}
       {loading ? <p className="card">正在读取词表…</p> : <VocabularyBrowser key={list} entries={available}
-        editable={edits.isSuccess && desktopAvailable()} saving={update.isPending}
+        /* editable={edits.isSuccess && desktopAvailable()} saving={update.isPending} */
+        editable={editsReady && desktopAvailable()} saving={update.isPending}
         onUpdate={(id, value) => update.mutateAsync({ id, value })}
         onRemove={(id) => vocabularyRemovals.enqueue(cache, id)}
         onEditingChange={(active) => { update.reset(); setEditing(active); }} />}

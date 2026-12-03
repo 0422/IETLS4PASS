@@ -61,6 +61,8 @@ export interface WritingAnalysis {
   createdAt: string;
   model: string;
   content: string;
+  // 2026-12-03：正文继续为 Markdown，可选拼写证据随原有单次批改保存。
+  spellingErrors?: import("./writingSpelling").WritingSpellingError[];
 }
 
 export function writingQuestionKey(task: WritingTask, id: string) {

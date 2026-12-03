@@ -1,6 +1,8 @@
 // 2026-12-01：写作批改按正式提交请求，结果与提交标识一起保存。
 // 2026-12-01：批改同时附上 Task 1／Task 2 的评分 Skill 文档，题图改用剑桥雅思出处指代。
 import type { WritingAnalysis, WritingQuestion, WritingSubmission } from "./writing";
+// 2026-12-03：把已验证的拼写证据与显示正文分别保存。
+import { splitWritingSpelling, writingSpellingErrors } from "./writingSpelling";
 
 export const WRITING_COACH_PROMPT = "writing-coach.md";
 const TASK1_SKILL = "IELTS-Writing-Task1-Skill.md";
@@ -65,9 +67,21 @@ export function writingAnalysisRequest(question: WritingQuestion, submission: Wr
   };
 }
 
-export function writingAnalysisDocument(submission: WritingSubmission, content: string, model: string): WritingAnalysis {
-  return {
+// export function writingAnalysisDocument(submission: WritingSubmission, content: string, model: string): WritingAnalysis {
+// 2026-12-03：重新批改时按原文位置保留已核实的拼写证据，避免丢失或重复计数。
+export function writingAnalysisDocument(submission: WritingSubmission, content: string, model: string, prior?: WritingAnalysis): WritingAnalysis {
+  const report: WritingAnalysis = {
     id: submission.id, submissionId: submission.id, task: submission.task, questionId: submission.questionId,
-    title: submission.title, createdAt: new Date().toISOString(), model, content,
+    // title: submission.title, createdAt: new Date().toISOString(), model, content,
+    // 2026-12-03：展示仍使用原报告，词表只读取附加证据。
+    title: submission.title, createdAt: new Date().toISOString(), model, ...splitWritingSpelling(content, submission.answer),
   };
+  if (prior) {
+    const previous = writingSpellingErrors(prior, submission);
+    const current = writingSpellingErrors(report, submission);
+    if (previous.length || current.length || report.spellingErrors) {
+      report.spellingErrors = [...new Map([...previous, ...current].map((error) => [error.start, error])).values()];
+    }
+  }
+  return report;
 }

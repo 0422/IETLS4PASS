@@ -33,10 +33,15 @@ export type Collection = "drafts" | "vocabulary" | "settings" | "banks" | "liste
   | "writing-submissions"
   // 2026-12-01：写作草稿和 AI 批改随工作区保存。
   | "writing-drafts" | "writing-analyses"
+  // 2026-12-03：按题目保存可恢复的写作原文选区。
+  | "writing-highlights"
   // 2026-12-02：写作学习诊断的汇总报告按筛选范围保存，并随工作区备份。
   | "writing-diagnoses"
   // 2026-12-01：9988 听写记录单独保存，不进入四科成绩。
-  | "answer-word-attempts";
+  // | "answer-word-attempts";
+  | "answer-word-attempts"
+  // 2026-12-03：打字收录、练习进度和错词队列状态随工作区保存。
+  | "typing-captures" | "typing-sessions" | "typing-dismissals";
 
 // 2026-11-23：本机的资源目录与可导出的练习记录分别管理。
 // 2026-12-01：9988 答案词与阅读、词汇共用资源目录管理。
@@ -200,6 +205,25 @@ function call<T>(command: string, args?: InvokeArgs) {
     throw error;
   });
 }
+
+// 2026-12-03：发音页面和设置页通过同一组桌面服务命令读写数据。
+export const pronunciationDesktop = {
+  settings: () => call<import("../domain/pronunciation").AssessmentSettings>("pronunciation_settings"),
+  saveModel: (model: import("../domain/pronunciation").AssessmentModel, apiKey: string | null) =>
+    call<import("../domain/pronunciation").AssessmentSettings>("save_pronunciation_model", { model, apiKey }),
+  removeModel: (id: string) => call<import("../domain/pronunciation").AssessmentSettings>("delete_pronunciation_model", { id }),
+  selectModel: (id: string | null) => call<import("../domain/pronunciation").AssessmentSettings>("select_pronunciation_model", { id }),
+  testModel: (id: string) => call<import("../domain/pronunciation").AssessmentSettings>("test_pronunciation_model", { id }),
+  attempts: async () => (await call<Document<import("../domain/pronunciation").PronunciationAttempt>[]>("list_documents",
+    { category: "pronunciation-attempts" })).map(({ value }) => value),
+  saveAttempt: (input: { id: string; exerciseId: string; answer?: number; correct?: boolean; recording?: string }) =>
+    call<import("../domain/pronunciation").PronunciationAttempt>("save_pronunciation_attempt", { input }),
+  readAudio: (id: string) => call<ArrayBuffer>("read_pronunciation_audio", { id }),
+  assess: (request: { requestId: string; attemptId: string; reference: string; locale: string; ruleIds: string[];
+    required: readonly import("../domain/pronunciation").Capability[] }) =>
+    call<import("../domain/pronunciation").PronunciationAttempt>("assess_pronunciation", { request }),
+  cancel: (id: string) => call<void>("cancel_pronunciation_assessment", { id }),
+};
 
 export const desktop = {
   teacher: {

@@ -6,6 +6,9 @@ import type { FormEvent } from "react";
 import { MoreHorizontal, Trash2 } from "lucide-react";
 import type { Word } from "../domain/types";
 import type { VocabularyEdit, VocabularyEntry } from "../domain/vocabulary";
+// 2026-12-03：写作词条详情使用已有释义和出处布局。
+import { Link } from "react-router-dom";
+import { writingVocabularySurfaceLabels } from "../domain/vocabulary";
 
 const pageSize = 20;
 type WordForm = { id: string; word: string; meaning: string; example: string; freq: string; phonetic: string };
@@ -213,7 +216,10 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
           {selected.listening.wrongAnswer && <div><dt>你曾写</dt><dd lang="en">{selected.listening.wrongAnswer}</dd></div>}
           {selected.listening.context && <div><dt>语境 / 出处</dt><dd>{selected.listening.context}</dd></div>}
           {selected.listening.note && <div><dt>标注备注</dt><dd>{selected.listening.note}</dd></div>}
-          <div><dt>出现次数</dt><dd>{selected.listening.times} 次</dd></div>
+          {/* <div><dt>出现次数</dt><dd>{selected.listening.times} 次</dd></div> */}
+          {/* 2026-12-03：旧累计值与有实际标识的出处分开显示。 */}
+          <div><dt>已核实出处</dt><dd>{selected.listening.verifiedOccurrences ?? 0} 处</dd></div>
+          {selected.listening.legacyTimes !== undefined && <div><dt>历史累计（未核实）</dt><dd>{selected.listening.legacyTimes} 次</dd></div>}
           <div><dt>收录状态</dt><dd>{selected.listening.status === "new" ? "新增" : "已收录"}</dd></div>
           <div><dt>练习情况</dt><dd>{selected.listening.mastered ? "已掌握" : "待练习"} · 已练 {selected.listening.reviews} 次</dd></div>
           <div><dt>首次收录</dt><dd>{timeText(selected.listening.firstSeen)}</dd></div>
@@ -234,6 +240,34 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
           {study.relatedWords?.length ? <div><dt>关联主词</dt><dd>{study.relatedWords.join("、")}</dd></div> : null}
         </>}
       </dl>}
+      {/* 2026-12-03：展示每次写作收录的原始信息，词条编辑不改写出处。 */}
+      {!!selected?.origins?.length && <section className="vocabulary-study" aria-label="收录出处">
+        <h3>收录出处（{selected.origins.length}）</h3>
+        {selected.origins.map((origin, index) => {
+          const params = new URLSearchParams();
+          if (origin.task) params.set("task", origin.task);
+          if (origin.bankId) params.set("folder", origin.bankId);
+          if (origin.file) params.set("question", origin.file);
+          if (origin.surface === "example") params.set("mode", "model");
+          if (origin.submissionId) {
+            params.set("mode", "history");
+            params.set("submission", origin.submissionId);
+          }
+          return <details key={`${selected.id}:${index}`} open={index === 0}>
+            <summary>{origin.label} · {timeText(origin.createdAt)}</summary>
+            <dl className="vocabulary-word-fields">
+              {origin.collectedBy && <div><dt>收录方式</dt><dd>{origin.collectedBy === "highlight" ? "高亮生词" : origin.collectedBy === "analysis" ? "批改拼写证据" : "手动收录"}</dd></div>}
+              {origin.context && <div><dt>原句</dt><dd>{origin.context}</dd></div>}
+              {origin.surface && <div><dt>来源位置</dt><dd>{writingVocabularySurfaceLabels[origin.surface]}</dd></div>}
+              {origin.wrong && <div><dt>原错误拼写</dt><dd lang="en">{origin.wrong}</dd></div>}
+              {origin.bankId && origin.file && <div><dt>来源题目</dt><dd>
+                <Link to={`/writing-practice?${params}`}>{origin.submissionId ? "查看对应提交" : "查看题目"}</Link>
+              </dd></div>}
+              {origin.submissionId && <div><dt>提交 ID</dt><dd>{origin.submissionId}</dd></div>}
+            </dl>
+          </details>;
+        })}
+      </section>}
       {/* 2026-11-20：显示与词头匹配的详解正文及 PDF 页码。 */}
       {selected && study?.notes.length ? <section className="vocabulary-study" aria-label="考点详解">
         <h3>考点详解</h3>

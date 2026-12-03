@@ -24,6 +24,10 @@ export interface ListeningVocabularyWord {
   status: "new" | "seen";
   mastered: boolean;
   reviews: number;
+  // 2026-12-03：记录已计入的出处，重复整理同一批高亮时不累计次数。
+  occurrenceIds?: string[];
+  // 2026-12-03：旧累计值缺少逐条出处快照，保留原值供用户区分。
+  legacyTimes?: number;
 }
 
 export interface ListeningVocabularyStore { words: ListeningVocabularyWord[]; refreshedAt?: string }
@@ -38,6 +42,8 @@ export interface ListeningVocabularyMeta {
   firstSeen: string;
   lastSeen: string;
   times: number;
+  verifiedOccurrences?: number;
+  legacyTimes?: number;
   status: "new" | "seen";
   mastered: boolean;
   reviews: number;
@@ -53,6 +59,8 @@ export interface ListeningVocabularyCandidate {
   phonetic?: string;
   meaning?: string;
   example?: string;
+  // 2026-12-03：同一词归并后仍能识别不同标注或错答。
+  occurrenceIds?: string[];
 }
 
 export interface ListeningVocabularyEntry {
@@ -135,17 +143,25 @@ export function saveListeningVocabulary(store: ListeningVocabularyStore) {
 
 // 2026-12-01：拼写错误只取与正确答案接近的作答，高亮生词读取题目和原文标注。
 export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
-  documents: { id: string; value: PassageHighlight[] }[], dictionary: ListeningDictionary) {
-  const documentMap = new Map(documents.map((document) => [document.id, document.value]));
+  // documents: { id: string; value: PassageHighlight[] }[], dictionary: ListeningDictionary) {
+  // 2026-12-03：从全部听力记录和标注读取生词，AI 报告仅参与错答筛选。
+  documents: { id: string; value: PassageHighlight[] }[], dictionary: ListeningDictionary,
+  records: readonly PracticeRecord[] = entries.map(({ record }) => record), bankTitles: ReadonlyMap<string, string> = new Map()) {
+  // const documentMap = new Map(documents.map((document) => [document.id, document.value]));
   const found = new Map<string, ListeningVocabularyCandidate>();
-  const add = (candidate: ListeningVocabularyCandidate) => {
+  // const add = (candidate: ListeningVocabularyCandidate) => {
+  // 2026-12-03：相同写法只生成一项，保留所有来源标识以便重复刷新时去重。
+  const add = (candidate: ListeningVocabularyCandidate, occurrenceId: string) => {
     const key = normalizeWord(candidate.word);
     if (!key || !isWord(candidate.word)) return;
     const previous = found.get(key);
-    if (!previous) found.set(key, { ...candidate, word: displayWord(candidate.word) });
+    /* if (!previous) found.set(key, { ...candidate, word: displayWord(candidate.word) });
     else if (candidate.source === "spelling" && previous.source !== "spelling") {
       found.set(key, { ...candidate, word: displayWord(candidate.word) });
-    }
+    } */
+    const preferred = !previous || (candidate.source === "spelling" && previous.source !== "spelling")
+      ? { ...candidate, word: displayWord(candidate.word) } : previous;
+    found.set(key, { ...preferred, occurrenceIds: [...new Set([...(previous?.occurrenceIds ?? []), occurrenceId])] });
   };
   for (const entry of entries) {
     const { record, report } = entry;
@@ -159,11 +175,11 @@ export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
         if (!isWord(answer)) continue;
         if (!likelySpellingError(wrong, answer) && !spellingWeakness) continue;
         add({ word: answer, source: "spelling", sourceTitle: record.title,
-          context: `第 ${detail.label} 题 · 你写过 ${wrong}`, wrongAnswer: wrong });
+          context: `第 ${detail.label} 题 · 你写过 ${wrong}`, wrongAnswer: wrong }, `spelling:${record.id}:${detail.label}`);
       }
     }
     // 高亮生词：题目和原文中带“生词/不熟悉/拼写”原因或备注的标注。
-    const highlights = [
+    /* const highlights = [
       ...(documentMap.get(`question:${record.id}`) ?? []),
       ...(documentMap.get(`transcript-attempt:${record.id}`) ?? []),
       ...(record.questionHighlights ?? []),
@@ -184,7 +200,35 @@ export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
       if (!unknown || !isWord(highlight.text)) continue;
       add({ word: highlight.text, source: "highlight", sourceTitle: record.title,
         context: learning.context || note, note });
+    } */
+  }
+  // 2026-12-03：交卷中带入的题面标注仅在没有题面批注文档时补用，以免重新收录已移除的高亮。
+  const recordTitles = new Map(records.map((record) => [record.id, record.title]));
+  const documentIds = new Set(documents.map(({ id }) => id));
+  const collectHighlights = (id: string, highlights: PassageHighlight[], title: string) => {
+    for (const highlight of highlights) {
+      const learning = highlight.learning;
+      if (!learning) continue;
+      const note = learning.note ?? "";
+      const reasons = learning.reasons ?? [];
+      const singleWord = displayWord(highlight.text).split(" ").length === 1;
+      const unknown = reasons.includes("word") || reasons.includes("unknown") || (singleWord && !reasons.length && !note.trim())
+        || /生词|不认识|不熟|拼写|拼错|词汇/i.test(note);
+      if (!unknown) continue;
+      add({ word: highlight.text, source: "highlight", sourceTitle: title, context: learning.context || note, note },
+        `highlight:${learning.id ?? `${id}:${highlight.blockId}:${highlight.start}:${highlight.end}`}`);
     }
+  };
+  for (const { id, value } of documents) {
+    const match = /^(question|transcript-attempt|explanation-attempt|transcript):(.+)$/u.exec(id);
+    if (!match) continue;
+    const bank = match[1] === "transcript";
+    const title = bank ? bankTitles.get(match[2]) : recordTitles.get(match[2]);
+    collectHighlights(id, value, title ?? (bank ? "听力题库原文" : "听力练习"));
+  }
+  for (const record of records) {
+    const id = `question:${record.id}`;
+    if (!documentIds.has(id)) collectHighlights(id, record.questionHighlights ?? [], record.title);
   }
   return [...found.values()].map((candidate) => {
     const entry = dictionary[normalizeWord(candidate.word)];
@@ -201,17 +245,31 @@ export function mergeListeningWords(previous: ListeningVocabularyWord[], candida
     if (!key) continue;
     const existing = map.get(key);
     if (existing) {
-      map.set(key, { ...existing, lastSeen: now, times: existing.times + 1, sourceTitle: candidate.sourceTitle,
+      /* map.set(key, { ...existing, lastSeen: now, times: existing.times + 1, sourceTitle: candidate.sourceTitle,
         phonetic: existing.phonetic || candidate.phonetic, meaning: existing.meaning || candidate.meaning,
         example: existing.example || candidate.example,
         context: candidate.context ?? existing.context, wrongAnswer: candidate.wrongAnswer ?? existing.wrongAnswer,
-        note: candidate.note ?? existing.note });
+        note: candidate.note ?? existing.note }); */
+      // 2026-12-03：旧条目首次建立去重索引时保留原次数，后续只累计新出处。
+      const ids = candidate.occurrenceIds ?? [];
+      const seen = new Set(existing.occurrenceIds ?? []);
+      const added = existing.occurrenceIds ? ids.filter((id) => !seen.has(id)).length : 0;
+      const legacyTimes = existing.legacyTimes ?? (existing.occurrenceIds?.length !== existing.times ? existing.times : undefined);
+      const preferCandidate = existing.source !== "spelling" || candidate.source === "spelling";
+      map.set(key, { ...existing, lastSeen: added ? now : existing.lastSeen, times: existing.times + added,
+        occurrenceIds: [...new Set([...seen, ...ids])], legacyTimes, source: preferCandidate ? candidate.source : existing.source,
+        sourceTitle: preferCandidate ? candidate.sourceTitle : existing.sourceTitle,
+        phonetic: existing.phonetic || candidate.phonetic, meaning: existing.meaning || candidate.meaning,
+        example: existing.example || candidate.example,
+        context: preferCandidate ? candidate.context || existing.context : existing.context,
+        wrongAnswer: candidate.wrongAnswer ?? existing.wrongAnswer, note: candidate.note ?? existing.note });
       repeated += 1;
     } else {
       map.set(key, { key, word: candidate.word, normalized: key, phonetic: candidate.phonetic,
         meaning: candidate.meaning, example: candidate.example, source: candidate.source,
         sourceTitle: candidate.sourceTitle, context: candidate.context, wrongAnswer: candidate.wrongAnswer,
-        note: candidate.note, firstSeen: now, lastSeen: now, times: 1, status: "new", mastered: false, reviews: 0 });
+        note: candidate.note, firstSeen: now, lastSeen: now, times: candidate.occurrenceIds?.length || 1,
+        occurrenceIds: candidate.occurrenceIds, status: "new", mastered: false, reviews: 0 });
       added += 1;
     }
   }
@@ -229,6 +287,8 @@ export function listeningVocabularyWords(store: ListeningVocabularyStore): Vocab
     listening: {
       source: word.source, sourceTitle: word.sourceTitle, context: word.context, wrongAnswer: word.wrongAnswer,
       note: word.note, firstSeen: word.firstSeen, lastSeen: word.lastSeen, times: word.times,
+      verifiedOccurrences: word.occurrenceIds?.length,
+      legacyTimes: word.legacyTimes ?? (word.occurrenceIds?.length !== word.times ? word.times : undefined),
       status: word.status, mastered: word.mastered, reviews: word.reviews,
     },
   }));

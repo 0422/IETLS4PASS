@@ -39,7 +39,9 @@ export function WritingAnalysisPanel({ question, submission, viewing }: {
       if (!reply.content.trim()) throw new Error("模型没有返回批改内容。");
       // 2026-12-01：说明文字要求简体中文，全英文回复按失败处理，不写入批改记录。
       if (!/[\u3400-\u9fff]/.test(reply.content)) throw new Error("模型返回了全英文内容，未保存。请重新分析。");
-      const value = writingAnalysisDocument(submission, reply.content, reply.model);
+      // const value = writingAnalysisDocument(submission, reply.content, reply.model);
+      // 2026-12-03：同一作文重新分析时保留此前核实的拼写位置。
+      const value = writingAnalysisDocument(submission, reply.content, reply.model, analysis);
       await desktop.put("writing-analyses", value.id, value);
       cache.setQueryData<Document<WritingAnalysis>[]>(writingAnalysesKey, (records) => [
         ...(records ?? []).filter(({ id }) => id !== value.id),
@@ -50,7 +52,9 @@ export function WritingAnalysisPanel({ question, submission, viewing }: {
     } finally {
       setGrading(false);
     }
-  }, [cache, grading, question, submission]);
+  // }, [cache, grading, question, submission]);
+  // 2026-12-03：读取当前提交的既有拼写证据。
+  }, [analysis, cache, grading, question, submission]);
 
   // 2026-12-01：打开面板即为当前提交请求一次批改，已有结果直接展示。
   useEffect(() => {
@@ -78,7 +82,11 @@ export function WritingAnalysisPanel({ question, submission, viewing }: {
         <Link to="/settings/ai-models">打开 AI 模型设置</Link></p>}
       {analyses.error && <p className="notice danger" role="alert">{errorText(analyses.error)}</p>}
       {grading && <p className="muted" role="status">正在把题目、作文和评分标准发给模型，请稍候…</p>}
-      {analysis ? <NoteMarkdown content={analysis.content} />
+      {/* {analysis ? <NoteMarkdown content={analysis.content} /> */}
+      {/* 2026-12-03：分析正文选区保留其实际关联的提交。 */}
+      {/* 2026-12-03：解析范围按提交定位，重开面板后只恢复仍能匹配原文的高亮。 */}
+      {analysis ? <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
+        data-writing-highlight={`analysis:${analysis.submissionId}`}><NoteMarkdown content={analysis.content} /></div>
         : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p>
         : !grading && !error && viewing && <p className="muted" role="status">还没有分析结果。</p>}
     </>}

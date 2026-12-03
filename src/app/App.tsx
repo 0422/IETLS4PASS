@@ -17,6 +17,9 @@ import { LogSettings, SystemSettings, ThemeEffect } from "../features/Settings";
 // 2026-11-27：窗口顶栏使用本机考试日期展示倒计时。
 import { ExamCountdown } from "../features/ExamPlanSettings";
 import { AiModelSettings } from "../features/AiModelSettings";
+// 2026-12-03：加载独立的发音课程和评估模型设置。
+import { Pronunciation } from "../features/pronunciation/Pronunciation";
+import { PronunciationModelSettings } from "../features/pronunciation/PronunciationModelSettings";
 import { SpeakingBank, seasonalSpeakingPath } from "../features/SpeakingBank";
 // 2026-11-20：写作练习进入可切换作文类型的页面。
 import { WritingPractice } from "../features/WritingPractice";
@@ -26,6 +29,8 @@ import { Diagnosis } from "../features/Diagnosis";
 import { Training } from "../features/Training";
 import { Overview } from "../features/StudyOverview";
 import { Vocabulary } from "../features/Vocabulary";
+// 2026-12-03：保留原导航与路由，接入打字练习大厅。
+import { TypingPractice } from "../features/TypingPractice";
 // 2026-11-21：课程笔记在学习工具分组中提供独立页面。
 import { CourseNotes } from "../features/CourseNotes";
 // 2026-11-28：Prompt 文档作为设置子页单独管理。
@@ -51,6 +56,9 @@ const navigationGroups = [
   // 2026-12-01：AI 教师分组改为诊断与提高，专项训练更名为 9988 答案词。
   { title: "诊断与提高", links: [
     { path: "/ai-examiner/diagnosis", title: "AI分析", icon: ClipboardCheck },
+  ] },
+  // 2026-12-03：将三个专项入口单列，诊断与提高只保留 AI 分析。
+  { title: "专项练习", links: [
     { path: "/ai-examiner/training", title: "9988答案词", icon: Target },
     { path: "/pronunciation", title: "发音纠正", icon: AudioLines },
     // 2026-12-02：打字练习先放入口，后续用于作文词汇和精听。
@@ -77,6 +85,8 @@ const settingsLinks = [
   { path: "/settings/system", title: "系统", icon: Monitor },
   { path: "/settings/logs", title: "日志", icon: FileText },
   { path: "/settings/ai-models", title: "AI 模型", icon: Bot },
+  // 2026-12-03：发音评估和文本模型分别管理。
+  { path: "/settings/pronunciation-models", title: "发音评估模型", icon: AudioLines },
   // 2026-11-28：在设置中直接打开已有的提示词编辑器。
   { path: "/settings/prompts", title: "Prompt 文档", icon: FileCode2 },
 ];
@@ -329,13 +339,17 @@ export function App() {
           </section>} />
           <Route path="vocabulary" element={<Vocabulary />} />
           {/* 2026-11-22：发音纠正先提供独立入口，提示词可在 Prompt 文档中编辑。 */}
-          <Route path="pronunciation" element={<section className="card empty">
+          {/* <Route path="pronunciation" element={<section className="card empty">
             <AudioLines size={24} aria-hidden="true" /><p>暂无发音纠正资料。</p>
-          </section>} />
+          </section>} /> */}
+          {/* 2026-12-03：原侧栏入口进入发音训练大厅及课内练习。 */}
+          <Route path="pronunciation" element={<Pronunciation />} />
           {/* 2026-12-02：打字练习先占位，后续接入作文词汇和精听。 */}
-          <Route path="typing" element={<section className="card empty">
+          {/* <Route path="typing" element={<section className="card empty">
             <Keyboard size={24} aria-hidden="true" /><p>暂无打字练习。</p>
-          </section>} />
+          </section>} /> */}
+          {/* 2026-12-03：打字练习使用原有入口。 */}
+          <Route path="typing" element={<TypingPractice />} />
           {/* 2026-11-28：兼容移动前的 Prompt 文档链接。 */}
           <Route path="prompts" element={<Navigate to="/settings/prompts" replace />} />
           {/* 2026-11-21：课程笔记浏览与编辑 Markdown 文件。 */}
@@ -346,6 +360,8 @@ export function App() {
             <Route path="system" element={<SystemSettings />} />
             <Route path="logs" element={<LogSettings />} />
             <Route path="ai-models" element={<AiModelSettings />} />
+            {/* 2026-12-03：提供独立的发音评估模型配置路由。 */}
+            <Route path="pronunciation-models" element={<PronunciationModelSettings />} />
             <Route path="prompts" element={<PromptDocuments />} />
           </Route>
           <Route path="*" element={<p className="notice">未找到这个页面。<Link to="/">返回总览</Link></p>} />

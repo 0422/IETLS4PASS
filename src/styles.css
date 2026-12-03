@@ -245,6 +245,66 @@ svg { flex: none; }
 
 .filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .filter-bar label, label.filter-bar { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+
+/* 2026-12-03：打字页使用现有卡片、控件和配色，仅补充训练布局与差异样式。 */
+.typing-page, .typing-capture-form, .typing-exercise, .typing-exercise form { display: grid; gap: 12px; }
+.typing-config, .typing-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; }
+.typing-config, .typing-metrics { margin: 0 0 12px; }
+.typing-metrics:last-child { margin-bottom: 0; }
+.typing-metrics dt { color: var(--muted); }
+.typing-metrics dd { margin: 4px 0 0; font-weight: 600; }
+.typing-config label, .typing-capture-form label { display: grid; gap: 4px; min-width: 0; }
+.typing-config .typing-checkbox { display: flex; align-items: center; gap: 6px; }
+.typing-config input:not([type="checkbox"]), .typing-config select, .typing-capture-form :is(input, select, textarea) { width: 100%; }
+.typing-exercise { max-width: 760px; }
+.typing-exercise > .button { justify-self: start; }
+.typing-exercise input { width: 100%; }
+.typing-prompt, .typing-prompt p, .typing-feedback p, .typing-review-row p { margin: 0; }
+.typing-prompt { font-size: 1.15rem; overflow-wrap: anywhere; }
+.typing-prompt .muted { margin-top: 4px; }
+.typing-feedback, .typing-difference { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.typing-difference { white-space: pre-wrap; font-family: monospace; }
+.typing-difference mark { background: transparent; color: var(--text); text-decoration: underline wavy currentColor; text-underline-offset: 3px; font-weight: 700; }
+.typing-record summary { cursor: pointer; }
+.typing-record .typing-metrics { margin-top: 12px; }
+.typing-record ol { margin: 8px 0 0; }
+.typing-record li + li { margin-top: 8px; }
+.typing-review-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.typing-capture-form textarea { min-height: 72px; }
+/* 2026-12-03：把铺满窗口的练习配置收为双栏，突出开始操作和两项准确率。 */
+.typing-page { width: min(100%, 1020px); margin-inline: auto; gap: 16px; container-type: inline-size; }
+.typing-home { display: grid; grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.typing-resume { grid-column: 1 / -1; }
+.typing-setup, .typing-overview { padding: clamp(16px, 2.4cqi, 24px); }
+.typing-setup .typing-config { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0; }
+.typing-setup .typing-config label { gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 570; }
+.typing-setup .typing-config :is(input, select) { min-height: 40px; font-size: .95rem; font-weight: 500; }
+.typing-options, .typing-start, .typing-overview-period, .typing-overview-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px;
+}
+.typing-options { padding-block: 15px; margin-block-start: 17px; border-top: 1px solid var(--border); }
+.typing-checkbox { display: inline-flex; align-items: center; gap: 7px; font-size: .88rem; }
+.typing-checkbox input { margin: 0; }
+.typing-start { justify-content: space-between; background: var(--surface-muted); padding: 9px 10px 9px 13px; border-radius: 8px; }
+.typing-start .muted, .typing-overview-period .muted, .typing-overview-actions { font-size: .84rem; }
+.typing-overview-period { justify-content: space-between; margin-block-end: 12px; }
+.typing-overview .typing-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0; }
+.typing-overview .typing-metrics > div { min-width: 0; padding: 7px 9px; }
+.typing-overview .typing-metrics > div:nth-child(-n + 2) { padding: 11px 10px; background: var(--surface-muted); border-radius: 8px; }
+.typing-overview .typing-metrics dt { font-size: .82rem; overflow-wrap: anywhere; }
+.typing-overview .typing-metrics dd { font-variant-numeric: tabular-nums; }
+.typing-overview .typing-metrics > div:nth-child(-n + 2) dd { font-size: 1.22rem; }
+.typing-overview-actions { margin-block-start: 12px; padding-block-start: 12px; border-top: 1px solid var(--border); }
+.typing-overview-actions .text-button { display: inline-flex; align-items: center; min-height: 32px; gap: 5px; }
+.typing-overview-actions > .muted { margin-inline-start: auto; }
+.typing-page .typing-exercise { width: min(100%, 720px); justify-self: center; }
+.typing-page .typing-exercise .typing-prompt { padding: 16px; border-radius: 8px; background: var(--surface-muted); }
+@container (max-width: 670px) {
+  .typing-home { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 340px) {
+  .typing-setup .typing-config { grid-template-columns: minmax(0, 1fr); }
+}
 /* 2026-11-20：大作文两组筛选按可用宽度换行，选中状态沿用应用主题。 */
 /* 2026-12-01：写作和口语题库共用横向筛选按钮组，数目贴在按钮行右侧。 */
 .filter-groups { display: grid; gap: 9px; margin-bottom: 16px; }
@@ -293,7 +353,9 @@ svg { flex: none; }
 /* 2026-12-01：AI 分析区沿用正文字体，标题、时间和操作固定在面板顶部。 */
 .writing-analysis-pane { font-family: inherit; }
 .writing-analysis { display: flex; flex-direction: column; gap: 8px; }
-.writing-analysis > .course-note-markdown { overflow: visible; font-size: .95rem; }
+/* .writing-analysis > .course-note-markdown { overflow: visible; font-size: .95rem; } */
+/* 2026-12-03：分析正文增加选区来源容器后沿用原字号和滚动样式。 */
+.writing-analysis > [data-typing-surface="analysis"] > .course-note-markdown { overflow: visible; font-size: .95rem; }
 .writing-analysis-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .writing-analysis .writing-analysis-heading h3 { margin: 0; }
 .writing-analysis-heading .writing-analysis-action { margin-inline-start: auto; }
@@ -479,6 +541,11 @@ tbody tr:hover { background: var(--surface-muted); }
 ::highlight(listening-transcript-text) { background-color: #ffe48e; color: #29313a; }
 /* 2026-11-28：听力解析沿用题面与原文的高亮样式。 */
 ::highlight(listening-explanation-text) { background-color: #ffe48e; color: #29313a; }
+/* 2026-12-03：写作高亮复用听力原文的配色。 */
+::highlight(writing-learning-text) { background-color: #ffe48e; color: #29313a; }
+/* 2026-12-03：生词沿用已有参考高亮的配色，与普通标记区分。 */
+::highlight(writing-vocabulary-text) { background-color: #ace8d5; color: #142537; }
+.writing-session > .listening-annotation-actions { margin-block: 0 8px; }
 
 .listening-review-options { grid-column: 1 / -1; font-size: .92em; opacity: .86; }
 .listening-mark-list, .teacher-mark, .teacher-evidence, .teacher-confirm {
@@ -1144,4 +1211,57 @@ tbody tr:hover { background: var(--surface-muted); }
   .diagnosis-layout { grid-template-columns: minmax(0, 1fr); }
   .diagnosis-scenes { flex-direction: row; flex-wrap: wrap; }
   .writing-diagnosis-list { height: 52vh; }
+}
+/* 2026-12-03：发音课程使用共用表面、按钮和主题色，仅补充课程圆环与目录排布。 */
+.pronunciation-page { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.pronunciation-page > .back-link { justify-self: start; margin-bottom: 0; }
+/* .pronunciation-heading { flex-wrap: wrap; gap: 8px; } */
+/* 2026-12-03：合并发音页面顶栏控件，窄窗口按需换行。 */
+.pronunciation-topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.pronunciation-toolbar, .pronunciation-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pronunciation-toolbar label { display: inline-flex; align-items: center; gap: 8px; }
+.pronunciation-toolbar select { max-width: min(18rem, 65vw); }
+/* .pronunciation-section h2 { margin-bottom: 8px; } */
+/* 2026-12-03：四字分区标题在课程卡片左侧逐字竖排。 */
+.pronunciation-section { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 12px; }
+.pronunciation-section h2 { display: block; margin: 0; writing-mode: vertical-rl; text-orientation: upright; white-space: nowrap; }
+.pronunciation-courses { display: grid; grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 6px; }
+.pronunciation-course {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 3px; text-align: center;
+  border-radius: 8px; color: var(--text);
+}
+.pronunciation-course:hover, .pronunciation-item:hover { background: var(--surface-muted); text-decoration: none; }
+.pronunciation-course-ring { position: relative; display: grid; place-items: center; width: 58px; aspect-ratio: 1; color: var(--link); }
+.pronunciation-course-ring svg { position: absolute; inset: 0; width: 100%; fill: none; stroke: var(--border); stroke-width: 3; }
+.pronunciation-course-ring .pronunciation-course-progress { stroke: var(--accent); transform: rotate(-90deg); transform-origin: center; }
+.pronunciation-course-ring > span {
+  display: grid; place-items: center; position: relative; width: 46px; aspect-ratio: 1;
+  border-radius: 50%; background: var(--accent-light); font-weight: 650; font-size: .86rem;
+}
+.pronunciation-workspace { display: grid; grid-template-columns: minmax(160px, 230px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.pronunciation-directory { padding: 9px; }
+.pronunciation-directory details + details { margin-top: 6px; }
+.pronunciation-directory summary { cursor: pointer; padding: 5px 7px; }
+.pronunciation-directory details > .muted { padding: 4px 10px; }
+.pronunciation-item { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 7px; color: var(--text); }
+.pronunciation-item[aria-current="page"] { background: var(--accent-light); color: var(--link); }
+.pronunciation-done { color: var(--accent); }
+.pronunciation-content, .pronunciation-exercise, .pronunciation-results { display: grid; gap: 10px; min-width: 0; }
+.pronunciation-exercise h2, .pronunciation-history h2 { margin-bottom: 0; }
+.pronunciation-reference { font-size: 1.3rem; font-weight: 650; overflow-wrap: anywhere; }
+.pronunciation-options { display: grid; gap: 6px; margin: 0; padding: 7px 12px; border: 1px solid var(--border); border-radius: 7px; }
+.pronunciation-options label, .pronunciation-checkbox { display: flex; align-items: center; gap: 8px; }
+.pronunciation-options input, .pronunciation-checkbox input { min-height: auto; width: auto; }
+.pronunciation-results { border-top: 1px solid var(--border); padding-top: 9px; }
+.pronunciation-pagination { justify-content: space-between; }
+.pronunciation-rule { display: grid; gap: 8px; margin-bottom: 8px; }
+.pronunciation-rule dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; margin: 0; }
+.pronunciation-rule dt { color: var(--muted); }
+.pronunciation-rule dd { margin: 0; }
+.pronunciation-capabilities { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-block: 5px; }
+.pronunciation-model-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.pronunciation-model-form h2, .pronunciation-model-form .table-actions { grid-column: 1 / -1; }
+.pronunciation-model-form label:not(.pronunciation-checkbox) { display: grid; gap: 4px; min-width: 0; }
+@media (max-width: 690px) {
+  .pronunciation-workspace, .pronunciation-model-form { grid-template-columns: minmax(0, 1fr); }
 }

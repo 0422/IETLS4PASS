@@ -10,6 +10,16 @@ use crate::store::{ai_models::load_text_model, Database};
 // 2026-11-22：每次调用从 Prompt 文档加载当前内容。
 use crate::store::prompts::{self, PromptDocuments, MODEL_TEST_PROMPT, SYSTEM_PROMPT};
 
+// 2026-12-03：同一次写作批改附带机器可读的拼写证据，兼容工作区内已复制或自定义的 Prompt。
+const WRITING_SPELLING_ADDENDUM: &str = concat!(
+    "\n\n正式评分与可见 Markdown 正文沿用上面的写作 Skill 和批改要求。可见正文完整结束后，",
+    "作为正文格式的唯一例外，另起一行输出 <!-- writing-spelling-errors -->，随后输出 JSON 数组。",
+    "逐词检查整篇作文，列出每一处可确认的拼写错误，附录不受正文代表案例数量限制。",
+    "每项包含字符串 wrong、correct、context。wrong 是作文中的实际错拼，correct 是同一词的正确拼写，",
+    "context 是逐字复制自原作文且含 wrong 的连续句子或片段。相同错拼的不同语境分别列出。",
+    "排除语法、词形、同义替换、措辞优化、大小写、标点及合法英美变体；没有可确认错误时输出 []。",
+);
+
 mod openai_compatible;
 // 2026-11-21：语音转写与文本模型调用分离。
 pub mod asr;
@@ -187,7 +197,12 @@ pub async fn generate_llm_text(
         return Err("教师 Prompt 由教师任务加载。".into());
     }
     let ids = std::iter::once(SYSTEM_PROMPT).chain(request.prompt_ids.iter().map(String::as_str));
-    let system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;
+    // let system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;
+    // 2026-12-03：仅原有写作单次分析附加证据输出，词表整理不经过此入口。
+    let mut system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;
+    if request.prompt_ids.iter().any(|id| id.as_str() == prompts::WRITING_COACH) {
+        system.push_str(WRITING_SPELLING_ADDENDUM);
+    }
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
     if !system.is_empty() {
         messages.push(TextMessage { role: TextRole::System, content: system });

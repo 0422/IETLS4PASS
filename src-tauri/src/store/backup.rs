@@ -239,10 +239,19 @@ fn validate_document(document: &Document) -> CommandResult<()> {
         // 2026-12-01：写作草稿和 AI 批改同样按字段校验后恢复。
         "writing-drafts" => super::valid_writing_draft(document),
         "writing-analyses" => super::valid_writing_analysis(document),
+        // 2026-12-03：恢复时保留写作高亮的文本范围与出处。
+        "writing-highlights" => super::valid_writing_highlights(value),
         // 2026-12-02：写作诊断的汇总报告随工作区备份迁移。
         "writing-diagnoses" => super::valid_writing_diagnosis(document),
+        // 2026-12-03：备份和恢复校验打字记录中的题目快照和当前进度。
+        name if super::typing::is_collection(name) => super::typing::valid_document(document),
         // 2026-11-21：恢复口语录音时校验附件格式。
         super::speaking::AUDIO_COLLECTION => super::speaking::valid_audio(value),
+        // 2026-12-03：核对发音录音和作答资料后再允许备份恢复。
+        super::pronunciation::AUDIO => value["wav"].as_str().is_some_and(|wav| super::speaking::recording_bytes(wav).is_ok()),
+        super::pronunciation::ATTEMPTS => value["id"].as_str() == Some(document.id.as_str())
+            && value["exerciseId"].as_str().is_some_and(|id| key(id).is_ok()) && value["createdAt"].is_string()
+            && (value["audioId"].is_null() || value["audioId"].as_str().is_some_and(|id| key(id).is_ok())),
         // 2026-11-29：恢复备份时核对口语分析结果与文档标识。
         "speaking-analyses" => super::speaking::valid_analysis(value) && value["id"].as_str() == Some(document.id.as_str()),
         // 2026-11-28：题面和精听高亮按文字范围数组保存。

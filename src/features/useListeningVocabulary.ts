@@ -2,9 +2,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { collectListeningCandidates, mergeListeningWords, readListeningVocabulary, saveListeningVocabulary } from "../domain/listeningVocabulary";
-import type { ListeningDictionary, ListeningVocabularyStore } from "../domain/listeningVocabulary";
+// import type { ListeningDictionary, ListeningVocabularyStore } from "../domain/listeningVocabulary";
+// 2026-12-03：词典查询由听力和写作词表共享。
+import type { ListeningVocabularyStore } from "../domain/listeningVocabulary";
+// import type { PassageHighlight } from "../domain/types";
+// 2026-12-03：本地高亮可独立于 AI 报告进入词表。
 import type { PassageHighlight } from "../domain/types";
-import { vocabularyMedia } from "../services/banks";
+// import { vocabularyMedia } from "../services/banks";
+import { useVocabularyDictionary } from "./useVocabularyDictionary";
+// import { desktop, desktopAvailable, documentsKey } from "../services/desktop";
 import { desktop, desktopAvailable, documentsKey } from "../services/desktop";
 import { useFolderBankSync } from "../services/folderBanks";
 import { useListeningDiagnosis } from "./aiTeacher/useListeningDiagnosis";
@@ -16,7 +22,7 @@ export function useListeningVocabulary(enabled: boolean) {
   const highlights = useQuery({ queryKey: documentsKey("listening-highlights"),
     queryFn: () => desktop.documents<PassageHighlight[]>("listening-highlights"),
     enabled: enabled && desktopAvailable() });
-  const dictionary = useQuery({
+  /* const dictionary = useQuery({
     queryKey: ["training-ecdict"],
     queryFn: async () => {
       const response = await fetch(vocabularyMedia("ecdict.json"));
@@ -25,32 +31,54 @@ export function useListeningVocabulary(enabled: boolean) {
     },
     staleTime: Infinity,
     enabled: enabled && desktopAvailable(),
-  });
+  }); */
+  // 2026-12-03：读取同一份本地 ECDICT 词典。
+  const dictionary = useVocabularyDictionary(enabled);
   const [store, setStore] = useState<ListeningVocabularyStore>(readListeningVocabulary);
-  const auto = useRef(false);
+  // const auto = useRef(false);
+  // 2026-12-03：放开已存在词表的自动整理，同时跳过已处理过的候选快照。
+  const auto = useRef<string>();
+  const candidates = enabled ? collectListeningCandidates(diagnosis.entries, highlights.data ?? [], dictionary.data ?? {},
+    diagnosis.listening, new Map(diagnosis.rows.map((row) => [row.id, row.title]))) : [];
+  const candidateKey = JSON.stringify(candidates);
 
   const refresh = useCallback(() => {
     const now = new Date().toISOString();
-    const candidates = collectListeningCandidates(diagnosis.entries, highlights.data ?? [], dictionary.data ?? {});
-    const merged = candidates.length ? mergeListeningWords(store.words, candidates, now).words : store.words;
+    // const candidates = collectListeningCandidates(diagnosis.entries, highlights.data ?? [], dictionary.data ?? {});
+    // const merged = candidates.length ? mergeListeningWords(store.words, candidates, now).words : store.words;
+    // 2026-12-03：刷新只合并读取到的本地数据，不派发批改或分析请求。
+    const previous = readListeningVocabulary();
+    const words = previous.words.length ? previous.words : store.words;
+    const merged = candidates.length ? mergeListeningWords(words, candidates, now).words : words;
     const next = { words: merged, refreshedAt: now };
     setStore(next);
     saveListeningVocabulary(next);
-  }, [diagnosis.entries, highlights.data, dictionary.data, store.words]);
+  // }, [diagnosis.entries, highlights.data, dictionary.data, store.words]);
+  }, [candidates, store.words]);
 
   // 2026-12-01：首次进入空词表时自动整理一次，之后由工具栏手动刷新。
-  useEffect(() => {
+  /* useEffect(() => {
     if (!enabled || auto.current || store.words.length || !diagnosis.entries.length
       || highlights.isLoading || dictionary.isLoading) return;
     auto.current = true;
     refresh();
-  }, [enabled, diagnosis.entries.length, highlights.isLoading, dictionary.isLoading, store.words.length, refresh]);
+  }, [enabled, diagnosis.entries.length, highlights.isLoading, dictionary.isLoading, store.words.length, refresh]); */
+  // 2026-12-03：仅等待本地标注、听力记录和词典；新标注或已存报告可各自补充词表。
+  useEffect(() => {
+    if (!enabled || !candidates.length || auto.current === candidateKey
+      || highlights.isLoading || diagnosis.recordsLoading || dictionary.isLoading) return;
+    auto.current = candidateKey;
+    refresh();
+  }, [enabled, candidates.length, candidateKey, highlights.isLoading, diagnosis.recordsLoading, dictionary.isLoading, refresh]);
 
   return {
     words: store.words,
     refreshedAt: store.refreshedAt,
     refresh,
-    isLoading: diagnosis.isLoading || highlights.isLoading || dictionary.isLoading,
-    error: diagnosis.error ?? highlights.error ?? dictionary.error,
+    // isLoading: diagnosis.isLoading || highlights.isLoading || dictionary.isLoading,
+    // error: diagnosis.error ?? highlights.error ?? dictionary.error,
+    // 2026-12-03：报告读取失败不阻断本地生词词表。
+    isLoading: diagnosis.recordsLoading || highlights.isLoading || dictionary.isLoading,
+    error: highlights.error ?? diagnosis.recordsError ?? (store.words.length ? undefined : dictionary.error),
   };
 }

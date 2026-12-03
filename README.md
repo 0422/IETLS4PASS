@@ -125,7 +125,13 @@ data/models/kokoro/
 
 ![系统设置的外观、资源目录和备份入口](docs/screenshots/settings.jpg)
 
-季度口语练习、发音纠正、打字练习和风土人情目前为预留入口。
+<!-- 季度口语练习、发音纠正、打字练习和风土人情目前为预留入口。 -->
+<!-- 2026-12-03：记录发音训练大厅和第一阶段的评估服务接入方式。 -->
+发音纠正提供训练大厅、专项练习、知识库和练习记录。当前素材覆盖元音辨析、单词重音和弱读，其余课程入口随素材扩充启用。模型可在「设置 → 发音评估模型」配置，并在大厅切换。未接入服务时可离线练习。
+
+通用评估服务接受 `GET /health` 和 `POST /assess`。连接测试读取 `schemaVersion: 1` 以及 `capabilities`，能力值为 `supported`、`unsupported` 或 `unverified`。评估请求和结果字段见 [桌面评估接口](src-tauri/src/store/pronunciation.rs) 及 [统一结果类型](src/domain/pronunciation.ts)。配置后的 Speechace 和 Calliphon 条目需等待专用适配器接入。
+
+季度口语练习、打字练习和风土人情目前为预留入口。
 
 ## 本机数据与 Git
 

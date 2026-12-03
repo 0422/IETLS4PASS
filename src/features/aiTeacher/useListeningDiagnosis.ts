@@ -47,6 +47,10 @@ export function useListeningDiagnosis(enabled = true) {
   return {
     entries,
     listening,
+    // 2026-12-03：词表用本地题库标题标识不依赖报告的原文高亮。
+    rows,
+    recordsLoading: records.isLoading,
+    recordsError: records.error,
     isLoading: records.isLoading || states.isLoading || documents.isLoading || overviews.some((query) => query.isLoading),
     error: records.error ?? states.error ?? documents.error ?? overviews.find((query) => query.error)?.error,
   };

@@ -89,7 +89,9 @@ export function WritingPractice() {
 
   // 2026-11-21：切换题目视图时保留列表类别，返回时恢复所选筛选条件。
   const listSearch = new URLSearchParams(search);
-  for (const key of ["question", "folder", "mode"]) listSearch.delete(key);
+  // for (const key of ["question", "folder", "mode"]) listSearch.delete(key);
+  // 2026-12-03：离开词汇出处指向的题目时清除提交定位。
+  for (const key of ["question", "folder", "mode", "submission"]) listSearch.delete(key);
   const link = (id: string, file: string, mode?: "model" | "history") => {
     const next = new URLSearchParams(listSearch);
     next.set("folder", id);

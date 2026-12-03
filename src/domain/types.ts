@@ -154,6 +154,9 @@ export interface ReadingAnnotations {
 export interface Word {
   word: string;
   meaning: string;
+  // 2026-12-03：词表可提供看义拼写的词性与已知合法拼写。
+  partOfSpeech?: string;
+  acceptedSpellings?: string[];
   example?: string;
   phonetic?: string;
   // 2026-11-20：保留内置词条的词频，也允许在本机补录。

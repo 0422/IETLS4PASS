@@ -72,6 +72,8 @@ fn main() {
             app.manage(store::notes::CourseNotes::default());
             // 2026-11-22：Prompt 文档的编辑和模型读取共享本机文件锁。
             app.manage(store::prompts::PromptDocuments::default());
+            // 2026-12-03：统一管理发音评估中的并发请求和取消。
+            app.manage(store::pronunciation::PronunciationAssessmentService::default());
             app.manage(ai_teacher::commands::Teacher::default());
             ai_teacher::commands::start_worker(app.handle().clone());
             // 2026-11-20：先调整高度和顶部位置再显示主窗口，检测失败时仍正常启动。
@@ -108,6 +110,16 @@ fn main() {
             llm::generate_llm_text,
             // 2026-11-21：口语问答独立保存，录音交给配置的语音转写服务。
             llm::asr::transcribe_speaking_audio,
+            // 2026-12-03：发音模型配置、评估和练习存储独立于口语转写。
+            store::pronunciation::pronunciation_settings,
+            store::pronunciation::save_pronunciation_model,
+            store::pronunciation::delete_pronunciation_model,
+            store::pronunciation::select_pronunciation_model,
+            store::pronunciation::test_pronunciation_model,
+            store::pronunciation::save_pronunciation_attempt,
+            store::pronunciation::read_pronunciation_audio,
+            store::pronunciation::assess_pronunciation,
+            store::pronunciation::cancel_pronunciation_assessment,
             store::speaking::save_speaking_session,
             // 2026-11-21：支持按需回放已经发送的作答录音。
             store::speaking::read_speaking_audio,
