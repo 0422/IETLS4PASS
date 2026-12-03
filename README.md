@@ -1,12 +1,10 @@
 <!-- 2026-11-23：按当前桌面功能和源码仓库的资源边界编写项目介绍。 -->
 # IETLS4PASS
 
-IETLS4PASS 是一个 Windows 雅思练习桌面应用。使用本地题库练习听、说、读、写，在同一个工作区查看学习进度、保存练习记录和整理笔记。
+<!-- 2026-12-03：更新项目简介和功能导航，方便初次使用者了解练习范围。 -->
+IETLS4PASS 是一款以本地题库为基础的 Windows 雅思备考应用，覆盖听、说、读、写四科练习，并提供逐句精听、AI 口语陪练与写作批改、发音训练和错词复练。练习记录保存在本机，可随时续做、复盘和查看学习进度。
 
-## 技术栈
-
-- 前端使用 React 18、TypeScript、Vite 6、Tailwind CSS 4、React Router 6、TanStack Query 5 和 Lucide。
-- 桌面端使用 Tauri 2、Rust、SQLite 和 Reqwest。口语考官使用 OpenAI 兼容的文本接口，本地播报使用 Kokoro 和 ONNX Runtime Web。
+[安装与运行](#安装与运行) · [准备题库和本地资源](#准备题库和本地资源) · [配置 AI](#配置-ai) · [功能模块](#功能模块)
 
 ## 安装与运行
 
@@ -22,7 +20,8 @@ pnpm tauri dev
 
 `pnpm tauri dev` 会启动桌面窗口和 `127.0.0.1:1422` 的前端开发服务。`pnpm dev` 用于浏览器预览。题库目录管理、SQLite 保存和 AI 调用在桌面版使用。
 
-生成 Windows 安装程序可执行 `pnpm tauri build`。NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`。构建无需自备题库或 Kokoro 模型文件。构建时已准备的阅读和词汇目录，以及完整的 Kokoro 模型，可随应用打包。只取单文件 exe 可用 `pnpm tauri build --no-bundle`；发布流程细节与 iPhone 端移植的约束、改造清单见 [打包与 iOS 运行](docs/packaging-and-ios.md)。
+<!-- 2026-12-03：将随源码克隆不可用的本机文档链接改为可选路径说明。 -->
+生成 Windows 安装程序可执行 `pnpm tauri build`。NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`。构建无需自备题库或 Kokoro 模型文件。构建时已准备的阅读和词汇目录，以及完整的 Kokoro 模型，可随应用打包。只取单文件 exe 可用 `pnpm tauri build --no-bundle`。持有本机文档时，可在 `docs/packaging-and-ios.md` 查看发布流程和 iOS 移植说明。
 
 ## 准备题库和本地资源
 
@@ -35,10 +34,11 @@ Git 仓库中的 `data/` 和 `resource/` 仅保留目录占位。把已整理的
 | 口语 | `data/speaking/` | 按 Part 1、2、3 保存 UTF-8 JSON。使用 `ietls4pass-speaking-v1` 格式，每个话题填写 ID、分类、标题，以及问题列表或 Part 2 题卡。 |
 | 写作 | `data/writing/` | 在 `Task 1/` 和 `Task 2/` 的分类子目录放题目 JSON。`meta` 提供题号、Task 和分类，`prompt` 提供题面与题图引用，`modelAnswer` 可提供范文。题图保留原有相对路径。 |
 | 词汇 | `data/vocabulary/` | IELTS 核心词表、538 考点词、AWL 和阅读词典分别使用 `ielts_core.json`、`ielts_538.json`、`awl.json` 和 `ecdict.json`。 |
-| 9988 答案词 | `data/answer-words/` | 根目录放 `index.json`，`format` 为 `ietls4pass-answer-words-v1`，配合 `units/`、`categories/`、`chapters.json` 与 `audio/`。用 `resource/9988听力答案词/scripts/fetch-9988.mjs` 从本人官网账号导入。 |
+| 9988 答案词 | `data/answer-words/` | 根目录放 `index.json`，`format` 为 `ietls4pass-answer-words-v1`，配合 `units/`、`categories/`、`chapters.json` 与 `audio/`。已有本机导入脚本时，可用 `resource/9988听力答案词/scripts/fetch-9988.mjs` 从本人官网账号导入。 |
 | 本机文档 | `data/notes/`、`data/prompts/` | 备忘录和 Prompt 使用 UTF-8 Markdown，可在软件内查看、编辑和保存。 |
 
-各格式的字段与示例见 [数据契约](docs/data-contracts.md)。已有上游阅读源目录时，可运行 `pnpm banks:convert "D:\path\to\IELTS-practice-main"` 生成 `data/reading/`。
+<!-- 2026-12-03：说明数据契约与 9988 导入脚本的本机资源边界。 -->
+题库格式见上表，持有本机文档时可在 `docs/data-contracts.md` 查阅字段与示例。9988 导入脚本和这份数据契约均在 Git 忽略范围内。已有上游阅读源目录时，可运行 `pnpm banks:convert "D:\path\to\IELTS-practice-main"` 生成 `data/reading/`。
 
 安装版默认在程序同目录的 `data/` 查找题库、词表和模型。备忘录与 Prompt 默认存放在 `%APPDATA%\dev.ietls4pass.desktop\data\` 的对应子目录。资源目录设置可覆盖这些默认位置。
 
@@ -80,6 +80,9 @@ data/models/kokoro/
 按 Part 浏览话题，使用 AI 考官问答。列表按话题显示练习状态（未练习 / 进行中 / 已练习 N 次），操作列对应开始练习、继续练习或再练一次。支持 Part 2 题卡和准备计时、文本或语音作答、会话保存和录音回放。Part 1 不计时，答满默认 4 轮后不自动结束，可继续提问或结束；Part 2、3 可选择严格计时（按 Part 时长到点自动结束）或练习模式（两倍时长兜底、按轮数结束）。题目内容始终展开；结束练习后对话区显示全部考官文本并自动生成本轮 AI 分析（逐轮问题、改进方向和示例回答）；点「再练一轮」继续同一话题后，新的分析会对照之前几次给出本轮改进效果，并可用「对比多次练习」生成整体进步对比。
 
 ![口语题库的 Part 切换、分类和话题列表](docs/screenshots/speaking.jpg)
+
+<!-- 2026-12-03：说明季度口语入口已接入口语题库。 -->
+季度口语入口会打开口语题库的「季度新题」视图，题目随本地季度题库提供。
 
 ### 写作题库
 
@@ -125,13 +128,26 @@ data/models/kokoro/
 
 ![系统设置的外观、资源目录和备份入口](docs/screenshots/settings.jpg)
 
-<!-- 季度口语练习、发音纠正、打字练习和风土人情目前为预留入口。 -->
+<!-- 2026-12-03：将已上线的发音纠正列为独立功能模块。 -->
+### 发音纠正
+
 <!-- 2026-12-03：记录发音训练大厅和第一阶段的评估服务接入方式。 -->
 发音纠正提供训练大厅、专项练习、知识库和练习记录。当前素材覆盖元音辨析、单词重音和弱读，其余课程入口随素材扩充启用。模型可在「设置 → 发音评估模型」配置，并在大厅切换。未接入服务时可离线练习。
 
 通用评估服务接受 `GET /health` 和 `POST /assess`。连接测试读取 `schemaVersion: 1` 以及 `capabilities`，能力值为 `supported`、`unsupported` 或 `unverified`。评估请求和结果字段见 [桌面评估接口](src-tauri/src/store/pronunciation.rs) 及 [统一结果类型](src/domain/pronunciation.ts)。配置后的 Speechace 和 Calliphon 条目需等待专用适配器接入。
 
-季度口语练习、打字练习和风土人情目前为预留入口。
+<!-- 2026-12-03：补充已上线的打字练习及本机记录。 -->
+### 打字练习
+
+支持看词跟打和看义拼写。可使用词汇表、写作收录词汇、写作拼写错词开展练习，也可复练打字易错词。练习记录保存在本机，可查看首答正确率，也可选择记录输入速度。
+
+「入乡随俗」目前为预留入口。
+
+<!-- 2026-12-03：将技术栈移到功能说明之后，优先呈现使用信息。 -->
+## 技术栈
+
+- 前端使用 React 18、TypeScript、Vite 6、Tailwind CSS 4、React Router 6、TanStack Query 5 和 Lucide。
+- 桌面端使用 Tauri 2、Rust、SQLite 和 Reqwest。口语考官使用 OpenAI 兼容的文本接口，本地播报使用 Kokoro 和 ONNX Runtime Web。
 
 ## 本机数据与 Git
 
