@@ -256,9 +256,9 @@ svg { flex: none; }
 .typing-config label, .typing-capture-form label { display: grid; gap: 4px; min-width: 0; }
 .typing-config .typing-checkbox { display: flex; align-items: center; gap: 6px; }
 .typing-config input:not([type="checkbox"]), .typing-config select, .typing-capture-form :is(input, select, textarea) { width: 100%; }
-.typing-exercise { max-width: 760px; }
+/* .typing-exercise { max-width: 760px; } */
 .typing-exercise > .button { justify-self: start; }
-.typing-exercise input { width: 100%; }
+/* .typing-exercise input { width: 100%; } */
 .typing-prompt, .typing-prompt p, .typing-feedback p, .typing-review-row p { margin: 0; }
 .typing-prompt { font-size: 1.15rem; overflow-wrap: anywhere; }
 .typing-prompt .muted { margin-top: 4px; }
@@ -276,6 +276,8 @@ svg { flex: none; }
 .typing-home { display: grid; grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr); align-items: start; gap: 16px; }
 .typing-resume { grid-column: 1 / -1; }
 .typing-setup, .typing-overview { padding: clamp(16px, 2.4cqi, 24px); }
+/* 2026-12-08：配置和统计在同一行时填满行高，让两张卡片底边对齐。 */
+.typing-home > :is(.typing-setup, .typing-overview) { align-self: stretch; }
 .typing-setup .typing-config { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0; }
 .typing-setup .typing-config label { gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 570; }
 .typing-setup .typing-config :is(input, select) { min-height: 40px; font-size: .95rem; font-weight: 500; }
@@ -297,8 +299,37 @@ svg { flex: none; }
 .typing-overview-actions { margin-block-start: 12px; padding-block-start: 12px; border-top: 1px solid var(--border); }
 .typing-overview-actions .text-button { display: inline-flex; align-items: center; min-height: 32px; gap: 5px; }
 .typing-overview-actions > .muted { margin-inline-start: auto; }
-.typing-page .typing-exercise { width: min(100%, 720px); justify-self: center; }
-.typing-page .typing-exercise .typing-prompt { padding: 16px; border-radius: 8px; background: var(--surface-muted); }
+/* .typing-page .typing-exercise { width: min(100%, 720px); justify-self: center; } */
+/* .typing-page .typing-exercise .typing-prompt { padding: 16px; border-radius: 8px; background: var(--surface-muted); } */
+/* 2026-12-08：答题卡占满配置下方，集中展示字槽、发音、题意和进度。 */
+.typing-home > .typing-exercise { grid-column: 1 / -1; padding: clamp(16px, 2.4cqi, 24px); }
+.typing-exercise-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; color: var(--muted); }
+.typing-exercise form { justify-items: center; gap: 8px; padding-block: 8px; }
+.typing-spelling { display: flex; align-items: start; justify-content: center; gap: 8px; width: 100%; }
+.typing-slots { position: relative; min-width: 0; max-width: 100%; border-radius: 4px; }
+.typing-slots:has(input:not(:disabled)) { cursor: text; }
+.typing-slots:focus-within { outline: 2px solid var(--focus); outline-offset: 4px; }
+.typing-exercise .typing-slots input { position: absolute; inset-block-start: 0; inset-inline-start: 50%; width: 1px; height: 1px; opacity: 0; padding: 0; border: 0; pointer-events: none; }
+.typing-slot-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+.typing-slot {
+  display: grid; place-items: center; flex: 0 0 1.2em; height: 1.55em;
+  border-bottom: 3px solid var(--muted); font: 650 clamp(1.25rem, 3cqi, 1.75rem) / 1 monospace;
+  white-space: pre;
+}
+.typing-slots:focus-within .typing-slot[data-current] { color: var(--text); border-color: var(--focus); background: var(--accent-light); }
+.typing-speak { display: inline-grid; place-items: center; width: 36px; min-height: 36px; flex: none; border-radius: 6px; }
+.typing-speak:hover { background: var(--surface-muted); }
+.typing-phonetic { font-size: .95rem; overflow-wrap: anywhere; }
+.typing-exercise .typing-prompt { text-align: center; max-width: 100%; }
+.typing-exercise-actions { justify-content: center; font-size: .88rem; }
+.typing-progress {
+  justify-self: center; width: min(100%, 384px); height: 8px;
+  appearance: none; border: 0; border-radius: 999px; overflow: hidden;
+  background: var(--accent-light); color: var(--accent);
+}
+.typing-progress::-webkit-progress-bar { background: var(--accent-light); }
+.typing-progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+.typing-progress::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
 @container (max-width: 670px) {
   .typing-home { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1158,6 +1189,36 @@ tbody tr:hover { background: var(--surface-muted); }
 .speaking-message.user .speaking-voice-bar::before { inset-inline-start: auto; inset-inline-end: -4px; transform: rotate(225deg); }
 .speaking-voice-bar:hover, .speaking-voice-bar[data-playing] { --voice-background: var(--accent-light); color: var(--accent); }
 .speaking-voice-bar span { font-variant-numeric: tabular-nums; }
+/* 2026-12-08：左侧发音入口打开独立卡片，保留语音条原有尺寸和播放区域。 */
+.speaking-voice-row { display: flex; align-items: center; gap: 6px; }
+.speaking-voice-assessment, .speaking-pronunciation-close {
+  display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 8px;
+}
+.speaking-voice-assessment:hover, .speaking-pronunciation-close:hover { background: var(--surface-muted); color: var(--text); }
+.speaking-pronunciation-dialog { width: min(40rem, calc(100% - 2rem)); max-height: min(80vh, 44rem); padding: 20px; }
+.speaking-pronunciation-dialog > :not(:first-child) { margin-block-start: 14px; }
+.speaking-pronunciation-dialog h3 { margin-block-end: 6px; }
+.speaking-pronunciation-metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; margin: 0;
+}
+.speaking-pronunciation-metrics > div { min-width: 0; padding: 7px 9px; border-radius: 7px; background: var(--surface-muted); }
+.speaking-pronunciation-metrics dt { color: var(--muted); font-size: .85rem; }
+.speaking-pronunciation-metrics dd { margin: 1px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.speaking-pronunciation-transcript { white-space: pre-wrap; overflow-wrap: anywhere; }
+.speaking-pronunciation-words { display: grid; gap: 5px; }
+.speaking-pronunciation-words details { border: 1px solid var(--border); border-radius: 7px; background: var(--surface-muted); }
+.speaking-pronunciation-words summary { padding: 7px 9px; overflow-wrap: anywhere; }
+.speaking-pronunciation-words summary > span { margin-inline-start: 8px; color: var(--muted); }
+.speaking-pronunciation-words details[data-review] summary > span { color: var(--danger); }
+.speaking-pronunciation-word { display: grid; gap: 8px; padding: 0 9px 9px; }
+.speaking-pronunciation-word .text-button { display: inline-flex; align-items: center; gap: 4px; }
+.speaking-pronunciation-phones {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none;
+}
+.speaking-pronunciation-phones li { padding: 5px 8px; border-radius: 6px; background: var(--surface); }
+.speaking-pronunciation-phones small { display: block; }
+.speaking-pronunciation-issues { margin: 0; padding-inline-start: 1.3em; }
+.speaking-pronunciation-dialog section > .speaking-pronunciation-metrics { margin-block-start: 8px; }
 .speaking-voice-menu {
   position: fixed; z-index: 100; min-width: 126px; padding: 4px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 22px rgb(17 35 46 / 18%);

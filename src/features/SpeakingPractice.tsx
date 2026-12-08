@@ -30,6 +30,8 @@ import { createKokoroSpeech } from "../services/kokoroSpeech";
 import { formatClock } from "./reading/usePracticeClock";
 // 2026-11-21：对话语音条和原录音播放独立于作答表单。
 import { SpeakingMessages, useSpeakingPlayback } from "./SpeakingMessages";
+// 2026-12-08：发送语音后预取本机评估，弹窗复用同一条请求。
+import { speakingPronunciationQuery } from "./SpeakingPronunciationDialog";
 import { useSpeakingRecorder } from "./useSpeakingRecorder";
 import type { SpeakingAudio } from "./useSpeakingRecorder";
 
@@ -400,6 +402,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     const written = await persist(recordSpeakingAnswer(value, body, inputType, Date.now(), draft?.durationMs, draft?.id), recording);
     // 2026-11-21：确定保存成功后再清空输入和本次录音。
     if (mounted.current) { setInput(""); setVoiceDraft(undefined); }
+    // 2026-12-08：录音提交成功后后台评分，继续向考官请求下一题。
+    if (draft) void cache.prefetchQuery(speakingPronunciationQuery(written.id, draft.id));
     if (awaitingQuestion(written)) await ask(written);
   }
 
@@ -663,12 +667,20 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       <div className="speaking-main">
         <div className="speaking-transcript" ref={transcript} role="log" aria-label="口语练习记录" aria-live="polite">
           {/* 2026-11-21：考官通过右键控制文字，用户语音回答同时显示录音和文字。 */}
-          {session && <SpeakingMessages key={session.id} messages={showMessages} finished={finished} hasVoice={hasVoice}
+          {/* {session && <SpeakingMessages key={session.id} messages={showMessages} finished={finished} hasVoice={hasVoice}
             canPlay={recorder.state === "idle"} playingQuestion={playingQuestion} playingAudio={recordedAudio.playing}
             onQuestion={play} onAudio={(audioId) => {
               stopVoice();
               previewAudio.current?.pause();
               void recordedAudio.play(session.id, audioId);
+            }} />} */}
+          {/* 2026-12-08：对话语音条与发音卡片共用原录音及其片段播放。 */}
+          {session && <SpeakingMessages key={session.id} sessionId={session.id} messages={showMessages} finished={finished} hasVoice={hasVoice}
+            canPlay={recorder.state === "idle"} playingQuestion={playingQuestion} playingAudio={recordedAudio.playing}
+            onQuestion={play} onStopAudio={recordedAudio.stop} onAudio={(audioId, interval) => {
+              stopVoice();
+              previewAudio.current?.pause();
+              void recordedAudio.play(session.id, audioId, interval);
             }} />}
           {operation && <p className="muted" role="status">{operation}</p>}
         </div>

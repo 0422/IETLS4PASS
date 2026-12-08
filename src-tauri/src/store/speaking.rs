@@ -8,7 +8,9 @@ use tauri::{ipc::Response, State};
 
 use super::{key, message, reading::{document, write_document}, CommandResult, Database};
 
-const COLLECTION: &str = "speaking-sessions";
+// const COLLECTION: &str = "speaking-sessions";
+// 2026-12-08：本机发音服务从已保存会话读取这条录音对应的确认转写。
+pub(super) const COLLECTION: &str = "speaking-sessions";
 // 2026-11-21：语音附件单独存储，读取会话列表时不加载录音。
 pub(super) const AUDIO_COLLECTION: &str = "speaking-audio";
 const MAX_WAV_BYTES: usize = 44 + 120 * 16_000 * 2;
@@ -32,6 +34,8 @@ pub(super) fn recording_bytes(encoded: &str) -> CommandResult<Vec<u8>> {
 pub(super) fn valid_audio(value: &Value) -> bool {
     value["sessionId"].as_str().is_some_and(|id| key(id).is_ok())
         && value["wav"].as_str().is_some_and(|wav| recording_bytes(wav).is_ok())
+        // 2026-12-08：恢复带发音结果的录音时验证其结构，旧录音继续兼容。
+        && (value["pronunciation"].is_null() || super::speaking_pronunciation::valid_result(&value["pronunciation"]))
 }
 
 pub(super) fn references_audio(connection: &Connection, session_id: &str, audio_id: &str) -> CommandResult<bool> {

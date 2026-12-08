@@ -81,6 +81,21 @@ data/models/kokoro/
 
 ![口语题库的 Part 切换、分类和话题列表](docs/screenshots/speaking.jpg)
 
+<!-- 2026-12-08：记录考官对话发音卡片及其本机运行环境的准备方式。 -->
+语音回答发送后，应用用已确认的转写在本机进行 Pronunciada 发音评估。点击自己语音条左侧的图标，可查看评分、逐词音素和录音质量，也可以回听单词片段。
+
+<!-- Windows 开发环境首次配置时，在仓库根目录通过 uv 建立独立的 Python 运行环境。应用在首次评估时自动启动它，模型放在同一目录的 `model-cache` 下。 -->
+<!-- 2026-12-08：将后台启动提前到首次打开口语页。 -->
+Windows 开发环境首次配置时，在仓库根目录通过 uv 建立独立的 Python 运行环境。首次进入口语模块时，应用会在后台启动服务并加载 `model-cache` 下已有的模型。首次评分会下载缺失的模型。
+
+```powershell
+$pronunciadaRoot = Join-Path (Get-Location) 'third_party\pronunciada'
+$env:UV_PYTHON_INSTALL_DIR = Join-Path $pronunciadaRoot 'python'
+$env:UV_CACHE_DIR = Join-Path $pronunciadaRoot 'uv-cache'
+uv venv --python 3.12 --managed-python (Join-Path $pronunciadaRoot 'runtime')
+uv pip install --python (Join-Path $pronunciadaRoot 'runtime\Scripts\python.exe') 'pronunciada==1.3.0'
+```
+
 <!-- 2026-12-03：说明季度口语入口已接入口语题库。 -->
 季度口语入口会打开口语题库的「季度新题」视图，题目随本地季度题库提供。
 

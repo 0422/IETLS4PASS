@@ -76,6 +76,8 @@ fn main() {
             app.manage(store::prompts::PromptDocuments::default());
             // 2026-12-03：统一管理发音评估中的并发请求和取消。
             app.manage(store::pronunciation::PronunciationAssessmentService::default());
+            // 2026-12-08：注册口语评估状态，由口语页面触发后台启动。
+            app.manage(store::speaking_pronunciation::SpeakingPronunciation::default());
             app.manage(ai_teacher::commands::Teacher::default());
             ai_teacher::commands::start_worker(app.handle().clone());
             // 2026-11-20：先调整高度和顶部位置再显示主窗口，检测失败时仍正常启动。
@@ -135,6 +137,10 @@ fn main() {
             store::speaking::save_speaking_session,
             // 2026-11-21：支持按需回放已经发送的作答录音。
             store::speaking::read_speaking_audio,
+            // 2026-12-08：首次进入口语后，提前准备本机发音服务。
+            store::speaking_pronunciation::prepare_speaking_pronunciation,
+            // 2026-12-08：按已保存的口语录音执行本机发音评估。
+            store::speaking_pronunciation::assess_speaking_reply,
             // 2026-11-23：注册单篇阅读恢复、中断和复习反馈命令。
             store::reading::open_reading_draft,
             store::reading::save_reading_draft,

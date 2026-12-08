@@ -26,6 +26,8 @@ pub mod notes;
 pub mod prompts;
 // 2026-11-21：口语对话存档加入工作区备份和查询范围。
 pub mod speaking;
+// 2026-12-08：口语回答的本机发音评估复用已归档录音。
+pub mod speaking_pronunciation;
 // 2026-12-03：在现有文档存储上增加发音练习和独立模型配置。
 pub mod pronunciation;
 mod pronunciation_secret;

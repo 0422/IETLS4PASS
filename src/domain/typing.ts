@@ -25,6 +25,8 @@ export type TypingOrigin = VocabularyOrigin;
 export interface TypingWord {
   target: string;
   meaning?: string;
+  // 2026-12-08：题目快照可携带词条音标，旧轮次也能照常读取。
+  phonetic?: string;
   partOfSpeech?: string;
   context?: string;
   acceptedSpellings?: string[];
@@ -90,6 +92,8 @@ export function mergeTypingWords(words: readonly TypingWord[]) {
     merged.set(key, previous ? {
       ...previous,
       meaning: previous.meaning || word.meaning,
+      // 2026-12-08：多个来源合并同一词时保留可用音标。
+      phonetic: previous.phonetic || word.phonetic,
       partOfSpeech: previous.partOfSpeech || word.partOfSpeech,
       context: previous.context || word.context,
       acceptedSpellings: [...new Set([...(previous.acceptedSpellings ?? []), ...(word.acceptedSpellings ?? [])])],

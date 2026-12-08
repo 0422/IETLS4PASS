@@ -19,6 +19,9 @@ IELTS-practice-main/
 # 2026-12-01：编号调整前后的听力副本只留本机，避免音频和图片进入仓库。
 /.data-backup/
 
+# 2026-12-08：Pronunciada 的本机运行环境、模型和下载缓存放在同一目录。
+/third_party/pronunciada/
+
 # 2026-12-01：设计、审计和验收文档只留本机，不随仓库上传。
 # 2026-12-02：docs/screenshots 及其中的图片放开，随仓库上传（README 引用）。
 /docs/*

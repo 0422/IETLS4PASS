@@ -3,7 +3,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-11-28：季度新题沿用原口语练习的空状态图标。
 import { MessagesSquare } from "lucide-react";
-import { useMemo } from "react";
+// import { useMemo } from "react";
+// 2026-12-08：只在进入口语模块时向桌面后台请求准备发音服务。
+import { useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { mergeSpeakingTopics, parseSpeakingFile, speakingParts, speakingTopicId } from "../domain/speaking";
 import type { SpeakingPart, SpeakingTopic } from "../domain/speaking";
@@ -68,6 +70,10 @@ function speakingLink(part: SpeakingPart, category = "", topic = "") {
 
 export function SpeakingBank() {
   const [search, setSearch] = useSearchParams();
+  // 2026-12-08：后台启动失败时仍可浏览和练习，发音评估时可重试。
+  useEffect(() => {
+    if (desktopAvailable()) void desktop.prepareSpeakingPronunciation().catch(() => undefined);
+  }, []);
   // 2026-11-28：以查询参数区分季度新题，原有 Part 和话题链接继续进入历年真题。
   const seasonal = search.get("view") === "seasonal";
   const catalog = useSpeakingCatalog(!seasonal);

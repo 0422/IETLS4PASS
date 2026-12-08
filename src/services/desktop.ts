@@ -367,6 +367,11 @@ export const desktop = {
     session, expectedRevision: session.revision || null, recording: recording ?? null,
   }),
   speakingAudio: (sessionId: string, audioId: string) => call<ArrayBuffer>("read_speaking_audio", { sessionId, audioId }),
+  // 2026-12-08：口语页面可在用户录音前异步准备本机模型。
+  prepareSpeakingPronunciation: () => call<void>("prepare_speaking_pronunciation"),
+  // 2026-12-08：将原录音和确认转写交给本机发音引擎，或读取已保存的评估。
+  assessSpeakingReply: (sessionId: string, audioId: string) =>
+    call<import("../domain/speakingPronunciation").SpeakingPronunciationResult>("assess_speaking_reply", { sessionId, audioId }),
   transcribeSpeakingAudio: (audio: Uint8Array) => call<string>("transcribe_speaking_audio", audio),
   // 2026-11-21：课程笔记操作通过桌面文件接口完成。
   // listCourseNotes: () => call<CourseNoteEntry[]>("list_course_notes"),

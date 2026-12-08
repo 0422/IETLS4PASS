@@ -22,7 +22,9 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
 # 2026-11-28：教师任务复用锁定的运行时、时间、ID 和短数字表示。
-tokio = { version = "=1.54.1", features = ["time"] }
+# tokio = { version = "=1.54.1", features = ["time"] }
+# 2026-12-08：本机发音服务复用同一个模型并按录音排队。
+tokio = { version = "=1.54.1", features = ["time", "sync"] }
 time = { version = "=0.3.55", features = ["parsing", "formatting"] }
 uuid = { version = "=1.29.3", features = ["v4"] }
 ryu = "=1.0.23"

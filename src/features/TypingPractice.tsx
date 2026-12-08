@@ -1,7 +1,9 @@
 // 2026-12-03：打字大厅连接有效词表、本机轮次、按模式统计和错词复练。
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-12-03：主操作和记录入口沿用应用的线性图标。
-import { ArrowRight, ClipboardList, History } from "lucide-react";
+// import { ArrowRight, ClipboardList, History } from "lucide-react";
+// 2026-12-08：题面用扬声器按钮播放当前词。
+import { ArrowRight, ClipboardList, History, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { dateText } from "../domain/records";
@@ -82,6 +84,8 @@ function Exercise({ session, busy, onUpdate, onHome }: {
   const word = session.words[turn.wordIndex];
   const attempt = turn.attempts[0];
   const [typed, setTyped] = useState("");
+  // 2026-12-08：跟踪真实输入光标，让退格和方向键也能在字槽上反馈。
+  const [caret, setCaret] = useState(0);
   const started = useRef<number>();
   const backspaces = useRef(0);
   const composing = useRef(false);
@@ -89,6 +93,12 @@ function Exercise({ session, busy, onUpdate, onHome }: {
   const next = useRef<HTMLButtonElement>(null);
   const context = word.context || word.origins.find((origin) => origin.context)?.context;
   const baseNumber = session.turns.slice(0, session.cursor + 1).filter((item) => !item.repeat).length;
+  // 2026-12-08：按目标长度显示字槽，较长的变体或误输仍可完整输入和判分。
+  const letters = Array.from((attempt?.entered ?? typed).normalize("NFC"));
+  const slotCount = Math.max(Array.from(word.target.normalize("NFC")).length, letters.length);
+  const copy = session.config.mode === "copy";
+  const completed = session.turns.filter((item) => !item.repeat && (item.skipped || item.attempts.length)).length;
+  const canSpeak = "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
   useEffect(() => {
     if (busy) return;
     if (attempt) next.current?.focus();
@@ -100,7 +110,7 @@ function Exercise({ session, busy, onUpdate, onHome }: {
     const elapsed = started.current === undefined ? 0 : Math.round(performance.now() - started.current);
     onUpdate(submitTypingTurn(session, typed, elapsed, backspaces.current, new Date().toISOString()));
   }
-  return <section className="card typing-exercise">
+  /* return <section className="card typing-exercise">
     <div className="table-actions">
       <button type="button" className="button secondary" disabled={busy} onClick={onHome}>返回配置</button>
       <span>{modeLabels[session.config.mode]} · {baseNumber}/{session.words.length}{turn.repeat && " · 回练"}</span>
@@ -128,7 +138,67 @@ function Exercise({ session, busy, onUpdate, onHome }: {
         {session.config.mode === "meaning" && !turn.hinted && <button type="button" className="text-button" disabled={busy}
           onClick={() => onUpdate(hintTypingTurn(session))}>首字母提示</button>}
       </div>
-    </form> : <>
+    </form> : <> */
+  // 2026-12-08：主页面内使用字槽收集答案，题面下方展示音标、释义和本轮进度。
+  return <section className="card typing-exercise" aria-label="当前练习">
+    <div className="typing-exercise-header">
+      <span>{modeLabels[session.config.mode]} · {baseNumber}/{session.words.length}{turn.repeat && " · 回练"}</span>
+      <div className="table-actions">
+        <button type="button" className="text-button" disabled={busy} onClick={onHome}>暂停练习</button>
+        <button type="button" className="text-button" disabled={busy}
+          onClick={() => onUpdate({ ...session, finishedAt: new Date().toISOString() })}>结束本轮</button>
+      </div>
+    </div>
+    <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
+      <div className="typing-spelling">
+        <label className="typing-slots">
+          {!attempt && <input ref={input} lang="en" aria-label="输入拼写" aria-describedby="typing-question typing-keyboard"
+            value={typed} disabled={busy} maxLength={Math.max(240, word.target.length)} enterKeyHint="done"
+            autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+            onPaste={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()}
+            onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+            onSelect={(event) => {
+              const { value, selectionStart } = event.currentTarget;
+              setCaret(Array.from(value.slice(0, selectionStart ?? value.length).normalize("NFC")).length);
+            }}
+            onChange={(event) => {
+              const { value, selectionStart } = event.currentTarget;
+              if (started.current === undefined && value.length) started.current = performance.now();
+              setTyped(value);
+              setCaret(Array.from(value.slice(0, selectionStart ?? value.length).normalize("NFC")).length);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.nativeEvent.isComposing || composing.current || event.keyCode === 229 || event.repeat)) event.preventDefault();
+              if (event.key === "Backspace" && !event.nativeEvent.isComposing && !composing.current) backspaces.current++;
+            }} />}
+          <span className="typing-slot-row" aria-hidden="true" lang="en">
+            {Array.from({ length: slotCount }, (_, index) => <span className="typing-slot" key={index}
+              data-current={!attempt && index === caret ? "" : undefined}>{letters[index] ?? ""}</span>)}
+          </span>
+        </label>
+        {canSpeak && <button className="text-button typing-speak" type="button" aria-label="朗读当前词" title="朗读当前词" onClick={() => {
+          const speech = new SpeechSynthesisUtterance(word.target);
+          speech.lang = "en-GB";
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(speech);
+          if (!attempt && !busy) input.current?.focus();
+        }}><Volume2 size={22} aria-hidden="true" /></button>}
+      </div>
+      {word.phonetic && <p className="muted typing-phonetic" lang="en">{word.phonetic}</p>}
+      <div id="typing-question" className="typing-prompt">
+        {copy && <p lang="en">{word.target}</p>}
+        {word.meaning && <p>{copy ? word.meaning : maskedContext(word.meaning, word)}{word.partOfSpeech && <> <small className="muted">{word.partOfSpeech}</small></>}</p>}
+        {!copy && context && <p className="muted" lang="en">{maskedContext(context, word)}</p>}
+        {!copy && turn.hinted && <p className="muted" lang="en">{Array.from(word.target)[0]}…</p>}
+      </div>
+      {!attempt && <div className="table-actions typing-exercise-actions">
+        <span id="typing-keyboard" className="muted">Enter 提交</span>
+        <button type="button" className="text-button" disabled={busy} onClick={() => nextTurn(true)}>跳过</button>
+        {!copy && !turn.hinted && <button type="button" className="text-button" disabled={busy}
+          onClick={() => onUpdate(hintTypingTurn(session))}>首字母提示</button>}
+      </div>}
+    </form>
+    {attempt && <>
       <div className="typing-feedback" role="status">
         <strong>{attempt.outcome === "correct" ? "正确" : attempt.outcome === "target-mismatch" ? "目标词不匹配" : "与目标写法有差异"}</strong>
         {attempt.hinted && <span className="muted">已使用提示</span>}
@@ -146,6 +216,8 @@ function Exercise({ session, busy, onUpdate, onHome }: {
         if (event.key === "Enter" && event.repeat) event.preventDefault();
       }} onClick={() => nextTurn(false)}>下一题</button>
     </>}
+    {/* 2026-12-08：进度条按已作答或已跳过的原题计算，回练不挤占原题进度。 */}
+    <progress className="typing-progress" aria-label="本轮进度" value={completed} max={session.words.length} />
   </section>;
 }
 
@@ -204,6 +276,8 @@ export function TypingPractice() {
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt)), [saved.data]);
   const active = sessions.find((session) => !session.finishedAt);
   const viewed = sessions.find((session) => session.id === viewedId);
+  // 2026-12-08：练习进行中和配置共享主页面，暂停后只收起下方题面。
+  const exerciseSession = view === "exercise" && viewed && !viewed.finishedAt ? viewed : undefined;
   const modeSessions = sessions.filter((session) => session.config.mode === config.mode);
   // 2026-12-03：首页显示近一周当前模式的成绩，记录页仍可查看完整历史。
   const recentSessions = modeSessions.filter((session) => Date.parse(session.startedAt) >= Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -236,10 +310,14 @@ export function TypingPractice() {
   // 2026-12-03：首页和结果页的词表来源都读取最新有效词条，练习中的题目仍来自快照。
   const settingsForSource = view === "result" && viewed ? viewed.config : config;
   const sourceList = sourceVocabularyList(settingsForSource);
-  const vocabulary = useVocabularyEntries(sourceList ?? "ielts_core", Boolean(sourceList) && (view === "home" || view === "result"));
+  // const vocabulary = useVocabularyEntries(sourceList ?? "ielts_core", Boolean(sourceList) && (view === "home" || view === "result"));
+  // 2026-12-08：练习展开时仍显示配置及其可用题数。
+  const vocabulary = useVocabularyEntries(sourceList ?? "ielts_core", Boolean(sourceList) && (view === "home" || view === "exercise" || view === "result"));
   const core = useVocabularyEntries("ielts_core", settingsForSource.mode === "meaning" && sourceList !== "ielts_core" && view !== "exercise");
   const vocabularyWords = useMemo(() => sourceList ? vocabulary.available.map((entry): TypingWord => ({
     target: entry.word, meaning: entry.meaning, partOfSpeech: entry.partOfSpeech, context: entry.example,
+    // 2026-12-08：新轮次保存词条音标，供内嵌题面和后续复练显示。
+    phonetic: entry.phonetic,
     acceptedSpellings: entry.acceptedSpellings,
     origins: [{ kind: "vocabulary", label: vocabularyListLabels[sourceList], listId: sourceList, entryId: entry.id,
       context: entry.example ?? entry.listening?.context, createdAt: entry.listening?.firstSeen ?? entry.savedAt }, ...(entry.origins ?? [])],
@@ -283,8 +361,10 @@ export function TypingPractice() {
   return <div className="typing-page" aria-label="打字练习">
     {problem && <p className="notice danger" role="alert">{errorText(problem)}</p>}
     {!desktopAvailable() && <p className="notice" role="status">请在桌面应用中练习。</p>}
-    {view === "exercise" && viewed && !viewed.finishedAt ? <Exercise key={`${viewed.id}:${viewed.cursor}`} session={viewed}
-      busy={busy} onUpdate={update} onHome={returnHome} /> : view === "result" && viewed ? <>
+    {/* {view === "exercise" && viewed && !viewed.finishedAt ? <Exercise key={`${viewed.id}:${viewed.cursor}`} session={viewed}
+      busy={busy} onUpdate={update} onHome={returnHome} /> : view === "result" && viewed ? <> } */}
+    {/* 2026-12-08：答题不再替换主页面，记录与结算仍使用现有视图。 */}
+    {view === "result" && viewed ? <>
       <section className="card"><Summary sessions={[viewed]} />
         <div className="table-actions">
           <button type="button" className="button secondary" onClick={returnHome}>返回配置</button>
@@ -341,8 +421,11 @@ export function TypingPractice() {
       </section> */}
       {/* 2026-12-03：有进行中轮次时将恢复操作放在配置和统计之前。 */}
       {/* {active && <section className="card table-actions" aria-label="未完成练习"> */}
-      {active && <section className="card table-actions typing-resume" aria-label="未完成练习">
-        <span>{modeLabels[active.config.mode]} · 已完成 {active.turns.slice(0, active.cursor).filter((turn) => !turn.repeat).length}/{active.words.length} 题</span>
+      {/* {active && <section className="card table-actions typing-resume" aria-label="未完成练习">} */}
+      {/* 2026-12-08：题面收起时提供恢复操作，已答的当前题也计入进度。 */}
+      {active && !exerciseSession && <section className="card table-actions typing-resume" aria-label="未完成练习">
+        {/* <span>{modeLabels[active.config.mode]} · 已完成 {active.turns.slice(0, active.cursor).filter((turn) => !turn.repeat).length}/{active.words.length} 题</span> */}
+        <span>{modeLabels[active.config.mode]} · 已完成 {active.turns.filter((turn) => !turn.repeat && (turn.skipped || turn.attempts.length)).length}/{active.words.length} 题</span>
         <button type="button" className="button primary" disabled={disabled} onClick={() => { setViewedId(active.id); setView("exercise"); }}>继续练习</button>
         <button type="button" className="button secondary" disabled={disabled} onClick={() => update({ ...active, finishedAt: new Date().toISOString() })}>结束本轮</button>
       </section>}
@@ -401,6 +484,9 @@ export function TypingPractice() {
           <span className="muted">待巩固 {pending.length} 词</span>
         </div>
       </section>
+      {/* 2026-12-08：题面独占主页面双栏下方的一行。 */}
+      {exerciseSession && <Exercise key={`${exerciseSession.id}:${exerciseSession.cursor}`} session={exerciseSession}
+        busy={busy} onUpdate={update} onHome={returnHome} />}
     </section>}
   </div>;
 }
