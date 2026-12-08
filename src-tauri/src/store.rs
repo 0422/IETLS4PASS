@@ -114,6 +114,8 @@ impl Database {
             migration.execute_batch(crate::ai_teacher::MIGRATION)?;
             migration.pragma_update(None, "user_version", 10)?;
         }
+        // 2026-12-08：独立初始化助手表，保留教师功能原有的条件迁移。
+        migration.execute_batch(include_str!("../migrations/011_assistant.sql"))?;
         migration.commit()?;
         // 2026-11-19：应用初始化成功后提供正常 SQLite 连接。
         Ok(Self(Some(Mutex::new(connection))))
@@ -343,7 +345,9 @@ fn read_records_with_legacy(connection: &Connection) -> CommandResult<(Vec<Value
     Ok((records, discarded))
 }
 
-fn read_records(connection: &Connection) -> CommandResult<Vec<Value>> {
+// fn read_records(connection: &Connection) -> CommandResult<Vec<Value>> {
+// 2026-12-08：助手的同题查询沿用正式成绩与旧记录隔离逻辑。
+pub(crate) fn read_records(connection: &Connection) -> CommandResult<Vec<Value>> {
     read_records_with_legacy(connection).map(|(records, _)| records)
 }
 

@@ -10,6 +10,8 @@ import { answeredReadingQuestions, scoreReading, SCORING_VERSION } from "../../d
 import type { Answers, PracticeDraft, PracticeRecord, ReadingAnnotations, ReadingAsset } from "../../domain/types";
 import { MAIN_BANK, mainMedia } from "../../services/banks";
 import { desktop, documentsKey, errorText, recordsKey } from "../../services/desktop";
+// 2026-12-08：助手读取正在作答的篇目和当前答案。
+import { assistantPracticeData, useAssistantPageContext } from "../../services/assistantContext";
 import { AnswerReview } from "./AnswerReview";
 import { emptyAnnotations, ReadingNotes } from "./ReadingNotes";
 import { ReadingPaper } from "./ReadingPaper";
@@ -55,6 +57,16 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
   const timingActive = useRef(false);
   timingActive.current = timing.accruing;
   const elapsed = clock.elapsed;
+  // 2026-12-08：按发送时的实时答案和当前定位题号构建上下文。
+  useAssistantPageContext("阅读", () => ({
+    module: "reading", title: exam.meta.title,
+    attempt: { kind: "reading", bankId: initial.bankId, examId: exam.examId, recordId: result?.id },
+    data: {
+      phase: result ? "已交卷" : paused ? "暂停作答" : "正在作答",
+      elapsedMs: result?.elapsedMs ?? elapsed(),
+      ...assistantPracticeData(exam, result?.answers ?? latest.current.answers, result, activeQuestion, result ? explanation : undefined),
+    },
+  }));
   const timingSnapshot = timing.snapshot;
   const media = useCallback((file: string) => initial.bankId === MAIN_BANK ? mainMedia(file) : undefined, [initial.bankId]);
   const save = writer.save;

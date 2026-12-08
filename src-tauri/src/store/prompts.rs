@@ -14,6 +14,12 @@ use super::{message, notes::{existing_note, markdown_directory, note_title, revi
 
 pub(crate) const SYSTEM_PROMPT: &str = "system.md";
 pub(crate) const MODEL_TEST_PROMPT: &str = "model-connection-test.md";
+// 2026-12-08：虚拟助手提示词交给现有 Prompt 文档页面管理。
+pub(crate) const ASSISTANT_PROMPT: &str = "assistant.md";
+// 2026-12-08：新增备忘录操作规则单独注册，保留已有助手 Prompt 的本地修改。
+pub(crate) const ASSISTANT_NOTES_PROMPT: &str = "assistant-notes.md";
+// 2026-12-08：页面上下文使用独立可编辑的 Prompt，保留用户原有助手指令。
+pub(crate) const ASSISTANT_CONTEXT_PROMPT: &str = "assistant-context.md";
 // 2026-12-01：写作批改使用通用文本接口，单独提供可编辑 Prompt 文档。
 pub(crate) const WRITING_COACH: &str = "writing-coach.md";
 // 2026-12-01：写作批改同时发送对应 Task 的评分 Skill 文档，同样按 Prompt 文档管理。
@@ -30,9 +36,21 @@ pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
 // 2026-11-29：口语回答分析、多次练习对比与考官文档一起在首次取用前补齐。
 // 2026-12-01：两份写作评分 Skill 也随核心文档补齐，安装版首次批改即可读取。
 // 2026-12-02：五份写作汇总分析 Skill 同样随核心文档补齐，学习诊断直接按文件名取用。
-const CORE_COUNT: usize = 14;
+// const CORE_COUNT: usize = 14;
+// 2026-12-08：助手模板随核心 Prompt 补齐，已有本地文件优先。
+// const CORE_COUNT: usize = 15;
+// 2026-12-08：现有安装自动补齐备忘录操作模板。
+// const CORE_COUNT: usize = 16;
+// 2026-12-08：跟随页面的规则与其他助手模板一起补齐。
+const CORE_COUNT: usize = 17;
 // 2026-11-28：教师文档沿用原管理页的注册、初始化、编辑与保存。
-const DEFAULTS: [(&str, &str, &str); 17] = [
+// const DEFAULTS: [(&str, &str, &str); 17] = [
+// 2026-12-08：注册虚拟助手的默认 Markdown 模板。
+// const DEFAULTS: [(&str, &str, &str); 18] = [
+// 2026-12-08：把助手备忘录操作列入现有 Prompt 文档管理页。
+// const DEFAULTS: [(&str, &str, &str); 19] = [
+// 2026-12-08：新增「虚拟助手 · 当前页面」文档。
+const DEFAULTS: [(&str, &str, &str); 20] = [
     (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/system.md")),
     ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking-examiner.md")),
     ("speaking-coach.md", "雅思口语陪练分析", include_str!("../../default-prompts/speaking-coach.md")),
@@ -47,6 +65,12 @@ const DEFAULTS: [(&str, &str, &str); 17] = [
     ("写作Task2-话题汇总分析.md", "写作诊断 · Task 2 话题汇总", include_str!("../../default-prompts/writing-diagnosis-task2-topic.md")),
     (MODEL_TEST_PROMPT, "AI 模型连接测试", include_str!("../../default-prompts/model-connection-test.md")),
     (SCENE_ANALYSIS_PROMPT, "雅思听力场景总体分析", include_str!("../../default-prompts/ai-teacher-scene.md")),
+    // 2026-12-08：放在核心文档中，使已有安装自动补齐这一项。
+    (ASSISTANT_PROMPT, "虚拟助手", include_str!("../../default-prompts/assistant.md")),
+    // 2026-12-08：备忘录能力随助手请求一起加载。
+    (ASSISTANT_NOTES_PROMPT, "虚拟助手 · 备忘录操作", include_str!("../../default-prompts/assistant-notes.md")),
+    // 2026-12-08：当前页面规则在共享开启且页面有快照时加载。
+    (ASSISTANT_CONTEXT_PROMPT, "虚拟助手 · 当前页面", include_str!("../../default-prompts/assistant-context.md")),
     (TEACHER_SYSTEM, "AI 教师公共系统指令", include_str!("../../default-prompts/ai-teacher-system.md")),
     (TEACHER_REPAIR, "AI 教师结构修复", include_str!("../../default-prompts/ai-teacher-repair.md")),
     (TEACHER_LISTENING, "雅思听力 AI 教师", include_str!("../../default-prompts/ai-teacher-listening.md")),

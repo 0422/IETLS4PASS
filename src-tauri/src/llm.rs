@@ -130,7 +130,9 @@ pub struct TextCompletion {
 
 // 2026-11-21：写作、口语等业务可调用此入口，每次读取当前已保存的连接。
 // 2026-11-22：仅模型服务内部能发送已组合的完整提示词。
-async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCompletion, String> {
+// async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCompletion, String> {
+// 2026-12-08：虚拟助手使用独立的业务提示词，复用当前启用的文本连接。
+pub(crate) async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCompletion, String> {
     if !messages.iter().any(|message| !message.content.trim().is_empty()) {
         return Err("请提供要发送给文本模型的消息。".into());
     }

@@ -1,5 +1,7 @@
 // 2026-11-19：建立独立的桌面导航与功能路由，统一处理浏览器预览和页面错误。
-import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, Keyboard, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
+// import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, Keyboard, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
+// 2026-12-08：侧栏以会话图标替换原入乡随俗入口。
+import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Headphones, Keyboard, LayoutDashboard, MessageCircle, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 // 2026-11-19：收集页面边界和桌面窗口的异常状态。
 // 2026-11-19：在应用层维护侧栏展开状态。
@@ -39,6 +41,10 @@ import { PromptDocuments } from "../features/PromptDocuments";
 import { AchievementProjection } from "../features/Achievements";
 import { ReadingPractice } from "../features/reading/ReadingPractice";
 import { desktopAvailable } from "../services/desktop";
+// 2026-12-08：虚拟形象在独立于路由的桌面工作区中打开对话。
+import { AssistantOverlay } from "../features/Assistant";
+// 2026-12-08：历史会话使用独立页面，与备忘录同组。
+import { AssistantHistory } from "../features/AssistantHistory";
 import { diagnosticReport, reportDiagnostic } from "../services/diagnostics";
 // 2026-11-23：退出流程和全局提示共用词条删除队列。
 import { vocabularyRemovals } from "../services/vocabularyRemovals";
@@ -70,7 +76,9 @@ const navigationGroups = [
 const utilityGroups = [
   { title: "笔记", links: [
     { path: "/course-notes", title: "备忘录", icon: NotebookPen },
-    { path: "/culture", title: "入乡随俗", icon: Globe },
+    // { path: "/culture", title: "入乡随俗", icon: Globe },
+    // 2026-12-08：AI 会话放在备忘录下方。
+    { path: "/assistant-history", title: "AI 会话", icon: MessageCircle },
   ] },
 ];
 
@@ -103,9 +111,13 @@ function SidebarLink({ link, activePath, collapsed }: { link: (typeof bottomLink
 }
 
 // 2026-11-28：主导航和底部工具组共用标题与折叠样式。
-function SidebarGroup({ group, activePath, collapsed }: { group: (typeof navigationGroups)[number]; activePath: string; collapsed: boolean }) {
+// function SidebarGroup({ group, activePath, collapsed }: { group: (typeof navigationGroups)[number]; activePath: string; collapsed: boolean }) {
+// 2026-12-07：允许底部笔记分组隐藏可见标题。
+function SidebarGroup({ group, activePath, collapsed, hideTitle = false }: { group: (typeof navigationGroups)[number]; activePath: string; collapsed: boolean; hideTitle?: boolean }) {
   return <nav className="sidebar-group" aria-label={group.title}>
-    <div className="sidebar-group-title" aria-hidden="true">{group.title}</div>
+    {/* <div className="sidebar-group-title" aria-hidden="true">{group.title}</div> */}
+    {/* 2026-12-07：按分组控制标题显示，保留导航的无障碍名称。 */}
+    {!hideTitle && <div className="sidebar-group-title" aria-hidden="true">{group.title}</div>}
     {group.links.map((link) => <SidebarLink key={link.path} link={link} activePath={activePath} collapsed={collapsed} />)}
   </nav>;
 }
@@ -228,6 +240,8 @@ export function App() {
     if (!inSettings) lastWorkspacePath.current = `${location.pathname}${location.search}${location.hash}`;
   }, [inSettings, location.pathname, location.search, location.hash]);
   const [collapsed, setCollapsed] = useState(readSidebarPreference);
+  // 2026-12-08：会话树的文件按钮通过全局浮窗创建对话。
+  const [newAssistantSession, setNewAssistantSession] = useState<{ folderId: number | null }>();
   const toggleLabel = collapsed ? "展开侧边栏" : "收起侧边栏";
   const preview = !desktopAvailable();
   // 2026-11-19：让桌面诊断覆盖 React 事件和未处理的异步异常。
@@ -294,7 +308,9 @@ export function App() {
       {!inSettings && <div className="sidebar-footer" id="sidebar-bottom">
         {/* 2026-11-28：底部工具分组随主侧栏一起折叠。 */}
         <div className="sidebar-utility">
-          {utilityGroups.map((group) => <SidebarGroup key={group.title} group={group} activePath={activePath} collapsed={collapsed} />)}
+          {/* {utilityGroups.map((group) => <SidebarGroup key={group.title} group={group} activePath={activePath} collapsed={collapsed} />)} */}
+          {/* 2026-12-07：侧边栏下方省去「笔记」标题，继续显示导航入口。 */}
+          {utilityGroups.map((group) => <SidebarGroup key={group.title} group={group} activePath={activePath} collapsed={collapsed} hideTitle />)}
         </div>
         <nav className="sidebar-bottom" aria-label="词汇与设置">
           {bottomLinks.map((link) => <SidebarLink key={link.path} link={link} activePath={activePath} collapsed={collapsed} />)}
@@ -334,9 +350,10 @@ export function App() {
           <Route path="ai-examiner/diagnosis" element={<Diagnosis />} />
           <Route path="ai-examiner/training" element={<Training />} />
           <Route path="ai-examiner/plan" element={<Navigate to="/ai-examiner/diagnosis" replace />} />
-          <Route path="culture" element={<section className="card empty">
+          {/* 2026-12-08：取消入乡随俗独立页面。 */}
+          {/* <Route path="culture" element={<section className="card empty">
             <Globe size={24} aria-hidden="true" /><p>暂无入乡随俗资料。</p>
-          </section>} />
+          </section>} /> */}
           <Route path="vocabulary" element={<Vocabulary />} />
           {/* 2026-11-22：发音纠正先提供独立入口，提示词可在 Prompt 文档中编辑。 */}
           {/* <Route path="pronunciation" element={<section className="card empty">
@@ -354,6 +371,10 @@ export function App() {
           <Route path="prompts" element={<Navigate to="/settings/prompts" replace />} />
           {/* 2026-11-21：课程笔记浏览与编辑 Markdown 文件。 */}
           <Route path="course-notes" element={<CourseNotes />} />
+          {/* 2026-12-08：从侧栏进入独立的会话文件树。 */}
+          {/* <Route path="assistant-history" element={<AssistantHistory />} /> */}
+          {/* 2026-12-08：会话树可从根目录或指定文件夹开始新会话。 */}
+          <Route path="assistant-history" element={<AssistantHistory onNewSession={(folderId) => setNewAssistantSession({ folderId })} />} />
           {/* 2026-11-21：为设置分类提供独立地址，旧设置入口进入系统。 */}
           <Route path="settings">
             <Route index element={<Navigate to="system" replace />} />
@@ -368,5 +389,9 @@ export function App() {
         </Routes>
       </PageBoundary>
     </main>
+    {/* 2026-12-08：切换练习页面时保留助手和当前对话。 */}
+    {/* {!preview && <AssistantOverlay />} */}
+    {/* 2026-12-08：全局浮窗接收会话模块的新建请求。 */}
+    {!preview && <AssistantOverlay newSessionRequest={newAssistantSession} />}
   </div>;
 }

@@ -9,6 +9,8 @@ import { scoreReading } from "../../domain/scoring";
 import type { PracticeRecord, ReadingAnnotations, ReadingAsset } from "../../domain/types";
 import { MAIN_BANK, mainMedia } from "../../services/banks";
 import { desktop, desktopAvailable, documentsKey, errorText, recordsKey } from "../../services/desktop";
+// 2026-12-08：阅读回放按选择的成绩记录提供上下文。
+import { assistantPracticeData, useAssistantPageContext } from "../../services/assistantContext";
 import { AnswerReview } from "./AnswerReview";
 import { emptyAnnotations, ReadingNotes } from "./ReadingNotes";
 import { ReadingPaper } from "./ReadingPaper";
@@ -67,6 +69,21 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
   });
   const details = record?.details ?? scoreReading(exam, {});
   const answers = record?.answers ?? Object.fromEntries((record?.details ?? []).map(({ questionId, userAnswer }) => [questionId, userAnswer]));
+  // 2026-12-08：回放上下文使用正在查看的提交，背题模式提供原题与已有解析。
+  useAssistantPageContext("阅读", () => ({
+    module: "reading", title: exam.meta.title,
+    attempt: { kind: "reading", bankId, examId: exam.examId, recordId: record?.id },
+    // data: { phase: record ? "回放" : "背题", ...assistantPracticeData(exam, answers, record, active, explanation) },
+    // 2026-12-08：背题模式也提供页面上展示的参考答案。
+    data: {
+      phase: record ? "回放" : "背题",
+      ...assistantPracticeData(exam, answers, record, active, explanation),
+      referenceAnswers: record ? undefined : details.slice(0, 50).map(({ label, correctAnswer }) => ({
+        question: label,
+        answer: (Array.isArray(correctAnswer) ? correctAnswer.join(" / ") : correctAnswer)?.slice(0, 140),
+      })),
+    },
+  }));
   const stalePlan = openedPlan && plan?.revision !== openedPlan.revision;
   // 2026-11-19：再次修改批注时清除上一版的已保存提示。
   function editAnnotations(edit: (current: ReadingAnnotations) => ReadingAnnotations) {

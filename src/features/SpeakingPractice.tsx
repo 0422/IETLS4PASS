@@ -19,6 +19,8 @@ import type { SpeakingMessage, SpeakingMode, SpeakingSession } from "../domain/s
 // 2026-11-29：AI 分析结果保存为独立文档，供学习诊断和多次练习对比。
 import { speakingAnalysisDocument, speakingCoachRequest, speakingProgressRequest } from "../domain/speakingAnalysis";
 import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
+// 2026-12-08：助手读取口语话题、文字作答和同场分析。
+import { assistantText, useAssistantPageContext } from "../services/assistantContext";
 // 2026-11-29：AI 分析的 Markdown 结果在右侧面板中显示。
 import { NoteMarkdown } from "./NoteMarkdown";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
@@ -570,6 +572,20 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const previousAnalysis = attempts.find((item) => item.sessionId !== session?.id);
   // 2026-11-29：这次练习又有了新回答时，提示可以重新分析。
   const staleAnalysis = Boolean(currentAnalysis && session && currentAnalysis.messages !== session.messages.length);
+  // 2026-12-08：口语上下文使用已经取得的文字转写和分析。
+  useAssistantPageContext("口语", () => ({
+    module: "speaking", title: topic.title,
+    attempt: { kind: "speaking", topicId: speakingTopicId(topic), recordId: session?.id },
+    data: {
+      part: topic.part, phase: session?.phase,
+      cueCard: assistantText(topic.cueCard, 3000),
+      questions: topic.questions.slice(0, 14).map((question) => assistantText(question, 450)),
+      messages: showMessages.slice(-16).map(({ role, content }) => ({ role, text: assistantText(content, 1400) })),
+      draft: assistantText(input, 3000),
+      analysis: assistantText(currentAnalysis?.content, 5500),
+      analysisNeedsRefresh: staleAnalysis,
+    },
+  }));
   const comparisonSignature = attempts.map(({ createdAt }) => createdAt).join("|");
   const comparisonText = comparison?.signature === comparisonSignature ? comparison : undefined;
   const canAnalyse = enabled && Boolean(models.data?.some(({ active, hasApiKey }) => active && hasApiKey));

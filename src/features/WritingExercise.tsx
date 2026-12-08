@@ -14,6 +14,8 @@ import { dateText } from "../domain/records";
 import { writingQuestionKey, writingWordCount } from "../domain/writing";
 import type { WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
+// 2026-12-08：写作页提供当前题面、作文和已加载的批改。
+import { assistantText, useAssistantPageContext } from "../services/assistantContext";
 import { useFolderMedia } from "../services/folderBanks";
 import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
 import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
@@ -163,6 +165,30 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // 2026-12-01：AI 分析在右侧展开，默认权重与题面、作答保持均衡。
   // 2026-12-02：这次提交已有批改结果时，进入题目直接展开右侧分析，回看上次作答与分析。
   const analyses = useWritingAnalyses();
+  // 2026-12-08：历史模式使用正在查看的提交，作答模式读取实时草稿。
+  const [openedSubmissionId, setOpenedSubmissionId] = useState<string>();
+  useAssistantPageContext("写作", () => {
+    const current = mode === "history"
+      ? submissions.find(({ id }) => id === (openedSubmissionId ?? sourceSubmission)) ?? latest
+      : viewingSubmission ? latest : undefined;
+    const currentAnalysis = analyses.data?.find(({ value }) => value.submissionId === current?.id)?.value;
+    return {
+      module: "writing", title: question.title,
+      attempt: { kind: "writing", task: question.task, questionId: question.id, bankId: folderId, recordId: current?.id },
+      data: {
+        phase: mode === "model" ? "范文" : mode === "history" ? "历史提交" : viewingSubmission ? "已提交" : "正在作答",
+        task: question.task,
+        question: assistantText(question.prompt.text, 5500),
+        questionImageCount: question.images.length,
+        answer: assistantText(current?.answer ?? answer, 10000),
+        wordCount: current?.wordCount ?? writingWordCount(current?.answer ?? answer),
+        analysis: assistantText(currentAnalysis?.content, 5500),
+        examples: mode === "model" ? question.examples.slice(0, 2).map((example) => ({
+          band: example.band, text: assistantText(example.text, 3500),
+        })) : undefined,
+      },
+    };
+  });
   const analyzed = useMemo(() => latest !== undefined && (analyses.data ?? [])
     .some(({ value }) => value.submissionId === latest.id), [analyses.data, latest]);
   const [analysisOpen, setAnalysisOpen] = useState(analyzed && viewingSubmission);
@@ -349,7 +375,11 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             {/* {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id} className="writing-history-item" open={index === 0}> */}
             {/* 2026-12-03：优先打开出处对应的提交详情。 */}
             {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id}
-              className="writing-history-item" open={sourceSubmission ? item.id === sourceSubmission : index === 0}>
+              className="writing-history-item" open={sourceSubmission ? item.id === sourceSubmission : index === 0}
+              onToggle={(event) => {
+                const open = event.currentTarget.open;
+                setOpenedSubmissionId((current) => open ? item.id : current === item.id ? undefined : current);
+              }}>
               <summary>
                 <span>{dateText(item.submittedAt)}</span>
                 <span>{item.wordCount ?? writingWordCount(item.answer)} 词</span>

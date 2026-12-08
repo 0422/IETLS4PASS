@@ -84,10 +84,68 @@ export interface CourseNoteEntry {
   title: string;
 }
 
+// 2026-12-07：备忘录返回文档及其父目录，独立列出空文件夹。
+export interface CourseNoteTreeEntry extends CourseNoteEntry {
+  folder: string | null;
+}
+
+export interface CourseNoteIndex {
+  folders: string[];
+  notes: CourseNoteTreeEntry[];
+}
+
 export interface CourseNote {
   content: string;
   revision: string;
 }
+
+// 2026-12-08：虚拟助手和备忘录历史页共用本机存储与查询键。
+export interface AssistantSession {
+  id: string;
+  title: string;
+  updatedAt: number;
+  // 2026-12-08：会话归属由独立历史模块管理。
+  folderId: number | null;
+  // 2026-12-08：会话按首条消息的本机日期归档。
+  createdDay: string;
+}
+
+// 2026-12-08：历史模块的两级树与整理命令。
+export interface AssistantFolder {
+  id: number;
+  name: string;
+}
+
+export type AssistantHistoryAction =
+  | { kind: "createFolder"; name: string }
+  | { kind: "renameFolder"; folderId: number; name: string }
+  | { kind: "deleteFolder"; folderId: number }
+  | { kind: "renameSession"; sessionId: string; title: string }
+  | { kind: "moveSession"; sessionId: string; folderId: number | null }
+  | { kind: "deleteSession"; sessionId: string };
+
+export interface AssistantTurn {
+  id: string;
+  userText: string;
+  reply: string;
+  appendText: string | null;
+  targets: { id: string; label: string }[];
+  targetId: string | null;
+  appliedLabel: string | null;
+  // 2026-12-08：助手可在消息中显示本机文档树或预填的新建表单。
+  showTree: boolean;
+  newNote: { title: string | null; folder: string | null } | null;
+  created: boolean;
+}
+
+export const courseNotesKey = ["course-notes"] as const;
+export const courseNoteKey = (id: string) => ["course-note", id] as const;
+export const courseNoteDraftKey = (id: string) => ["course-note-draft", id] as const;
+export const assistantSessionsKey = ["assistant-sessions"] as const;
+// 2026-12-08：会话移动不改变对话正文的缓存标识。
+export const assistantFoldersKey = ["assistant-folders"] as const;
+export const assistantTurnsKey = (id: string) => ["assistant-turns", id] as const;
+export const assistantAppendKey = ["assistant-append"] as const;
 
 export interface WorkspaceInfo {
   database: string;
@@ -281,6 +339,28 @@ export const desktop = {
   testAiModel: (id: number) => call<AiModelTest>("test_ai_model", { id }),
   // 2026-11-22：传递文档标识和变量，避免在业务中保存提示词正文。
   generateText: (request: LlmPromptRequest) => call<LlmCompletion>("generate_llm_text", { request }),
+  // 2026-12-08：助手只通过本机会话和受限追加接口访问备忘录。
+  listAssistantSessions: () => call<AssistantSession[]>("list_assistant_sessions"),
+  listAssistantTurns: (sessionId: string) => call<AssistantTurn[]>("list_assistant_turns", { sessionId }),
+  // sendAssistantMessage: (sessionId: string, requestId: string, userText: string) =>
+  //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText }),
+  // 2026-12-08：标记续写，让后端识别历史页删除的会话。
+  // sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean) =>
+  //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession }),
+  // 2026-12-08：首条消息可随会话创建到选定的历史文件夹。
+  // sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null) =>
+  //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId }),
+  // 2026-12-08：当前页面的结构化快照随单轮助手请求提交。
+  sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null,
+    pageContext?: import("./assistantContext").AssistantPageContext) =>
+    call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext }),
+  listAssistantFolders: () => call<AssistantFolder[]>("list_assistant_folders"),
+  manageAssistantHistory: (action: AssistantHistoryAction) => call<void>("manage_assistant_history", { action }),
+  applyAssistantAppend: (sessionId: string, requestId: string, noteId: string) =>
+    call<AssistantTurn>("apply_assistant_append", { sessionId, requestId, noteId }),
+  // 2026-12-08：创建并写入为一次桌面调用。
+  createAssistantNote: (sessionId: string, requestId: string, title: string, folder: string | null) =>
+    call<AssistantTurn>("create_assistant_note", { sessionId, requestId, title, folder }),
   // 2026-11-21：口语会话和录音转写独立于模型文本接口。
   // 2026-11-21：保存消息时可附上原录音，回放时按需读取 WAV。
   saveSpeakingSession: (session: SpeakingSession, recording?: string) => call<SpeakingSession>("save_speaking_session", {
@@ -289,14 +369,29 @@ export const desktop = {
   speakingAudio: (sessionId: string, audioId: string) => call<ArrayBuffer>("read_speaking_audio", { sessionId, audioId }),
   transcribeSpeakingAudio: (audio: Uint8Array) => call<string>("transcribe_speaking_audio", audio),
   // 2026-11-21：课程笔记操作通过桌面文件接口完成。
-  listCourseNotes: () => call<CourseNoteEntry[]>("list_course_notes"),
+  // listCourseNotes: () => call<CourseNoteEntry[]>("list_course_notes"),
+  // 2026-12-07：加载两级备忘录列表。
+  listCourseNotes: () => call<CourseNoteIndex>("list_course_notes"),
   readCourseNote: (id: string) => call<CourseNote>("read_course_note", { id }),
-  createCourseNote: (title: string) => call<CourseNoteEntry>("create_course_note", { title }),
+  // createCourseNote: (title: string) => call<CourseNoteEntry>("create_course_note", { title }),
+  // 2026-12-07：文档可在根层或已存在的文件夹内创建。
+  createCourseNote: ({ title, folder }: { title: string; folder: string | null }) =>
+    call<CourseNoteTreeEntry>("create_course_note", { title, folder }),
   saveCourseNote: (id: string, content: string, expectedRevision: string) =>
     call<CourseNote>("save_course_note", { id, content, expectedRevision }),
   // 2026-12-02：重命名只改文件名，正文不变。
-  renameCourseNote: (id: string, title: string) => call<CourseNoteEntry>("rename_course_note", { id, title }),
+  // renameCourseNote: (id: string, title: string) => call<CourseNoteEntry>("rename_course_note", { id, title }),
+  // 2026-12-07：重命名结果保留所属文件夹。
+  renameCourseNote: (id: string, title: string) => call<CourseNoteTreeEntry>("rename_course_note", { id, title }),
+  // 2026-12-07：移动文档后返回新的路径和父文件夹。
+  moveCourseNote: ({ id, folder }: { id: string; folder: string }) =>
+    call<CourseNoteTreeEntry>("move_course_note", { id, folder }),
   deleteCourseNote: (id: string) => call<void>("delete_course_note", { id }),
+  // 2026-12-07：一级文件夹通过桌面接口新增、重命名和删除。
+  createCourseNoteFolder: (name: string) => call<string>("create_course_note_folder", { name }),
+  renameCourseNoteFolder: ({ folder, name }: { folder: string; name: string }) =>
+    call<string>("rename_course_note_folder", { folder, name }),
+  deleteCourseNoteFolder: (folder: string) => call<void>("delete_course_note_folder", { folder }),
   // 2026-11-22：Prompt 文档和课程笔记共享 Markdown 读写结果格式。
   listPrompts: () => call<CourseNoteEntry[]>("list_prompt_documents"),
   readPrompt: (id: string) => call<CourseNote>("read_prompt_document", { id }),

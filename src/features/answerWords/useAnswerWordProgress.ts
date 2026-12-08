@@ -1,7 +1,9 @@
 // 2026-12-02：总览和学习成就共用的 9988 练习进度，分母来自 summary.json。
 import { useMemo } from "react";
 import { answerWordProgress } from "../../domain/answerWordProgress";
-import { useAnswerWordAttempts } from "./attempts";
+// import { useAnswerWordAttempts } from "./attempts";
+// 2026-12-04：使用汇总文档保留总览和历史成就的统计依据。
+import { answerWordProgressFacts, useAnswerWordAttempts } from "./attempts";
 import { useAnswerWordIndex, useAnswerWordSummary } from "./useAnswerWordBank";
 
 export function useAnswerWordProgress() {
@@ -10,7 +12,9 @@ export function useAnswerWordProgress() {
   const attempts = useAnswerWordAttempts();
 
   const progress = useMemo(() => answerWordProgress(
-    (attempts.data ?? []).map(({ value }) => value),
+    // (attempts.data ?? []).map(({ value }) => value),
+    // 2026-12-04：从首次练习和首次答对时间重建累计进度。
+    [...(attempts.data?.values() ?? [])].flatMap(answerWordProgressFacts),
     {
       unitCodes: (index.data?.units ?? []).map((entry) => entry.code),
       categoryCodes: (index.data?.categories ?? []).map((entry) => entry.code),

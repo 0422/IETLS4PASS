@@ -1,3 +1,4 @@
+/*
 // 2026-12-01：9988 听写记录，完整听写下面挂着它的多轮错词复盘。
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -86,5 +87,121 @@ export function History() {
       </table>
     </div>
     <Pagination page={current} pageCount={pageCount} onChange={setPage} label="记录分页" />
+  </div>;
+}
+*/
+
+// 2026-12-04：原记录视图按单元或专项显示累计错题，同一题只占一行。
+// import { useState } from "react";
+// 2026-12-04：累计错题共用一个播放器，重听图标沿用听写结果页的样式。
+import { Volume2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { resourceFile } from "../../services/resourceDirectories";
+import { Link, useSearchParams } from "react-router-dom";
+import { desktopAvailable, errorText } from "../../services/desktop";
+import { Pagination } from "../Pagination";
+import { useFitRows } from "../useFitRows";
+import { practiceKey, useAnswerWordAttempts } from "./attempts";
+import type { AnswerWordPractice } from "./attempts";
+import { ANSWER_WORDS_HINT, ANSWER_WORDS_MISSING, useAnswerWordIndex } from "./useAnswerWordBank";
+
+export function MistakeHistory() {
+  const [search, setSearch] = useSearchParams();
+  const index = useAnswerWordIndex();
+  const attempts = useAnswerWordAttempts();
+  const kind = search.get("kind") === "category" ? "category" : "unit";
+  const entries = (kind === "unit" ? index.data?.units : index.data?.categories) ?? [];
+  const selected = entries.find((entry) => entry.code === search.get("code")) ?? entries[0];
+  const practice = selected ? attempts.data?.get(practiceKey(kind, selected.code)) : undefined;
+
+  if (!desktopAvailable()) return <section className="card empty"><p>请在桌面应用中查看累计错题。</p></section>;
+  if (index.isLoading || attempts.isLoading) return <p className="muted">正在读取累计错题…</p>;
+  const failure = index.error ?? attempts.error;
+  if (failure) {
+    const message = errorText(failure);
+    if (message !== ANSWER_WORDS_MISSING) return <p className="notice danger" role="alert">{message}</p>;
+  }
+
+  const sequenceLabel = kind === "unit" ? "单元序号" : "专项序号";
+  return <>
+    <div className="answer-word-toolbar filter-with-actions">
+      <nav className="listening-books" aria-label="错题范围">
+        <Link to="?view=mistakes&kind=unit" aria-current={kind === "unit" ? "page" : undefined}>按单元</Link>
+        <Link to="?view=mistakes&kind=category" aria-current={kind === "category" ? "page" : undefined}>按易丢分专项</Link>
+      </nav>
+      {selected && <label className="filter-choice answer-word-mistake-picker">
+        <span>{sequenceLabel}</span>
+        <select value={selected.code} onChange={(event) => setSearch({ view: "mistakes", kind, code: event.target.value })}>
+          {entries.map((entry) => {
+            const name = entry.name.replace(/\{[^}]*\}/g, "").trim();
+            const sequence = kind === "category" ? entry.categoryNumber : entry.code;
+            return <option key={entry.code} value={entry.code}>
+              {sequence !== undefined && !name.includes(String(sequence)) ? `${sequence} · ${name}` : name}
+            </option>;
+          })}
+        </select>
+      </label>}
+    </div>
+    {selected ? <MistakeTable key={practiceKey(kind, selected.code)} practice={practice} />
+      : <section className="card empty"><p>{ANSWER_WORDS_MISSING}</p><p className="muted">{ANSWER_WORDS_HINT}</p></section>}
+  </>;
+}
+
+// 2026-12-04：按原题序号展示汇总，重复答错的题在题目后显示次数。
+function MistakeTable({ practice }: { practice?: AnswerWordPractice }) {
+  const [page, setPage] = useState(0);
+  // 2026-12-04：切换题目时复用音频元素，并显示播放失败提示。
+  const audio = useRef<HTMLAudioElement>(null);
+  const [audioError, setAudioError] = useState("");
+  const fit = useFitRows();
+  const rows = Object.values(practice?.mistakes ?? {}).sort((a, b) => a.word.number - b.word.number);
+  const pageCount = Math.max(Math.ceil(rows.length / fit.count), 1);
+  const current = Math.min(page, pageCount - 1);
+  const visible = rows.slice(current * fit.count, (current + 1) * fit.count);
+  // if (!rows.length) return <section className="card empty"><p>当前练习暂无累计错题。</p></section>;
+  // 2026-12-04：离开累计错题或切换单元时停止播放。
+  const hasMistakes = rows.length > 0;
+  useEffect(() => {
+    const element = audio.current;
+    return () => element?.pause();
+  }, [hasMistakes]);
+  if (!hasMistakes) return <section className="card empty"><p>当前练习暂无累计错题。</p></section>;
+
+  // 2026-12-04：重听使用词库原音频，快速切换题目时忽略上一次播放中断。
+  function listen(file: string) {
+    const element = audio.current;
+    if (!element) return;
+    setAudioError("");
+    element.src = resourceFile("answer-words", file);
+    void element.play().catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setAudioError("暂时无法播放这段音频。");
+    });
+  }
+
+  return <div className="card answer-word-card">
+    {/* 2026-12-04：列表各行使用同一播放器。 */}
+    <audio hidden ref={audio} />
+    {audioError && <p className="notice danger" role="alert">{audioError}</p>}
+    <div className="answer-word-list" ref={fit.ref}>
+      <table>
+        <thead><tr><th scope="col">序号</th><th scope="col">题目</th></tr></thead>
+        <tbody>
+          {visible.map(({ word, count }) => <tr key={word.wordId}>
+            <td className="answer-word-count">{word.number}</td>
+            {/* <td>{word.text}{count > 1 && <span className="muted"> *{count}</span>}</td> */}
+            {/* 2026-12-04：在答案和累计次数旁提供单题重听。 */}
+            <td>
+              {word.text}{count > 1 && <span className="muted"> *{count}</span>}
+              {word.audio && <button type="button" className="text-button answer-word-mistake-audio"
+                aria-label={`重听 ${word.text}`} onClick={() => listen(word.audio)}>
+                <Volume2 size={14} aria-hidden="true" />
+              </button>}
+            </td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <Pagination page={current} pageCount={pageCount} onChange={setPage} label="累计错题分页" />
   </div>;
 }

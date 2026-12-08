@@ -6,6 +6,8 @@ mod store;
 mod llm;
 // 2026-11-28：教师工作区在独立开关内注册，原生练习提交无需等待教师任务。
 mod ai_teacher;
+// 2026-12-08：虚拟助手会话及备忘录写入命令。
+mod assistant;
 
 // 2026-11-20：启动时用屏幕工作区和实际窗框尺寸计算窗口高度。
 use tauri::{utils::config::WindowConfig, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
@@ -108,6 +110,16 @@ fn main() {
             store::ai_models::set_ai_model_variant,
             llm::test_ai_model,
             llm::generate_llm_text,
+            // 2026-12-08：对话、历史和备忘录追加共用桌面会话存储。
+            assistant::list_assistant_sessions,
+            assistant::list_assistant_turns,
+            assistant::send_assistant_message,
+            assistant::apply_assistant_append,
+            // 2026-12-08：助手可在确认标题后直接创建并保存备忘录正文。
+            assistant::create_assistant_note,
+            // 2026-12-08：独立 AI 会话页面按文件夹整理历史。
+            assistant::history::list_assistant_folders,
+            assistant::history::manage_assistant_history,
             // 2026-11-21：口语问答独立保存，录音交给配置的语音转写服务。
             llm::asr::transcribe_speaking_audio,
             // 2026-12-03：发音模型配置、评估和练习存储独立于口语转写。
@@ -144,6 +156,12 @@ fn main() {
             store::notes::save_course_note,
             store::notes::delete_course_note,
             store::notes::rename_course_note,
+            // 2026-12-07：文档树拖拽由备忘录命令移动 Markdown 文件。
+            store::notes::move_course_note,
+            // 2026-12-07：注册备忘录一级文件夹管理命令。
+            store::notes::create_course_note_folder,
+            store::notes::rename_course_note_folder,
+            store::notes::delete_course_note_folder,
             // 2026-11-22：Prompt 文档可在独立页面读取和保存。
             store::prompts::list_prompt_documents,
             store::prompts::read_prompt_document,
