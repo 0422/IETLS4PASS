@@ -74,7 +74,9 @@ export function WritingHighlightActions({ root, question, bankId, mountedContent
       createdAt: selected?.createdAt ?? new Date().toISOString() }]);
   }
 
-  return <div className="table-actions listening-annotation-actions" role="group" aria-label="写作高亮">
+  // return <div className="table-actions listening-annotation-actions" role="group" aria-label="写作高亮">
+  // 2026-12-10：为标题行居中布局提供写作工具栏样式。
+  return <div className="table-actions listening-annotation-actions writing-highlight-actions" role="group" aria-label="写作高亮">
     <button type="button" className="button secondary" disabled={disabled} onPointerDown={(event) => event.preventDefault()} onClick={() => change("highlight")}>高亮所选文字</button>
     <button type="button" className="button secondary" disabled={disabled} onPointerDown={(event) => event.preventDefault()} onClick={() => change("word")}>标为生词</button>
     <button type="button" className="button secondary" disabled={disabled || !marks.length} onPointerDown={(event) => event.preventDefault()} onClick={() => change("remove")}>取消所选高亮</button>

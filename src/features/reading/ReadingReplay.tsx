@@ -100,23 +100,29 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
       <h1>{exam.meta.title}</h1><p>{record ? `作答回放 · ${dateText(record.submittedAt)}` : "背题与解析"}</p>
     </div></div>
     {(error || feedback.error || saveNotes.error) && <p className="notice danger" role="alert">{error || errorText(feedback.error || saveNotes.error)}</p>}
-    <nav className="question-navigation" aria-label="题目定位">
-      {exam.questionOrder.map((id) => <button key={id} type="button" className={annotations.markedQuestions.includes(id) ? "marked" : ""}
-        aria-current={active === id ? "true" : undefined} onClick={() => navigateQuestion(id)}>{exam.questionDisplayMap?.[id] ?? id.slice(1)}</button>)}
-    </nav>
-    {record && <div className="table-actions reading-annotation-actions">
-      <button className="button secondary" type="button" disabled={!active || saveNotes.isPending} onClick={() => editAnnotations((current) => ({
-        ...current, markedQuestions: current.markedQuestions.includes(active)
-          ? current.markedQuestions.filter((id) => id !== active) : [...current.markedQuestions, active],
-      }))}>标记／取消当前题</button>
-      <button className="button secondary" type="button" disabled={saveNotes.isPending} onPointerDown={(event) => event.preventDefault()} onClick={() => {
-        const highlight = root.current && selectedHighlight(root.current);
-        if (!highlight) { setError("请选择同一原文块中的文字。"); return; }
-        setError("");
-        editAnnotations((current) => current.highlights.some((item) => item.blockId === highlight.blockId && item.start === highlight.start && item.end === highlight.end)
-          ? current : { ...current, highlights: [...current.highlights, highlight] });
-      }}>高亮所选原文</button>
-    </div>}
+    {/* 2026-12-09：回放和背题沿用作答页的工具区，题号定位与标注各自成组。 */}
+    <div className="reading-study-tools">
+      <nav className="question-navigation" aria-label="题目定位">
+        {exam.questionOrder.map((id) => <button key={id} type="button" className={annotations.markedQuestions.includes(id) ? "marked" : ""}
+          aria-current={active === id ? "true" : undefined} onClick={() => navigateQuestion(id)}>{exam.questionDisplayMap?.[id] ?? id.slice(1)}</button>)}
+      </nav>
+      {/* {record && <div className="table-actions reading-annotation-actions"> */}
+      {record && <div className="table-actions reading-annotation-actions" role="group" aria-label="阅读标注">
+        {/* <button className="button secondary" type="button" disabled={!active || saveNotes.isPending} onClick={() => editAnnotations((current) => ({ */}
+        <button className="button secondary" type="button" disabled={!active || saveNotes.isPending}
+          aria-pressed={Boolean(active && annotations.markedQuestions.includes(active))} onClick={() => editAnnotations((current) => ({
+            ...current, markedQuestions: current.markedQuestions.includes(active)
+              ? current.markedQuestions.filter((id) => id !== active) : [...current.markedQuestions, active],
+          }))}>标记／取消当前题</button>
+        <button className="button secondary" type="button" disabled={saveNotes.isPending} onPointerDown={(event) => event.preventDefault()} onClick={() => {
+          const highlight = root.current && selectedHighlight(root.current);
+          if (!highlight) { setError("请选择同一原文块中的文字。"); return; }
+          setError("");
+          editAnnotations((current) => current.highlights.some((item) => item.blockId === highlight.blockId && item.start === highlight.start && item.end === highlight.end)
+            ? current : { ...current, highlights: [...current.highlights, highlight] });
+        }}>高亮所选原文</button>
+      </div>}
+    </div>
     <ReadingPaper exam={exam} answers={answers} disabled mediaUrl={mediaUrl ?? media} highlights={annotations.highlights} onChange={() => {}} onCoverage={() => {}} />
     <ReadingDictionary root={root} bankId={bankId} examId={exam.examId} title={exam.meta.title} />
     {record && <ReadingNotes value={annotations} disabled={saveNotes.isPending}

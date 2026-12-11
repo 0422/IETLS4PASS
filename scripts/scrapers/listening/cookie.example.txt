@@ -1,0 +1,14 @@
+下面三种任选一种，覆盖本文件内容，保存为 cookie.txt：
+
+【方式一 · 推荐】右键那条 xhr 请求 → Copy → Copy as cURL (bash)，整段粘进来。
+脚本会自动从里面挑出 Cookie，多行、带 curl 命令都没关系。
+
+【方式二】Headers → Request Headers → 找到 Cookie 那一行，复制冒号后面的整串，形如：
+U2AT=xxxx; e2mf=xxxx; JSESSIONID=xxxx
+
+【方式三】带前缀也行：
+Cookie: U2AT=xxxx; e2mf=xxxx
+
+注意：单行粘贴不要手动断行；不要带 Cookie 以外的请求头。保存后先运行
+py fetch_ieltscat_listen.py --probe
+确认返回 code:200。

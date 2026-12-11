@@ -1,3 +1,4 @@
+// 2027-01-11?Rust ???????????? Schema ??????
 // 2026-11-28：分类版本随报告保存，单次观察保持具体题号和可引用的证据。
 use super::{contracts::*, evidence::{Kind, Snapshot}};
 use serde::Deserialize;
@@ -19,7 +20,7 @@ struct Dictionary { version: String, entries: Vec<Entry> }
 pub fn resolve_code(version: &str, code: &str) -> Option<&'static Entry> {
     static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
     let dict = DICTIONARY.get_or_init(|| serde_json::from_str(include_str!(
-        "../../../src/domain/aiTeacher/taxonomy/listening.v1.json"
+        "../../../shared/contracts/ai-teacher/taxonomy/listening.v1.json"
     )).expect("bundled taxonomy"));
     if version==LISTENING_VERSION {
         let added=extensions();
@@ -31,7 +32,7 @@ pub fn resolve_code(version: &str, code: &str) -> Option<&'static Entry> {
 
 fn extensions()->&'static Dictionary{
     static V2:OnceLock<Dictionary>=OnceLock::new();
-    V2.get_or_init(||serde_json::from_str(include_str!("../../../src/domain/aiTeacher/taxonomy/listening.v2.json")).expect("bundled listening taxonomy"))
+    V2.get_or_init(||serde_json::from_str(include_str!("../../../shared/contracts/ai-teacher/taxonomy/listening.v2.json")).expect("bundled listening taxonomy"))
 }
 
 pub fn listening_codes()->Vec<String>{

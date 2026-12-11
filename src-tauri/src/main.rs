@@ -47,6 +47,14 @@ fn fit_startup_height(window: &WebviewWindow, config: &WindowConfig) -> tauri::R
 }
 
 fn main() {
+    // 2027-01-11：发布校验直接读取安装包内应用的 Tauri 资源表，无需启动窗口或打开用户数据库。
+    let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--list-bundled-assets") {
+        let mut names: Vec<_> = context.assets().iter().map(|(key, _)| key.into_owned()).collect();
+        names.sort();
+        println!("{}", serde_json::json!(names));
+        return;
+    }
     tauri::Builder::default()
         // 2026-11-19：由 Rust 发起题库目录选择及本地 PDF 打开。
         .plugin(tauri_plugin_dialog::init())
@@ -62,11 +70,36 @@ fn main() {
         })
         .setup(|app| {
             // 2026-11-19：SQLite 启动失败时仍可打开设置与导出内存诊断。
-            let database = app.path().app_data_dir().ok()
-                .and_then(|directory| store::Database::open(&directory).ok())
-                .unwrap_or_else(store::Database::unavailable);
+            let database = match app.path().app_data_dir() {
+                Ok(directory) => {
+                    // 2026-12-11：启动瞬间可能被旧实例或杀毒软件短暂占用，重试再兜底。
+                    let mut opened = None;
+                    for attempt in 0..3 {
+                        match store::Database::open(&directory) {
+                            Ok(database) => { opened = Some(database); break; }
+                            Err(error) => {
+                                eprintln!("数据库打开失败（第 {} 次，{:?}）：{error}", attempt + 1, directory);
+                                std::thread::sleep(std::time::Duration::from_millis(300));
+                            }
+                        }
+                    }
+                    opened.unwrap_or_else(|| {
+                        eprintln!("数据库仍无法打开，本次以只读界面启动");
+                        store::Database::unavailable()
+                    })
+                }
+                Err(error) => {
+                    eprintln!("无法获取应用数据目录: {error}");
+                    store::Database::unavailable()
+                }
+            };
             // 2026-11-21：运行题库从 data 自动登记，迁移原默认目录绑定。
-            if let Err(error) = store::bank::bind_default_library(&database) {
+            // if let Err(error) = store::bank::bind_default_library(&database) {
+            // 2027-01-11：默认资料目录首次启动自动创建，无法创建时仍允许应用继续打开。
+            if let Err(error) = store::resources::prepare_default_directories(app.handle()) {
+                eprintln!("无法创建默认资源目录：{error}");
+            }
+            if let Err(error) = store::bank::bind_default_library(app.handle(), &database) {
                 eprintln!("无法登记本地题库目录：{error}");
             }
             app.manage(database);
@@ -76,6 +109,8 @@ fn main() {
             app.manage(store::prompts::PromptDocuments::default());
             // 2026-12-03：统一管理发音评估中的并发请求和取消。
             app.manage(store::pronunciation::PronunciationAssessmentService::default());
+            // 2026-12-10：桌面备份记录由用户选择的原生文件，避免大 JSON 经过渲染器来回传输。
+            app.manage(store::backup::SelectedBackupFile::default());
             // 2026-12-08：注册口语评估状态，由口语页面触发后台启动。
             app.manage(store::speaking_pronunciation::SpeakingPronunciation::default());
             app.manage(ai_teacher::commands::Teacher::default());
@@ -92,9 +127,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             store::list_records,
             store::save_record,
+            // 2026-12-10：把作文正式提交和草稿清理交给同一个桌面命令。
+            store::commit_writing_submission,
             store::delete_records,
             store::list_documents,
             store::put_document,
+            // 2026-12-10：Task 1 批改保存时检查既有报告版本。
+            store::save_writing_task1_analysis,
             // 2026-11-23：后台事务保存词表删除操作。
             store::remove_vocabulary_words,
             store::delete_document,
@@ -112,6 +151,8 @@ fn main() {
             store::ai_models::set_ai_model_variant,
             llm::test_ai_model,
             llm::generate_llm_text,
+            // 2026-12-10：Task 1 V2 的图文批改入口。
+            llm::writing_task1::grade_writing_task1,
             // 2026-12-08：对话、历史和备忘录追加共用桌面会话存储。
             assistant::list_assistant_sessions,
             assistant::list_assistant_turns,
@@ -139,6 +180,8 @@ fn main() {
             store::speaking::read_speaking_audio,
             // 2026-12-08：首次进入口语后，提前准备本机发音服务。
             store::speaking_pronunciation::prepare_speaking_pronunciation,
+            // 2026-12-10：训练大厅和设置页可预先显示本机运行环境状态。
+            store::speaking_pronunciation::pronunciada_runtime_available,
             // 2026-12-08：按已保存的口语录音执行本机发音评估。
             store::speaking_pronunciation::assess_speaking_reply,
             // 2026-11-23：注册单篇阅读恢复、中断和复习反馈命令。
@@ -147,6 +190,9 @@ fn main() {
             store::reading::apply_review_feedback,
             // 2026-11-19：读取用户选定的题库及其本地资产。
             store::bank::list_bank_folders,
+            // 2026-12-10：恢复的历史题库可重新关联本机目录。
+            store::bank::list_unbound_backup_banks,
+            store::bank::reconnect_backup_bank,
             store::bank::scan_bank_folder,
             store::bank::read_bank_text,
             store::bank::read_bank_media,
@@ -155,6 +201,12 @@ fn main() {
             store::resources::list_resource_directories,
             store::resources::choose_resource_directory,
             store::resources::reset_resource_directory,
+            // 2026-12-11：前端按人物浏览本机泛听音视频和听力文本。
+            store::extensive_listening::list_extensive_listening,
+            // 2026-12-11：人物卡片可新建、隐藏或按确认删除本地素材。
+            // store::extensive_listening::add_extensive_listening_person,
+            // 2026-12-11：添加人物由素材目录自动发现，卡片管理只保留删除入口。
+            store::extensive_listening::remove_extensive_listening_person,
             // 2026-11-21：课程笔记通过桌面命令读取和保存 Markdown。
             store::notes::list_course_notes,
             store::notes::read_course_note,
@@ -189,6 +241,11 @@ fn main() {
             // 2026-11-19：注册备份恢复和本地诊断入口。
             store::backup::preview_workspace_restore,
             store::backup::apply_workspace_restore,
+            // 2026-12-10：桌面文件和本机回退点在后端进行读取和恢复。
+            store::backup::choose_workspace_backup_file,
+            store::backup::preview_workspace_backup_location,
+            store::backup::apply_workspace_backup_location,
+            store::backup::export_workspace_backup_file,
             store::backup::list_workspace_backups,
             store::backup::create_workspace_backup,
             store::backup::read_workspace_backup,
@@ -201,6 +258,8 @@ fn main() {
             store::listening::save_listening_draft,
             store::listening::commit_listening_section,
         ])
-        .run(tauri::generate_context!())
+        // .run(tauri::generate_context!())
+        // 2027-01-11：运行与发布校验共用同一份嵌入资源。
+        .run(context)
         .expect("IETLS4PASS 无法启动");
 }

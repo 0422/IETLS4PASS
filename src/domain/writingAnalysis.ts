@@ -3,9 +3,11 @@
 import type { WritingAnalysis, WritingQuestion, WritingSubmission } from "./writing";
 // 2026-12-03：把已验证的拼写证据与显示正文分别保存。
 import { splitWritingSpelling, writingSpellingErrors } from "./writingSpelling";
+// 2026-12-10：Task 1 将实际题图证据交给桌面端加载，题源文字仅供标识。
+import { writingChartFiles } from "./writingVisual";
 
 export const WRITING_COACH_PROMPT = "writing-coach.md";
-const TASK1_SKILL = "IELTS-Writing-Task1-Skill.md";
+// const TASK1_SKILL = "IELTS-Writing-Task1-Skill.md";
 const TASK2_SKILL = "IELTS-Writing-Task2-Skill.md";
 
 function plainText(html: string) {
@@ -20,39 +22,52 @@ export function writingDuration(ms?: number) {
 }
 
 // 2026-12-01：评分 Skill 按 Task 分开提供，由模板组合成一次批改请求。
-export function writingSkillPrompt(task: WritingQuestion["task"]) {
-  return task === "1" ? TASK1_SKILL : TASK2_SKILL;
-}
+// export function writingSkillPrompt(task: WritingQuestion["task"]) {
+//   return task === "1" ? TASK1_SKILL : TASK2_SKILL;
+// }
 
 // 2026-12-01：题图不随请求发送，用剑桥雅思册次、Test 和题号指代，由模型自行核对图表。
 export function writingSourceReference(question: WritingQuestion) {
-  const paper = question.task === "1" ? "Academic Writing Task 1" : "Academic Writing Task 2";
-  const chart = question.category ? `，题型：${question.category}` : "";
+  // const paper = question.task === "1" ? "Academic Writing Task 1" : "Academic Writing Task 2";
+  // const chart = question.category ? `，题型：${question.category}` : "";
+  // 2026-12-10：这段来源说明只供沿用原模板的 Task 2 使用。
+  const paper = "Academic Writing Task 2";
   const code = question.code ? `，题库编号 ${question.code}` : "";
   const book = question.book > 0 ? `剑桥雅思 ${question.book}（Cambridge IELTS ${question.book}）` : "";
   const test = question.test > 0 ? ` Test ${question.test}` : "";
   if (!book || !test) {
-    return question.task === "1"
-      ? `题目未标注剑桥雅思册次与 Test 编号${code}${chart}。本次没有题图，请只依据下方题干评价，不要猜测图表数值。`
-      : `题目未标注剑桥雅思册次与 Test 编号${code}。题干已完整附在下方。`;
+    // return question.task === "1"
+    //   ? `题目未标注剑桥雅思册次与 Test 编号${code}${chart}。本次没有题图，请只依据下方题干评价，不要猜测图表数值。`
+    //   : `题目未标注剑桥雅思册次与 Test 编号${code}。题干已完整附在下方。`;
+    // 2026-12-10：Task 1 的题源现在随图表证据由独立请求发送。
+    return `题目未标注剑桥雅思册次与 Test 编号${code}。题干已完整附在下方。`;
   }
-  const reference = `${book}${test} 的 ${paper}${code}${chart}`;
-  return question.task === "1"
-    ? `出处：${reference}。\n本次没有直接附上题图，用这个出处指代题图：先核对这套剑桥雅思真题中该题的原图，` +
-      `确认图表类型、标题、单位、时间范围和关键数据后再评分。题目出处已经给出，不要仅因为“未附图”就把 TA 一律判为无法评估；` +
-      `只有在你无法确认原图内容时，才按 Skill 的规则把依赖图表的判断标为无法可靠评估，并且不要编造数据。`
-    : `出处：${reference}。\n题干已完整附在下方，不需要检索题图。`;
+  // const reference = `${book}${test} 的 ${paper}${code}${chart}`;
+  // return question.task === "1"
+  //   ? `出处：${reference}。\n本次没有直接附上题图，用这个出处指代题图：先核对这套剑桥雅思真题中该题的原图，` +
+  //     `确认图表类型、标题、单位、时间范围和关键数据后再评分。题目出处已经给出，不要仅因为“未附图”就把 TA 一律判为无法评估；` +
+  //     `只有在你无法确认原图内容时，才按 Skill 的规则把依赖图表的判断标为无法可靠评估，并且不要编造数据。`
+  //   : `出处：${reference}。\n题干已完整附在下方，不需要检索题图。`;
+  // 2026-12-10：保留 Task 2 的题型与题源措辞。
+  const chart = question.category ? `，题型：${question.category}` : "";
+  return `出处：${book}${test} 的 ${paper}${code}${chart}。\n题干已完整附在下方，不需要检索题图。`;
 }
 
 // 2026-12-01：批改输入只含出处、题面、作文和本次作答信息，Skill 文档负责评分与输出格式。
 export function writingAnalysisRequest(question: WritingQuestion, submission: WritingSubmission, wordCount: number) {
+  // 2026-12-10：避免从通用文本入口意外发送旧版 Task 1 批改。
+  if (question.task !== "2") throw new Error("Task 1 批改需要提供题图证据状态，请使用 Task 1 V2 入口。");
   const prompt = question.prompt.text || plainText(question.prompt.html);
   const source = writingSourceReference(question);
   return {
     // 2026-12-01：先给评分 Skill，再给本次题面和作文，请求末尾的出处说明可以补充题图处理方式。
-    promptIds: [writingSkillPrompt(question.task), WRITING_COACH_PROMPT],
+    // promptIds: [writingSkillPrompt(question.task), WRITING_COACH_PROMPT],
+    // 2026-12-10：Task 2 继续发送原有的两份提示词。
+    promptIds: [TASK2_SKILL, WRITING_COACH_PROMPT],
     variables: {
-      task: question.task === "1" ? "Task 1" : "Task 2",
+      // task: question.task === "1" ? "Task 1" : "Task 2",
+      // 2026-12-10：旧文本入口仅适用 Task 2。
+      task: "Task 2",
       category: question.category || "未分类",
       source,
       prompt,
@@ -63,6 +78,28 @@ export function writingAnalysisRequest(question: WritingQuestion, submission: Wr
       duration: writingDuration(submission.elapsedMs),
       essay: submission.answer,
       answer: submission.answer,
+    },
+  };
+}
+
+// 2026-12-10：本轮绑定具体题库、题目和提交；历史记录使用同一入口。
+export function writingTask1Request(question: WritingQuestion, submission: WritingSubmission, wordCount: number,
+  bankId: string, files: string[], sources: string[]) {
+  if (question.task !== "1" || submission.task !== "1" || submission.questionId !== question.id ||
+      (submission.bankId && submission.bankId !== bankId) || (submission.file && submission.file !== question.file)) {
+    throw new Error("当前题源与这份历史作文不匹配，无法发起批改。");
+  }
+  const prompt = question.prompt.text || plainText(question.prompt.html);
+  const reference = [question.book > 0 ? `剑桥雅思 ${question.book}` : "", question.test > 0 ? `Test ${question.test}` : "", question.code]
+    .filter(Boolean).join(" · ");
+  return {
+    bankId,
+    ...writingChartFiles(question, sources, files),
+    structuredVisual: question.visual,
+    variables: {
+      task: "Task 1", category: question.category || "未分类", source: reference || "题目未标注出处",
+      word_count: String(wordCount), duration: writingDuration(submission.elapsedMs), target_band: "7",
+      prompt, question: prompt, essay: submission.answer, answer: submission.answer,
     },
   };
 }

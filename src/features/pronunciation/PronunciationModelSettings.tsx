@@ -9,6 +9,8 @@ import { usePronunciationSettings } from "./usePronunciationData";
 const providerNames: Record<ProviderId, string> = {
   remote: "第三方远程 API（JSON）", local: "本地推理服务（JSON）", gop: "GOP / GOPT（本地 JSON）",
   continuous: "自研连续语流（本地 JSON）", speechace: "Speechace（待接入）", calliphon: "Calliphon（待接入）",
+  // 2026-12-10：Pronunciada 是随应用提供的本机评估选项。
+  pronunciada: "内置模型",
 };
 const createModel = (): AssessmentModel => ({
   id: crypto.randomUUID(), name: "", providerId: "local", endpoint: "", model: "", version: "",
@@ -70,7 +72,12 @@ export function PronunciationModelSettings() {
         <label>当前评估模型 <select value={settings.data?.selectedId ?? ""} disabled={busy || !settings.data}
           onChange={(event) => { const id = event.currentTarget.value; void run(() => pronunciationDesktop.selectModel(id || null)); }}>
           <option value="">离线练习</option>
-          {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+          {/* {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)} */}
+          {/* 2026-12-10：缺少运行环境的本机选项显示明确状态。 */}
+          {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}
+            disabled={model.providerId === "pronunciada" && settings.runtime.data === false}>
+            {model.name}{model.providerId === "pronunciada" && settings.runtime.data === false ? " · 需运行环境" : ""}
+          </option>)}
         </select></label>
       </div>
       <button className="button primary" disabled={busy || !settings.data} onClick={() => edit(createModel())}>添加模型</button>
@@ -79,16 +86,20 @@ export function PronunciationModelSettings() {
       <div className="section-heading">
         <div><h2>{model.name}</h2><span className="muted">{providerNames[model.providerId]} · {model.enabled ? "已启用" : "已禁用"}</span></div>
         <div className="table-actions">
-          <button className="button secondary" disabled={busy} onClick={() => edit(model)}>编辑</button>
-          <button className="button secondary" disabled={busy} onClick={() => void run(
-            () => pronunciationDesktop.saveModel({ ...model, enabled: !model.enabled }, null))}>{model.enabled ? "禁用" : "启用"}</button>
-          <button className="button secondary" disabled={busy} onClick={() => void run(
-            () => pronunciationDesktop.testModel(model.id), undefined, "连接成功，已更新评估能力。")}>测试连接</button>
-          {deleting === model.id
-            ? <><button className="button dangerous" disabled={busy} onClick={() => void run(
-              () => pronunciationDesktop.removeModel(model.id), () => { setDeleting(undefined); if (draft?.id === model.id) setDraft(undefined); })}>
-              确认删除</button><button className="text-button" onClick={() => setDeleting(undefined)}>取消</button></>
-            : <button className="text-button" disabled={busy} onClick={() => setDeleting(model.id)}>删除</button>}
+          {/* 2026-12-10：内置模型的运行环境可以检查，自定义模型继续提供配置管理。 */}
+          {model.providerId === "pronunciada" ? <button className="button secondary" disabled={busy} onClick={() => void run(
+            () => pronunciationDesktop.testModel(model.id), undefined, "本机 Pronunciada 服务已就绪。")}>检查本机服务</button> : <>
+            <button className="button secondary" disabled={busy} onClick={() => edit(model)}>编辑</button>
+            <button className="button secondary" disabled={busy} onClick={() => void run(
+              () => pronunciationDesktop.saveModel({ ...model, enabled: !model.enabled }, null))}>{model.enabled ? "禁用" : "启用"}</button>
+            <button className="button secondary" disabled={busy} onClick={() => void run(
+              () => pronunciationDesktop.testModel(model.id), undefined, "连接成功，已更新评估能力。")}>测试连接</button>
+            {deleting === model.id
+              ? <><button className="button dangerous" disabled={busy} onClick={() => void run(
+                () => pronunciationDesktop.removeModel(model.id), () => { setDeleting(undefined); if (draft?.id === model.id) setDraft(undefined); })}>
+                确认删除</button><button className="text-button" onClick={() => setDeleting(undefined)}>取消</button></>
+              : <button className="text-button" disabled={busy} onClick={() => setDeleting(model.id)}>删除</button>}
+          </>}
         </div>
       </div>
       <details><summary>评估能力</summary><div className="pronunciation-capabilities">
@@ -97,12 +108,21 @@ export function PronunciationModelSettings() {
           return <span key={id}>{title} · {support === "supported" ? "支持" : support === "unsupported" ? "不支持" : "尚未验证"}</span>;
         })}
       </div></details>
+      {/* 2026-12-10：在实际录音前说明本机依赖与首次使用状态。 */}
+      {model.providerId === "pronunciada" && <p className="muted" role="status">
+        {settings.runtime.isPending ? "正在查看本机运行环境…" : settings.runtime.data
+          ? "已找到本机运行环境，首次评估可能需要下载模型。"
+          : "请按项目 README 准备 third_party/pronunciada 运行环境。"}
+      </p>}
     </article>)}
     {draft && <form className="card pronunciation-model-form" onSubmit={submit} autoComplete="off">
       <h2>{settings.data?.models.some(({ id }) => id === draft.id) ? "编辑模型" : "添加模型"}</h2>
       <label>名称<input required maxLength={65} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })} /></label>
       <label>Provider<select value={draft.providerId} onChange={(e) => setDraft({ ...draft, providerId: e.currentTarget.value as ProviderId })}>
-        {Object.entries(providerNames).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
+        {/* {Object.entries(providerNames).map(([id, label]) => <option value={id} key={id}>{label}</option>)} */}
+        {/* 2026-12-10：添加表单只列出需要用户配置的服务类型。 */}
+        {Object.entries(providerNames).filter(([id]) => id !== "pronunciada")
+          .map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
       <label>服务地址<input required type="url" value={draft.endpoint} placeholder="http://127.0.0.1:8000/"
         onChange={(e) => setDraft({ ...draft, endpoint: e.currentTarget.value })} /></label>
       <label>API Key<input type="password" autoComplete="new-password" value={apiKey} disabled={clearKey}

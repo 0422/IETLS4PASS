@@ -21,6 +21,8 @@ const WRITING_SPELLING_ADDENDUM: &str = concat!(
 );
 
 mod openai_compatible;
+// 2026-12-10：Task 1 使用支持题图和证据元数据的独立批改入口。
+pub mod writing_task1;
 // 2026-11-21：语音转写与文本模型调用分离。
 pub mod asr;
 
@@ -37,6 +39,9 @@ pub(crate) struct GenerationParameters {
     thinking: Option<Thinking>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<ReasoningEffort>,
+    // 2026-12-10：每个模型变体单独标记题图能力，仅用于本地选路。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    task1_image_models: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -78,6 +83,12 @@ impl GenerationParameters {
             || params.top_p.is_some_and(|value| !(0.0..=1.0).contains(&value))
             || params.max_tokens == Some(0) {
             return Err("temperature 应为 0–2，top_p 应为 0–1，max_tokens 应为正整数。".into());
+        }
+        // 2026-12-10：避免将空白或过大的本地图像能力列表存入连接配置。
+        if params.task1_image_models.len() > 100 || params.task1_image_models.iter().any(|name| {
+            name.is_empty() || name.trim() != name || name.len() > 200 || name.chars().any(char::is_control)
+        }) {
+            return Err("支持图像的模型列表包含无效的模型名。".into());
         }
         Ok(params)
     }
@@ -132,12 +143,22 @@ pub struct TextCompletion {
 // 2026-11-22：仅模型服务内部能发送已组合的完整提示词。
 // async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCompletion, String> {
 // 2026-12-08：虚拟助手使用独立的业务提示词，复用当前启用的文本连接。
-pub(crate) async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCompletion, String> {
+// pub(crate) async fn generate_text(db: &Database, messages: &[TextMessage]) -> Result<TextCompletion, String> {
+// 2026-12-10：助手整轮共用经过确认的模型连接，补充历史时也使用同一目的地。
+pub(crate) async fn generate_text(profile: &TextModel, messages: &[TextMessage]) -> Result<TextCompletion, String> {
     if !messages.iter().any(|message| !message.content.trim().is_empty()) {
         return Err("请提供要发送给文本模型的消息。".into());
     }
-    let profile = load_text_model(db, None)?;
-    let reply = openai_compatible::complete(&profile, messages, &profile.parameters).await?;
+    // let profile = load_text_model(db, None)?;
+    // let reply = openai_compatible::complete(&profile, messages, &profile.parameters).await?;
+    // 2026-12-10：用本轮已读取的连接和参数发送。
+    let reply = openai_compatible::complete(profile, messages, &profile.parameters).await?;
+    // 2026-12-10：有题图的写作回复复用相同的正文与截断处理。
+    text_completion(reply)
+}
+
+// 2026-12-10：文本和图文返回同一补全类型。
+fn text_completion(reply: openai_compatible::Reply) -> Result<TextCompletion, String> {
     let content = reply.content.ok_or_else(|| {
         if reply.finish_reason.as_deref() == Some("length") {
             "回复达到输出长度上限，请增加 max_tokens 后重试。".to_string()
@@ -210,7 +231,10 @@ pub async fn generate_llm_text(
         messages.push(TextMessage { role: TextRole::System, content: system });
     }
     messages.extend(request.messages);
-    generate_text(db.inner(), &messages).await
+    // generate_text(db.inner(), &messages).await
+    // 2026-12-10：通用文本入口先从数据库读取当前模型，再把模型配置传给发送函数。
+    let profile = load_text_model(db.inner(), None)?;
+    generate_text(&profile, &messages).await
 }
 
 #[derive(Serialize)]

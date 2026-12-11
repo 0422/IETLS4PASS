@@ -7,11 +7,17 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
-use tauri::{AppHandle, State};
+// use serde::Serialize;
+// use tauri::{AppHandle, State};
+// 2026-12-10：题库逻辑标识可随备份保存，并通过本机目录选择重新关联。
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use super::{key, message, CommandResult, Database};
+// use super::{key, message, CommandResult, Database};
+// 2026-12-10：旧备份也可从已有作答中推断待重连的题库标识。
+use super::{key, message, CommandResult, Database, WorkspaceBackup};
 
 const TEXT_LIMIT: u64 = 8 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 96 * 1024 * 1024;
@@ -33,10 +39,114 @@ pub struct BankScan {
     files: Vec<String>,
     skipped: usize,
     revision: String,
+    // 2026-12-10：写作扫描返回各 JSON 的修订值，只重读变化的题目。
+    file_revisions: std::collections::BTreeMap<String, String>,
 }
 
 fn folder_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BankFolder> {
     Ok(BankFolder { id: row.get(0)?, kind: row.get(1)?, title: row.get(2)?, root: row.get(3)? })
+}
+
+// 2026-12-10：备份仅携带题库标识、科目和名称，目标机器独立选择实际路径。
+#[derive(Clone, Deserialize, Serialize)]
+pub struct BackupBankSource { id: String, kind: String, title: String }
+
+const RESTORE_SOURCE_PREFIX: &str = "restore-bank:";
+
+pub(super) fn backup_sources(connection: &Connection) -> CommandResult<Vec<BackupBankSource>> {
+    let mut query = connection.prepare("SELECT id, kind, title FROM bank_folders ORDER BY id").map_err(message)?;
+    let rows = query.query_map([], |row| Ok(BackupBankSource { id: row.get(0)?, kind: row.get(1)?, title: row.get(2)? })).map_err(message)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(message)
+}
+
+pub(super) fn validate_backup_sources(sources: &[BackupBankSource]) -> CommandResult<()> {
+    let mut ids = std::collections::HashSet::new();
+    for source in sources {
+        key(&source.id)?;
+        // if !source.id.starts_with("folder-") || !SUBJECT_FOLDERS.iter().any(|(kind, _)| *kind == source.kind)
+        // 2026-12-10：明确按字符串比较归档题库的科目。
+        if !source.id.starts_with("folder-") || !SUBJECT_FOLDERS.iter().any(|(kind, _)| *kind == source.kind.as_str())
+            || source.title.trim().is_empty() || !ids.insert(&source.id) {
+            return Err("备份中的题库来源无效或重复。".into());
+        }
+    }
+    Ok(())
+}
+
+// 2026-12-10：用旧档中明确的科目与题库编号恢复可重连项，未知题源保持原数据。
+pub(super) fn legacy_backup_sources(backup: &WorkspaceBackup) -> Vec<BackupBankSource> {
+    let mut sources = std::collections::BTreeMap::new();
+    let mut add = |kind: &str, bank_id: &serde_json::Value| {
+        if let Some(id) = bank_id.as_str().filter(|id| id.starts_with("folder-") && key(id).is_ok()) {
+            sources.entry(id.to_owned()).or_insert_with(|| BackupBankSource {
+                id: id.to_owned(), kind: kind.to_owned(), title: format!("历史题库 {}", id.chars().skip(7).take(8).collect::<String>()),
+            });
+        }
+    };
+    for record in &backup.records {
+        if let Some(kind @ ("reading" | "listening")) = record["kind"].as_str() { add(kind, &record["bankId"]); }
+    }
+    for document in &backup.documents {
+        match document.collection.as_str() {
+            "drafts" | "review-plans" => add("reading", &document.value["bankId"]),
+            "listening-drafts" => add("listening", &document.value["bankId"]),
+            "writing-drafts" | "writing-submissions" => add("writing", &document.value["bankId"]),
+            _ => {}
+        }
+    }
+    sources.into_values().collect()
+}
+
+pub(super) fn remember_unbound_sources(connection: &Connection, sources: Vec<BackupBankSource>) -> CommandResult<()> {
+    for source in sources {
+        if lookup(connection, &source.id).is_ok() { continue; }
+        let id = format!("{RESTORE_SOURCE_PREFIX}{}", source.id);
+        super::reading::write_document(connection, "settings", &id, &serde_json::to_value(source).map_err(message)?)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_unbound_backup_banks(db: State<'_, Database>) -> CommandResult<Vec<BackupBankSource>> {
+    let connection = db.lock()?;
+    let mut query = connection.prepare("SELECT document_json FROM workspace_documents
+        WHERE collection = 'settings' AND id LIKE 'restore-bank:%' ORDER BY id").map_err(message)?;
+    let rows = query.query_map([], |row| row.get::<_, String>(0)).map_err(message)?;
+    rows.map(|row| serde_json::from_str(&row.map_err(message)?).map_err(message)).collect()
+}
+
+#[tauri::command]
+pub async fn reconnect_backup_bank(app: AppHandle, id: String) -> CommandResult<Option<BankFolder>> {
+    key(&id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.state::<Database>();
+        let entry_id = format!("{RESTORE_SOURCE_PREFIX}{id}");
+        let entry = super::reading::document(&*db.lock()?, "settings", &entry_id)?.ok_or("未找到待重连的题库。")?;
+        let source: BackupBankSource = serde_json::from_value(entry).map_err(message)?;
+        validate_backup_sources(std::slice::from_ref(&source))?;
+        if source.id != id { return Err("待重连题库的标识无效。".into()); }
+        let Some(selected) = app.dialog().file().blocking_pick_folder() else { return Ok(None); };
+        let root = fs::canonicalize(selected.into_path().map_err(message)?).map_err(message)?;
+        if source.kind == "reading" {
+            let scan = scan(BankFolder { id: id.clone(), kind: source.kind.clone(), title: source.title.clone(), root: root.to_string_lossy().into_owned() })?;
+            // if !scan.files.iter().any(|file| file == "index.json" || file.ends_with("/index.json") || file.ends_with("manifest.js")) {
+            //     return Err("请选择含阅读题库索引或清单的原题库目录。".into());
+            // 2026-12-10：历史阅读题库也可能只包含原题 PDF。
+            if !scan.files.iter().any(|file| file == "index.json" || file.ends_with("/index.json") || file.ends_with("manifest.js") || file.to_ascii_lowercase().ends_with(".pdf")) {
+                return Err("请选择含阅读题库索引、清单或原题 PDF 的目录。".into());
+            }
+        } else { validate_subject_directory(&source.kind, &root)?; }
+        let path = root.to_str().ok_or("目录名称无法保存。")?;
+        let mut connection = db.lock()?;
+        let tx = connection.transaction().map_err(message)?;
+        if super::reading::document(&tx, "settings", &entry_id)?.is_none() { return Err("该题库已重连或工作区已变化。".into()); }
+        tx.execute("INSERT INTO bank_folders (id, kind, root, root_key, title) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, source.kind, path, format!("restored:{id}"), source.title]).map_err(message)?;
+        tx.execute("DELETE FROM workspace_documents WHERE collection = 'settings' AND id = ?1", [&entry_id]).map_err(message)?;
+        let folder = lookup(&tx, &id)?;
+        tx.commit().map_err(message)?;
+        Ok(Some(folder))
+    }).await.map_err(message)?
 }
 
 fn lookup(connection: &Connection, id: &str) -> CommandResult<BankFolder> {
@@ -79,10 +189,15 @@ fn path_key(path: &Path) -> String {
     if cfg!(windows) { value.to_lowercase() } else { value.into_owned() }
 }
 
-pub fn bind_default_library(db: &Database) -> CommandResult<()> {
+// pub fn bind_default_library(db: &Database) -> CommandResult<()> {
+// 2027-01-11：自动登记与设置页使用同一个默认库，保留数据库中已有的题库绑定。
+pub fn bind_default_library(app: &AppHandle, db: &Database) -> CommandResult<()> {
     let Some(base) = program_directory() else { return Ok(()); };
-    let Ok(data) = fs::canonicalize(base.join("data")) else { return Ok(()); };
-    if !data.starts_with(&base) { return Ok(()); }
+    // let Ok(data) = fs::canonicalize(base.join("library").join("banks")) else { return Ok(()); };
+    // if !data.starts_with(&base) { return Ok(()); }
+    // 2027-01-11：规范化用户资料根，再检查默认科目目录是否位于其中。
+    let library = super::resources::library_directory(app)?;
+    let Ok(data) = fs::canonicalize(library.join("banks")) else { return Ok(()); };
     let mut connection = db.lock()?;
     let tx = connection.transaction().map_err(message)?;
     for (kind, legacy) in SUBJECT_FOLDERS.into_iter().filter(|(kind, _)| *kind != "reading") {
@@ -90,7 +205,16 @@ pub fn bind_default_library(db: &Database) -> CommandResult<()> {
         if super::resources::configured_directory(&tx, kind)?.is_some() { continue; }
         let Ok(path) = fs::canonicalize(data.join(kind)) else { continue; };
         if !path.starts_with(&data) || !path.is_dir() { continue; }
-        let previous_key = path_key(&base.join("IELTS资料").join(legacy));
+        // let previous_key = path_key(&base.join("IELTS资料").join(legacy));
+        // 2027-01-11：旧版仍有资料的绑定在新版默认目录为空时继续可用。
+        let mut previous = base.join("IELTS资料").join(legacy);
+        if let Some(old) = super::resources::old_default_directory(kind) {
+            if subject_id(&tx, kind, &old)?.is_some() { previous = old; }
+            if subject_id(&tx, kind, &previous)?.is_some() && !fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
+                continue;
+            }
+        }
+        let previous_key = path_key(&previous);
         let new_key = path_key(&path);
         let root = path.to_str().ok_or_else(|| "目录名称无法保存。".to_string())?;
         // 2026-11-21：换目录时沿用旧题库编号，使听力成绩、草稿和题目路径继续关联。
@@ -141,11 +265,17 @@ pub fn list_bank_folders(db: State<'_, Database>) -> CommandResult<Vec<BankFolde
     let rows = statement.query_map([], folder_row).map_err(message)?;
     // 2026-11-21：停用已搬走的原默认题库目录，保留数据库中的题库编号以供旧记录使用。
     let mut folders = rows.collect::<Result<Vec<_>, _>>().map_err(message)?;
+    // 2026-12-10：已重连的历史题库保留在列表中，即使系统还绑定了另一个当前题库目录。
+    let mut historical = connection.prepare("SELECT id FROM bank_folders WHERE root_key LIKE 'restored:%'").map_err(message)?;
+    let historical = historical.query_map([], |row| row.get::<_, String>(0)).map_err(message)?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>().map_err(message)?;
     // 2026-11-23：手动目录生效期间只扫描该科目选中的路径，历史题库编号继续保留。
     for kind in ["listening", "speaking", "writing"] {
         if let Some(root) = super::resources::configured_directory(&connection, kind)? {
             let active = path_key(&root);
-            folders.retain(|folder| folder.kind != kind || path_key(Path::new(&folder.root)) == active);
+            // folders.retain(|folder| folder.kind != kind || path_key(Path::new(&folder.root)) == active);
+            // 2026-12-10：历史题库允许用原标识继续回看。
+            folders.retain(|folder| folder.kind != kind || path_key(Path::new(&folder.root)) == active || historical.contains(&folder.id));
         }
     }
     if let Some(base) = program_directory() {
@@ -220,7 +350,17 @@ fn scan(folder: BankFolder) -> CommandResult<BankScan> {
     let mut hash = DefaultHasher::new();
     entries.hash(&mut hash);
     let revision = format!("{:016x}", hash.finish());
-    Ok(BankScan { folder, files: entries.into_iter().map(|entry| entry.0).collect(), skipped, revision })
+    // Ok(BankScan { folder, files: entries.into_iter().map(|entry| entry.0).collect(), skipped, revision })
+    // 2026-12-10：仅给写作的 JSON 计算文件修订，缩小其他扫描的返回数据。
+    let file_revisions = if folder.kind == "writing" {
+        entries.iter().filter(|(path, length, modified)| path.to_ascii_lowercase().ends_with(".json") && length.is_some() && modified.is_some())
+            .map(|entry| {
+                let mut hash = DefaultHasher::new();
+                entry.hash(&mut hash);
+                (entry.0.clone(), format!("{:016x}", hash.finish()))
+            }).collect()
+    } else { Default::default() };
+    Ok(BankScan { folder, files: entries.into_iter().map(|entry| entry.0).collect(), skipped, revision, file_revisions })
 }
 
 // 2026-11-23：保存路径前检查目录中至少有该科目扫描器可识别的资源。
@@ -285,6 +425,21 @@ pub(crate) fn teacher_listening_bytes(db: &Database, id: &str, relative: &str, t
     let folder = { let connection = db.lock()?; lookup(&connection, id)? };
     if folder.kind != "listening" { return Err("TEACHER_SOURCE_MISMATCH".into()); }
     read_bytes(folder, relative.to_owned(), text)
+}
+
+// 2026-12-10：评分只从已绑定的写作题库读取图像，复用资源路径的校验。
+pub(crate) fn writing_chart_bytes(db: &Database, id: &str, relative: &str, limit: u64) -> CommandResult<Vec<u8>> {
+    let folder = { let connection = db.lock()?; lookup(&connection, id)? };
+    if folder.kind != "writing" { return Err("题图必须来自已绑定的写作题库。".into()); }
+    let root = fs::canonicalize(&folder.root).map_err(message)?;
+    let path = relative_file(&root, relative)?;
+    if !matches!(extension(&path).as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return Err("批改支持 PNG、JPEG、WebP 或静态 GIF 题图。".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path).map_err(message)?.take(limit + 1).read_to_end(&mut bytes).map_err(message)?;
+    if bytes.len() as u64 > limit { return Err("本题图像超过批改可上传大小。".into()); }
+    Ok(bytes)
 }
 
 #[tauri::command]

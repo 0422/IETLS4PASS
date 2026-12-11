@@ -26,16 +26,34 @@ pub(super) fn document(connection: &Connection, collection: &str, id: &str) -> C
         "SELECT document_json FROM workspace_documents WHERE collection = ?1 AND id = ?2",
         params![collection, id], |row| row.get(0),
     ).optional().map_err(message)?;
-    entry.map(read_json).transpose()
+    // entry.map(read_json).transpose()
+    // 2026-12-10：录音读取保留原调用接口，所需字节来自独立附件。
+    entry.map(|entry| {
+        let mut value = read_json(entry)?;
+        super::audio::hydrate(connection, collection, id, &mut value)?;
+        Ok(value)
+    }).transpose()
 }
 
 // 2026-11-21：口语存档复用工作区 JSON 文档的事务写入。
 pub(super) fn write_document(connection: &Connection, collection: &str, id: &str, value: &Value) -> CommandResult<()> {
+    // 2026-12-10：录音的 JSON 文档只写入引用关系和评估结果。
+    let mut metadata;
+    let mut wav = None;
+    let value = if super::audio::is_audio(collection) && value.get("wav").is_some() {
+        let encoded = value["wav"].as_str().ok_or("录音格式无效。")?;
+        wav = Some(super::speaking::recording_bytes(encoded)?);
+        metadata = value.clone();
+        if let Some(fields) = metadata.as_object_mut() { fields.remove("wav"); }
+        &metadata
+    } else { value };
     connection.execute(
         "INSERT INTO workspace_documents(collection, id, document_json) VALUES (?1, ?2, ?3)
          ON CONFLICT(collection, id) DO UPDATE SET document_json = excluded.document_json",
         params![collection, id, value.to_string()],
     ).map_err(message)?;
+    // 2026-12-10：附件与元数据使用调用方的同一 SQLite 事务。
+    if let Some(wav) = wav { super::audio::attach(connection, collection, id, &wav)?; }
     Ok(())
 }
 

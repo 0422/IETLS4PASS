@@ -147,7 +147,9 @@ export function SpeakingBank() {
       <ul>{problems.map((problem, index) => <li key={`${index}:${problem}`}>{problem}</li>)}</ul>
     </details>}
     {visible.length ? <div className="card table-scroll"><table>
-      <thead><tr><th>话题</th><th>分类</th><th>来源</th><th>状态</th><th>操作</th></tr></thead>
+      {/* <thead><tr><th>话题</th><th>分类</th><th>来源</th><th>状态</th><th>操作</th></tr></thead> */}
+      {/* 2026-12-09：与四科题库的操作列对齐。 */}
+      <thead><tr><th>话题</th><th>分类</th><th>来源</th><th>状态</th><th className="catalog-action-heading">操作</th></tr></thead>
       <tbody>{visible.map((topic) => {
         const id = speakingTopicId(topic);
         const to = speakingLink(part, category, id);
@@ -156,11 +158,19 @@ export function SpeakingBank() {
         const practiced = Boolean(state && state.attempts > 0);
         const status = state?.running ? "进行中" : practiced ? `已练习 ${state?.attempts ?? 0} 次` : "未练习";
         const statusClass = state?.running ? " running" : practiced ? "" : " muted";
-        return <tr key={id}><td><Link to={to}>{topic.title}</Link></td><td>{topic.category}</td>
+        // 2026-12-09：话题行使用一个练习入口，避免标题和操作链接重复进入同一页面。
+        const actionLabel = state?.running ? "继续练习" : practiced ? "再练一次" : "开始练习";
+        // return <tr key={id}><td><Link to={to}>{topic.title}</Link></td><td>{topic.category}</td>
+        return <tr key={id}><td><strong>{topic.title}</strong></td><td>{topic.category}</td>
           {/* 2026-11-21：详情页可直接开始口语练习。 */}
           <td>{topic.book || "—"}</td>
           <td><span className={`speaking-state${statusClass}`}>{status}</span></td>
-          <td><Link to={to}>{state?.running ? "继续练习" : practiced ? "再练一次" : "开始练习"}</Link></td></tr>;
+          {/* <td><Link to={to}>{state?.running ? "继续练习" : practiced ? "再练一次" : "开始练习"}</Link></td></tr> */}
+          {/* 2026-12-09：操作文字随会话状态区分开始、继续和再练。 */}
+          <td><div className="catalog-row-actions">
+            <Link className="catalog-action catalog-action-main" data-resuming={state?.running || undefined}
+              to={to} aria-label={`${actionLabel}：${topic.title}`}>{actionLabel}</Link>
+          </div></td></tr>;
       })}</tbody>
     </table></div> : <p className="card empty">{catalog.isLoading ? "正在读取口语题目…" : !folders.length
       ? "请在设置中选择口语目录或包含口语子目录的资料总目录。" : "当前筛选下没有口语话题。"}</p>}

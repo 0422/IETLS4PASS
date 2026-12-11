@@ -22,13 +22,20 @@ export function writingAnalysisCaptures(reports: readonly WritingAnalysis[], sub
   return reports.flatMap((report) => {
     const submission = lookup.get(report.submissionId);
     if (!submission) return [];
-    return writingSpellingErrors(report, submission).map((error) => {
+    // return writingSpellingErrors(report, submission).map((error) => {
+    // 2026-12-10：历史批改产生的既有词汇来源保留，当前验证通过的拼写优先。
+    const versions = [...(report.previousVersions ?? []), report];
+    const byPosition = new Map(versions.flatMap((version) => writingSpellingErrors(version, submission)
+      .map((error) => [error.start, { error, createdAt: version.createdAt }] as const)));
+    return [...byPosition.values()].map(({ error, createdAt }) => {
       const occurrenceKey = writingSpellingKey(submission.id, error.start);
       return { id: occurrenceKey, word: { target: error.correct, context: error.context, origins: [{
         kind: "writing-error", collectedBy: "analysis", occurrenceKey,
         label: `${report.title} · AI 分析`, questionId: report.questionId, task: report.task,
         bankId: submission.bankId, file: submission.file, submissionId: submission.id,
-        surface: "analysis", context: error.context, wrong: error.wrong, createdAt: report.createdAt,
+        // surface: "analysis", context: error.context, wrong: error.wrong, createdAt: report.createdAt,
+        // 2026-12-10：词汇出处仍使用产生拼写证据的那份报告时间。
+        surface: "analysis", context: error.context, wrong: error.wrong, createdAt,
       }] } };
     });
   });

@@ -1,21 +1,28 @@
+// 2027-01-11?????????????????????
 // 2026-12-02：学习诊断的写作视图，按 Task 和筛选范围汇总已保存的单次 AI 分析。
 import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { dateText } from "../domain/records";
-import type { WritingAnalysis, WritingQuestion, WritingSubmission, WritingTask } from "../domain/writing";
-import { writingQuestionKey } from "../domain/writing";
+// import type { WritingAnalysis, WritingQuestion, WritingSubmission, WritingTask } from "../domain/writing";
+// 2026-12-10：诊断直接使用写作目录索引返回的题目类型。
+import type { WritingAnalysis, WritingSubmission, WritingTask } from "../domain/writing";
+// import { writingQuestionKey } from "../domain/writing";
 import {
-  writingAnalysisScores, writingDiagnosisCategories, writingDiagnosisKey, writingDiagnosisPayload,
+  // writingAnalysisScores, writingDiagnosisCategories, writingDiagnosisKey, writingDiagnosisPayload,
+  // 2026-12-10：新版记录读取结构化分数，维持历史 Markdown 兼容。
+  writingReportScores, writingDiagnosisCategories, writingDiagnosisKey, writingDiagnosisPayload,
   writingDiagnosisPrompt, writingDiagnosisSkill,
 } from "../domain/writingDiagnosis";
 import type { WritingAnalysisScores, WritingDiagnosisMode, WritingDiagnosisReport, WritingDiagnosisRecord } from "../domain/writingDiagnosis";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
 import {
-  useWritingAnalyses, useWritingCatalog, useWritingDiagnoses, useWritingSubmissions,
+  // useWritingAnalyses, useWritingCatalog, useWritingDiagnoses, useWritingSubmissions,
+  // 2026-12-10：写作诊断按提交的题库来源匹配话题与分类。
+  indexWritingQuestions, useWritingAnalyses, useWritingCatalog, useWritingDiagnoses, useWritingSubmissions,
   writingAnalysesKey, writingCatalogKey, writingDiagnosesKey, writingSubmissionsKey,
 } from "../services/writingBank";
-import { NoteMarkdown } from "./NoteMarkdown";
+import { NoteMarkdown } from "../components/NoteMarkdown";
 // 2026-12-02：写作诊断列表按卡片高度分页。
 import { useFitRows } from "./useFitRows";
 
@@ -26,6 +33,14 @@ interface DiagnosisEntry {
   questionType: string;
   topics: string[];
   scores: WritingAnalysisScores;
+}
+
+// 2026-12-10：列表中明确解释新版报告总分缺失的原因。
+function entryBand(entry: DiagnosisEntry) {
+  const verification = entry.analysis.task1V2;
+  if (verification?.invalidDimensions.length) return "评分证据异常";
+  if (verification?.scores.TA === null) return "无法可靠评估";
+  return entry.scores.overall?.toFixed(1) ?? "—";
 }
 
 const allModes: { value: WritingDiagnosisMode; label: string }[] = [
@@ -60,21 +75,28 @@ export function WritingDiagnosis() {
   // 2026-12-02：单次分析按提交关联题目，题型取提交时保存的分类，话题取当前题库。
   const entries = useMemo(() => {
     const submissionById = new Map((submissions.data ?? []).map(({ value }) => [value.id, value]));
-    const questionByKey = new Map<string, WritingQuestion>();
-    for (const folder of catalog.data ?? []) {
-      for (const question of folder.questions) questionByKey.set(writingQuestionKey(question.task, question.id), question);
-    }
+    // const questionByKey = new Map<string, WritingQuestion>();
+    // for (const folder of catalog.data ?? []) {
+    //   for (const question of folder.questions) questionByKey.set(writingQuestionKey(question.task, question.id), question);
+    // }
+    // 2026-12-10：同号题的题型与话题按实际提交来源找回。
+    const questionIndex = indexWritingQuestions(catalog.data ?? []);
     const result: DiagnosisEntry[] = [];
     for (const { value: analysis } of analyses.data ?? []) {
       const submission = submissionById.get(analysis.submissionId);
       if (!submission) continue;
-      const question = questionByKey.get(writingQuestionKey(analysis.task, analysis.questionId));
+      // const question = questionByKey.get(writingQuestionKey(analysis.task, analysis.questionId));
+      // 2026-12-10：优先使用提交携带的题库，旧提交仅在唯一匹配时读取当前题目。
+      const key = questionIndex.recordKey(submission);
+      const question = key ? questionIndex.questions.get(key)?.question : undefined;
       result.push({
         analysis, submission,
         code: submission.code || question?.code || "",
         questionType: submission.category || question?.category || "",
         topics: question?.topics ?? [],
-        scores: writingAnalysisScores(analysis.content),
+        // scores: writingAnalysisScores(analysis.content),
+        // 2026-12-10：禁止使用报告正文覆盖结构化空分和异常状态。
+        scores: writingReportScores(analysis),
       });
     }
     return result.sort((left, right) => right.analysis.createdAt.localeCompare(left.analysis.createdAt));
@@ -115,7 +137,12 @@ export function WritingDiagnosis() {
     submittedAt: entry.submission.submittedAt,
     analysisAt: entry.analysis.createdAt,
     scores: entry.scores,
-    analysisReport: entry.analysis.content,
+    // analysisReport: entry.analysis.content,
+    // 2026-12-10：原文引用异常的正文不再作为历史问题的证据来源。
+    analysisReport: entry.analysis.task1V2?.invalidQuotes ? "报告存在无法定位的原文引用，正文暂不参与问题归纳。"
+      : entry.analysis.content,
+    validation: entry.analysis.task1V2 ? { visualEvidence: entry.analysis.task1V2.evidence.kind,
+      invalidQuotes: entry.analysis.task1V2.invalidQuotes, invalidDimensions: entry.analysis.task1V2.invalidDimensions } : undefined,
   })), [rows]);
 
   // 2026-12-02：每种筛选范围读取最新一份报告，切换筛选不会自动调用模型。
@@ -246,7 +273,9 @@ export function WritingDiagnosis() {
                 <td><b>{entry.analysis.title}</b><small>{entry.code || entry.analysis.questionId}</small></td>
                 <td>{entry.questionType || "—"}</td>
                 {task === "2" && <td>{entry.topics.join("、") || "—"}</td>}
-                <td>{entry.scores.overall?.toFixed(1) ?? "—"}</td>
+                {/* <td>{entry.scores.overall?.toFixed(1) ?? "—"}</td> */}
+                {/* 2026-12-10：没有可靠估分时展示原因。 */}
+                <td>{entryBand(entry)}</td>
                 <td>{dateText(entry.analysis.createdAt)}</td>
               </tr>)}</tbody>
             </table>
@@ -286,7 +315,9 @@ export function WritingDiagnosis() {
             <h2>{selected.analysis.title}</h2>
             <p className="muted">{selected.code || selected.analysis.questionId} · {selected.questionType || "—"}
               {" · "}{dateText(selected.submission.submittedAt)}
-              {" · "}得分 {selected.scores.overall?.toFixed(1) ?? "—"}</p>
+              {/* {" · "}得分 {selected.scores.overall?.toFixed(1) ?? "—"}</p> */}
+              {/* 2026-12-10：详情和列表使用同一已验证的总分状态。 */}
+              {" · "}得分 {entryBand(selected)}</p>
           </div>
           <button type="button" className="text-button" onClick={() => setSelected(undefined)}>关闭</button>
         </div>

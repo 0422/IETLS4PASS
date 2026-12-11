@@ -6,6 +6,8 @@ import { useEffect } from "react";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
 // 2026-11-23：清空工作区前先结束已发起的后台词条删除。
 import { vocabularyRemovals } from "../services/vocabularyRemovals";
+// 2026-12-10：重置前等待各练习页写完，避免过期写入在重置后恢复。
+import { flushWorkspaceWrites } from "../services/workspaceWrites";
 import { Backups } from "./Backups";
 import { Diagnostics } from "./Diagnostics";
 // 2026-11-27：在日志页维护本机的考试计划。
@@ -68,7 +70,10 @@ export function SystemSettings() {
   const reset = useMutation({
     // 2026-11-23：重置之后不会再写入重置前的词条删除标记。
     mutationFn: async () => {
-      await vocabularyRemovals.flush(cache);
+      // await vocabularyRemovals.flush(cache);
+      // 2026-12-10：任一待保存操作失败时保留现有学习数据。
+      await flushWorkspaceWrites();
+      if (!await vocabularyRemovals.flush(cache)) throw new Error("词条变更未能保存，请检查后重试。");
       return desktop.reset();
     },
     onSuccess: async () => {
@@ -105,7 +110,9 @@ export function SystemSettings() {
       {/* 2026-11-21：重置范围在操作的确认弹窗中说明。 */}
       <h2>重置本机数据</h2>
       <button type="button" className="button dangerous" disabled={!enabled || reset.isPending} onClick={() => {
-        if (window.confirm("确认清空学习数据、导入资料、AI 模型连接及密钥和本机回退点？")) reset.mutate();
+        // if (window.confirm("确认清空学习数据、导入资料、AI 模型连接及密钥和本机回退点？")) reset.mutate();
+        // 2026-12-10：重置确认提示同步说明 AI 会话和 Markdown 文件的处理范围。
+        if (window.confirm("确认清空学习记录、AI 会话、目录绑定、模型连接及密钥和本机回退点？备忘录和 Prompt 文件会保留。")) reset.mutate();
       }}>重置学习数据</button>
     </section>
   </>;

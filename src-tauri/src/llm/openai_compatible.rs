@@ -5,17 +5,77 @@ use reqwest::{redirect::Policy, Client};
 use serde::{Deserialize, Serialize};
 
 use super::{GenerationParameters, TextMessage, TextModel, TokenUsage};
+// 2026-12-10：保留其他业务的纯文本序列化，Task 1 可发送带原图的内容数组。
+use super::TextRole;
 
 #[derive(Serialize)]
-struct ChatRequest<'a> {
+// struct ChatRequest<'a> {
+// 2026-12-10：同一传输入口接受文本消息或图文消息。
+struct ChatRequest<'a, Message> {
     model: &'a str,
-    messages: &'a [TextMessage],
+    // messages: &'a [TextMessage],
+    // 2026-12-10：兼容 OpenAI content 字符串和数组两种格式。
+    messages: &'a [Message],
     stream: bool,
     // 2026-11-29：教师在已知支持的服务上使用 JSON 对象输出。
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<serde_json::Value>,
     #[serde(flatten)]
     parameters: &'a GenerationParameters,
+}
+
+// 2026-12-10：图文消息只把题图放在对应的用户轮次。
+#[derive(Serialize)]
+struct VisualMessage<'a> {
+    role: &'a TextRole,
+    content: VisualContent<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum VisualContent<'a> {
+    Text(&'a str),
+    Parts(Vec<VisualPart<'a>>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum VisualPart<'a> {
+    Text { text: &'a str },
+    ImageUrl { image_url: ImageUrl<'a> },
+}
+
+#[derive(Serialize)]
+struct ImageUrl<'a> { url: &'a str }
+
+fn visual_messages<'a>(system: &'a str, user: &'a str, urls: &'a [String]) -> [VisualMessage<'a>; 2] {
+    let parts = std::iter::once(VisualPart::Text { text: user })
+        .chain(urls.iter().map(|url| VisualPart::ImageUrl { image_url: ImageUrl { url } })).collect();
+    [VisualMessage { role: &TextRole::System, content: VisualContent::Text(system) },
+     VisualMessage { role: &TextRole::User, content: VisualContent::Parts(parts) }]
+}
+
+pub(super) async fn complete_with_images(
+    profile: &TextModel, system: &str, user: &str, urls: &[String],
+) -> Result<Reply, String> {
+    complete_request(profile, &visual_messages(system, user, urls), &profile.parameters, None, false).await
+}
+
+// 2026-12-10：覆盖多张完整原图和旧文本轮次的协议形状。
+#[cfg(test)]
+#[test]
+fn writes_original_chart_images_as_user_content_parts() {
+    let images = vec!["data:image/png;base64,AAEC/w==".to_string(), "data:image/jpeg;base64,BAUGBw==".to_string()];
+    let messages = visual_messages("Task 1 V2 Skill", "题目与作答", &images);
+    let value = serde_json::to_value(&messages).unwrap();
+    assert_eq!(value, serde_json::json!([
+        {"role": "system", "content": "Task 1 V2 Skill"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "题目与作答"},
+            {"type": "image_url", "image_url": {"url": images[0]}},
+            {"type": "image_url", "image_url": {"url": images[1]}}
+        ]}
+    ]));
 }
 
 #[derive(Deserialize)]
@@ -69,6 +129,18 @@ pub(super) async fn complete(
 pub(super) async fn complete_with_limit(
     profile: &TextModel, messages: &[TextMessage], parameters: &GenerationParameters, byte_limit: Option<usize>, json_output: bool,
 ) -> Result<Reply,String> {
+    // 2026-12-10：纯文本服务沿用同一网络行为与错误处理。
+    complete_request(profile, messages, parameters, byte_limit, json_output).await
+}
+
+// 2026-12-10：复用已校验的模型地址、密钥与发送逻辑。
+async fn complete_request(
+    profile: &TextModel, messages: &[impl Serialize], parameters: &GenerationParameters,
+    byte_limit: Option<usize>, json_output: bool,
+) -> Result<Reply, String> {
+    // 2026-12-10：历史或备份还原的模型配置在提交内容和密钥前重新校验。
+    crate::store::ai_models::validate_text_endpoint(&profile.base_url)
+        .map_err(|error| if byte_limit.is_some() { "MODEL_NOT_SENT".into() } else { error })?;
     let mut client = Client::builder()
         // 2026-11-21：构造 HTTP 超时时间时，将秒数无损扩展为 u64。
         .timeout(Duration::from_secs(u64::from(profile.timeout_seconds)))
@@ -79,8 +151,13 @@ pub(super) async fn complete_with_limit(
         "MODEL_NOT_SENT".to_string()
     } else { "无法初始化文本模型连接。".to_string() })?;
     let url = format!("{}/chat/completions", profile.base_url.trim_end_matches('/'));
+    // let mut request = client.post(url).json(&ChatRequest { model: &profile.model, messages, stream: false,
+    //     response_format: json_output.then(|| serde_json::json!({"type": "json_object"})), parameters });
+    // 2026-12-10：能力配置只供本机选路，不作为未知参数传给模型。
+    let mut provider_parameters = parameters.clone();
+    provider_parameters.task1_image_models.clear();
     let mut request = client.post(url).json(&ChatRequest { model: &profile.model, messages, stream: false,
-        response_format: json_output.then(|| serde_json::json!({"type": "json_object"})), parameters });
+        response_format: json_output.then(|| serde_json::json!({"type": "json_object"})), parameters: &provider_parameters });
     if let Some(key) = &profile.api_key {
         request = request.bearer_auth(key);
     }

@@ -1,6 +1,9 @@
 // 2026-11-21：复用本机题库扫描与文件修订号，打开写作题库即可读取增量资料。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { parseWritingQuestion, writingFileTask } from "../domain/writing";
+// import { parseWritingQuestion, writingFileTask } from "../domain/writing";
+// 2026-12-10：题库、总览与诊断共用按来源定位写作题目的索引。
+// 2027-01-11：旧备份中的题源文件路径兼容已核验的分类迁移。
+import { parseWritingQuestion, sameWritingSource, writingFileTask, writingQuestionKey } from "../domain/writing";
 // 2026-11-23：写作作答页和总览订阅同一份已提交作文。
 // 2026-12-01：草稿和 AI 批改分别按题目、提交标识读取。
 import type { WritingAnalysis, WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
@@ -51,6 +54,33 @@ interface WritingFolder {
   files: string[];
   questions: WritingQuestion[];
   problems: string[];
+  // 2026-12-10：记录已解析的文件修订，目录变化时重用未修改的题目。
+  fileRevisions?: Record<string, string>;
+}
+
+// 2026-12-10：有来源的记录按题库匹配，缺来源的旧记录只匹配唯一题目。
+export function indexWritingQuestions(folders: readonly WritingFolder[]) {
+  const questions = new Map<string, { bankId: string; question: WritingQuestion }>();
+  const legacy = new Map<string, string | null>();
+  for (const folder of folders) {
+    for (const question of folder.questions) {
+      const key = writingQuestionKey(question.task, question.id, folder.id);
+      const formerKey = writingQuestionKey(question.task, question.id);
+      if (questions.has(key)) continue;
+      questions.set(key, { bankId: folder.id, question });
+      legacy.set(formerKey, legacy.has(formerKey) ? null : key);
+    }
+  }
+  function matchesLegacy(record: Pick<WritingSubmission, "task" | "questionId" | "file">) {
+    const key = legacy.get(writingQuestionKey(record.task, record.questionId));
+    // return key && (!record.file || questions.get(key)?.question.file === record.file) ? key : undefined;
+    const file = key ? questions.get(key)?.question.file : undefined;
+    return key && (!record.file || (file && sameWritingSource(file, record.file))) ? key : undefined;
+  }
+  function recordKey(record: Pick<WritingSubmission, "task" | "questionId" | "bankId" | "file">) {
+    return record.bankId ? writingQuestionKey(record.task, record.questionId, record.bankId) : matchesLegacy(record);
+  }
+  return { questions, recordKey, matchesLegacy };
 }
 
 export function useWritingCatalog(browsing: boolean) {
@@ -70,16 +100,40 @@ export function useWritingCatalog(browsing: boolean) {
         try {
           const scan = await desktop.scanBank(id);
           if (prior && prior.revision === scan.revision) return prior;
-          const results = await Promise.all(scan.files.filter(writingFileTask).map(async (file) => {
-            try {
-              const data: unknown = JSON.parse((await desktop.bankText(id, file)).replace(/^\uFEFF/, ""));
-              return { question: parseWritingQuestion(data, file) };
-            } catch (reason) {
-              return { problem: `${file} · ${errorText(reason)}` };
+          // const results = await Promise.all(scan.files.filter(writingFileTask).map(async (file) => {
+          //   try {
+          //     const data: unknown = JSON.parse((await desktop.bankText(id, file)).replace(/^\uFEFF/, ""));
+          //     return { question: parseWritingQuestion(data, file) };
+          //   } catch (reason) {
+          //     return { problem: `${file} · ${errorText(reason)}` };
+          //   }
+          // }));
+          // return { id, files: scan.files, revision: scan.revision, questions: results.flatMap(({ question }) => question ?? []),
+          //   problems: results.flatMap(({ problem }) => problem ?? []) };
+          // 2026-12-10：每批最多读取八个文件，未改动且已解析的题目直接复用。
+          const previousQuestions = new Map(prior?.questions.map((question) => [question.file, question]));
+          const files = scan.files.filter(writingFileTask);
+          const questions: WritingQuestion[] = [];
+          const problems: string[] = [];
+          for (let offset = 0; offset < files.length; offset += 8) {
+            const batch = await Promise.all(files.slice(offset, offset + 8).map(async (file) => {
+              const previousQuestion = previousQuestions.get(file);
+              if (previousQuestion && scan.fileRevisions[file] && scan.fileRevisions[file] === prior?.fileRevisions?.[file]) {
+                return { question: previousQuestion };
+              }
+              try {
+                const data: unknown = JSON.parse((await desktop.bankText(id, file)).replace(/^\uFEFF/, ""));
+                return { question: parseWritingQuestion(data, file) };
+              } catch (reason) {
+                return { problem: `${file} · ${errorText(reason)}` };
+              }
+            }));
+            for (const { question, problem } of batch) {
+              if (question) questions.push(question);
+              if (problem) problems.push(problem);
             }
-          }));
-          return { id, files: scan.files, revision: scan.revision, questions: results.flatMap(({ question }) => question ?? []),
-            problems: results.flatMap(({ problem }) => problem ?? []) };
+          }
+          return { id, files: scan.files, revision: scan.revision, fileRevisions: scan.fileRevisions, questions, problems };
         } catch (reason) {
           return { id, revision: "", files: prior?.files ?? [], questions: prior?.questions ?? [], problems: [`${title} · ${errorText(reason)}`] };
         }

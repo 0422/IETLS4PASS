@@ -17,6 +17,9 @@ export function AiModelSettings() {
   // 2026-11-21：连接测试单独反馈，等待服务时仍可切换当前模型。
   const [test, setTest] = useState<{ id: number; pending?: boolean; message?: string; error?: boolean }>();
   const selected = models.data?.find(({ id }) => id === editing);
+  // 2026-12-10：图像能力按模型填写，生成参数编辑框只展示传给模型服务的参数。
+  const { task1_image_models: savedImageModels, ...providerParameters } = selected?.generationParameters ?? {};
+  const imageModels = Array.isArray(savedImageModels) ? savedImageModels.filter((name) => typeof name === "string") : [];
 
   function openEditor(id?: number | "new") {
     setEditing(id);
@@ -51,14 +54,23 @@ export function AiModelSettings() {
       if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
         throw new Error("默认生成参数必须是 JSON 对象。");
       }
+      // 2026-12-10：仅为连接内实际配置的型号启用题图输入。
+      const modelNames = String(fields.get("models") ?? "").split(/\r?\n/);
+      const imageModelNames = [...new Set(String(fields.get("imageModels") ?? "").split(/\r?\n/).map((name) => name.trim()).filter(Boolean))];
+      if (imageModelNames.some((name) => !modelNames.some((model) => model.trim() === name))) {
+        throw new Error("支持题图的模型名称必须也出现在模型列表中。");
+      }
       await desktop.saveAiModel({
         id: typeof editing === "number" ? editing : undefined,
         name: String(fields.get("name") ?? ""),
         baseUrl: String(fields.get("baseUrl") ?? ""),
         // 2026-11-21：编辑列表时保留仍在列表中的当前模型。
         model: selected?.model ?? "",
-        models: String(fields.get("models") ?? "").split(/\r?\n/),
-        generationParameters: parameters as Record<string, unknown>,
+        // models: String(fields.get("models") ?? "").split(/\r?\n/),
+        // generationParameters: parameters as Record<string, unknown>,
+        // 2026-12-10：本地图像能力随连接保存，后端在发送前移除该配置字段。
+        models: modelNames,
+        generationParameters: { ...parameters, task1_image_models: imageModelNames },
         timeoutSeconds: Number(fields.get("timeoutSeconds")),
         apiKey: String(fields.get("apiKey") ?? ""),
       });
@@ -142,13 +154,19 @@ export function AiModelSettings() {
         <label>API 根地址<input name="baseUrl" type="url" required maxLength={2048} placeholder="https://example.com/v1" defaultValue={selected?.baseUrl} disabled={busy} /></label>
         {/* 2026-11-21：每个连接可以录入多个模型，每行一个模型名。 */}
         <label>模型列表（每行一个）<textarea name="models" required rows={4} defaultValue={selected?.models.join("\n")} disabled={busy} /></label>
+        {/* 2026-12-10：允许纯文本和图像模型共用一个连接。 */}
+        <label>支持 Task 1 题图的模型（每行一个）<textarea name="imageModels" rows={2}
+          defaultValue={imageModels.join("\n")} disabled={busy} />
+          <small>填写支持 OpenAI 兼容图像输入的模型名称。留空时按纯文本批改。</small></label>
         <label>API Key<input name="apiKey" type="password" autoComplete="off" maxLength={4096} disabled={busy}
           placeholder={selected?.hasApiKey ? "已保存，留空保留原密钥" : undefined} /></label>
         {/* 2026-11-21：高级选项控制文本请求的默认参数与最长等待时间。 */}
         <details className="ai-model-advanced">
           <summary>高级选项</summary>
           <label>默认生成参数<textarea name="generationParameters" rows={4} disabled={busy}
-            defaultValue={JSON.stringify(selected?.generationParameters ?? {}, null, 2)} /></label>
+            // defaultValue={JSON.stringify(selected?.generationParameters ?? {}, null, 2)} /></label>
+            // 2026-12-10：图像能力在其专用设置项中编辑。
+            defaultValue={JSON.stringify(providerParameters, null, 2)} /></label>
           <label>请求超时（秒）<input name="timeoutSeconds" type="number" min={5} max={600} step={1}
             defaultValue={selected?.timeoutSeconds ?? 120} required disabled={busy} /></label>
         </details>

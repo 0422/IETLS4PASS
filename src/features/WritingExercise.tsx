@@ -1,24 +1,36 @@
+// 2027-01-11?????????????????????
 // 2026-11-21：双栏展示写作题面和图表，作答、范文共用当前内容与计时器。
 // 2026-11-23：作文提交后持久化，并更新总览订阅的记录。
 // 2026-12-01：保存用时、词数和题源，未提交正文自动留作草稿。
 // 2026-12-01：AI 分析改为作答页右侧面板，题面、作答/范文和分析三栏宽度可拖拽调整。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
+// import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
+// 2026-12-10：写作工具栏加入做题笔记入口。
+import { ArrowLeft, Clock3, NotebookPen, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 // import { Link } from "react-router-dom";
 // 2026-12-03：从词汇出处跳转时按提交 ID 打开对应作文。
-import { Link, useSearchParams } from "react-router-dom";
+// import { Link, useSearchParams } from "react-router-dom";
+// 2026-12-11：作答区取消历史视图，不再按查询参数选择旧提交。
+import { Link } from "react-router-dom";
 import { localImageRefs, parent, safeRelative } from "../domain/bankSource";
 import { dateText } from "../domain/records";
-import { writingQuestionKey, writingWordCount } from "../domain/writing";
+// 2027-01-11：旧格式作答按原题号和已核验的文件别名关联。
+import { sameWritingSource, writingQuestionKey, writingWordCount } from "../domain/writing";
+// 2026-12-10：作文暂存与交卷接入应用关闭前的写入等待。
+import { registerWorkspaceWriter, trackWorkspaceWrite } from "../services/workspaceWrites";
 import type { WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
 // 2026-12-08：写作页提供当前题面、作文和已加载的批改。
 import { assistantText, useAssistantPageContext } from "../services/assistantContext";
 import { useFolderMedia } from "../services/folderBanks";
-import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
+// import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
+// 2026-12-10：作文提交事务完成后同步更新草稿缓存。
+import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingDraftsKey, writingSubmissionsKey } from "../services/writingBank";
 import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
+// 2026-12-10：右栏笔记直接编辑备忘录中的文件。
+import { useNoteEditor, NoteEditorPanel, NotePicker } from "./notes/NoteEditor";
 // 2026-12-03：写作选区直接进入打字练习收录。
 import { readTypingSelection, TypingCaptureDialog } from "./TypingCapture";
 // 2026-12-03：题面、范文和批改正文支持持久化高亮。
@@ -26,11 +38,13 @@ import { WritingHighlightActions } from "./WritingHighlights";
 import { readingFragment } from "./reading/readingHtml";
 import { formatClock, usePracticeClock } from "./reading/usePracticeClock";
 
-type WritingMode = "practice" | "model" | "history";
+// type WritingMode = "practice" | "model" | "history";
+// 2026-12-11：作答区仅提供作答和范文视图。
+type WritingMode = "practice" | "model";
 type TimerState = "ready" | "running" | "paused";
 // 2026-12-01：三块区域固定顺序，AI 分析按需展开在作答区右侧。
 type WritingPane = "question" | "answer" | "analysis";
-const writingPaneOrder: WritingPane[] = ["question", "answer", "analysis"];
+// const writingPaneOrder: WritingPane[] = ["question", "answer", "analysis"];
 
 function WritingText({ html, text, urls }: { html: string; text: string; urls?: Record<string, string> }) {
   const content = useRef<HTMLDivElement>(null);
@@ -44,6 +58,10 @@ function WritingText({ html, text, urls }: { html: string; text: string; urls?: 
 function writingContent(question: WritingQuestion, files: string[]) {
   const resources: Record<string, string> = {};
   const paths = new Map(question.images.map(({ url, file }) => [url, file]));
+  // 2026-12-10：送批改的图只取自原题，排除另栏范文里的配图。
+  const originalPrompt = document.createElement("template");
+  originalPrompt.innerHTML = question.prompt.html;
+  const chartSources = Array.from(originalPrompt.content.querySelectorAll("img"), (image) => image.getAttribute("src") ?? "");
   function withImages(html: string) {
     if (!/<img\b/i.test(html)) return html;
     const template = document.createElement("template");
@@ -59,49 +77,78 @@ function writingContent(question: WritingQuestion, files: string[]) {
     prompt: { ...question.prompt, html: withImages(question.prompt.html) },
     examples: question.examples.map((example) => ({ ...example, html: withImages(example.html) })),
     resources,
+    chartSources,
   };
 }
 
-export function WritingExercise({ question, folderId, files, mode, back, practice, model, history }: {
+// export function WritingExercise({ question, folderId, files, mode, back, practice, model, history }: {
+// 2026-12-10：缺少题库标识的旧提交在题号可唯一归属时继续展示。
+// export function WritingExercise({ question, folderId, files, mode, back, practice, model, history, uniqueQuestion }: {
+// 2026-12-11：题目页面不再接收历史入口。
+export function WritingExercise({ question, folderId, files, mode, back, practice, model, uniqueQuestion }: {
   question: WritingQuestion;
   folderId: string;
+  uniqueQuestion: boolean;
   files: string[];
   mode: WritingMode;
   back: string;
   practice: string;
   model: string;
-  history: string;
+  // history: string;
 }) {
   // 2026-12-01：先取正式提交和草稿，再按题目决定进入作答、回看还是继续上次草稿。
   const submissions = useWritingSubmissions();
   const drafts = useWritingDrafts();
-  const questionSubmissions = useMemo(() => (submissions.data ?? [])
+  // const questionSubmissions = useMemo(() => (submissions.data ?? [])
+  // 2026-12-11：作答与批改只在题目页面读取最新提交。
+  const latest = useMemo(() => (submissions.data ?? [])
     .map(({ value }) => value)
-    .filter((value) => value.task === question.task && value.questionId === question.id)
-    .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt)),
-    [submissions.data, question.task, question.id]);
+    // .filter((value) => value.task === question.task && value.questionId === question.id)
+    // 2026-12-10：正式提交优先按题库匹配，旧数据可用文件路径和唯一题号回看。
+    .filter((value) => value.task === question.task && value.questionId === question.id
+      && (value.bankId ? value.bankId === folderId : uniqueQuestion && (!value.file || sameWritingSource(question.file, value.file))))
+    // .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt)),
+    // 2026-12-11：保留最近一次提交供作答页查看。
+    .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt))[0],
+    // [submissions.data, question.task, question.id]);
+    [submissions.data, question.task, question.id, question.file, folderId, uniqueQuestion]);
   const savedDraft = useMemo(() => (drafts.data ?? [])
     .map(({ value }) => value)
-    .filter((value) => value.task === question.task && value.questionId === question.id)
+    // .filter((value) => value.task === question.task && value.questionId === question.id)
+    // 2026-12-10：旧草稿同样带题库标识，避免跨题库恢复。
+    .filter((value) => value.task === question.task && value.questionId === question.id && value.bankId === folderId)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0],
-    [drafts.data, question.task, question.id]);
-  const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean }>();
+    // [drafts.data, question.task, question.id]);
+    [drafts.data, question.task, question.id, folderId]);
+  // const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean }>();
+  // 2026-12-10：记住此次恢复的旧草稿标识，以便提交时一并清理。
+  const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string }>();
   useEffect(() => {
     if (initial || drafts.isLoading || submissions.isLoading) return;
     setInitial({
       answer: savedDraft?.answer ?? "",
       elapsedMs: savedDraft?.elapsedMs ?? 0,
-      editing: Boolean(savedDraft) || questionSubmissions.length === 0,
+      // editing: Boolean(savedDraft) || questionSubmissions.length === 0,
+      // 2026-12-11：有草稿时恢复草稿，否则优先打开最新提交。
+      editing: Boolean(savedDraft) || !latest,
+      // 2026-12-10：只清理当前题库实际恢复过的旧草稿。
+      draftId: savedDraft?.id,
     });
-  }, [initial, drafts.isLoading, submissions.isLoading, savedDraft, questionSubmissions.length]);
+  // }, [initial, drafts.isLoading, submissions.isLoading, savedDraft, questionSubmissions.length]);
+  // 2026-12-11：初始化依赖实际展示的提交。
+  }, [initial, drafts.isLoading, submissions.isLoading, savedDraft, latest]);
 
   if (!initial) return null;
   return <WritingSession key={`${question.file}:${initial.editing ? 1 : 0}:${initial.elapsedMs}`}
     question={question} folderId={folderId} files={files} mode={mode} back={back} practice={practice} model={model}
-    history={history} initial={initial} submissions={questionSubmissions} submissionsError={submissions.error} />;
+    // history={history} initial={initial} submissions={questionSubmissions} submissionsError={submissions.error} />;
+    // 2026-12-11：作答会话只接收最近一次提交。
+    initial={initial} latest={latest} submissionsError={submissions.error} />;
 }
 
-function WritingSession({ question, folderId, files, mode, back, practice, model, history, initial, submissions, submissionsError }: {
+// function WritingSession({ question, folderId, files, mode, back, practice, model, history, initial, submissions, submissionsError }: {
+// 2026-12-11：移除会话内的历史列表状态。
+function WritingSession({ question, folderId, files, mode, back, practice, model, initial, latest, submissionsError }: {
   question: WritingQuestion;
   folderId: string;
   files: string[];
@@ -109,16 +156,20 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   back: string;
   practice: string;
   model: string;
-  history: string;
-  initial: { answer: string; elapsedMs: number; editing: boolean };
-  submissions: WritingSubmission[];
+  // history: string;
+  // initial: { answer: string; elapsedMs: number; editing: boolean };
+  // 2026-12-10：旧草稿标识仅在当前作答会话内使用。
+  initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string };
+  // submissions: WritingSubmission[];
+  // 2026-12-11：会话只使用最新提交。
+  latest?: WritingSubmission;
   submissionsError: unknown;
 }) {
   // 2026-12-03：历史页支持定位来源提交，普通进入仍打开最近一次。
-  const [params] = useSearchParams();
-  const sourceSubmission = submissions.find(({ id }) => id === params.get("submission"))?.id;
+  // const [params] = useSearchParams();
+  // const sourceSubmission = submissions.find(({ id }) => id === params.get("submission"))?.id;
   const cache = useQueryClient();
-  const latest = submissions[0];
+  // const latest = submissions[0];
   // 2026-12-03：保存选区快照，弹窗获得焦点后仍能收录原文。
   const [typingSelection, setTypingSelection] = useState<ReturnType<typeof readTypingSelection>>();
   const [captureTyping, setCaptureTyping] = useState(false);
@@ -135,13 +186,25 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   const [draftError, setDraftError] = useState("");
   // 2026-12-01：草稿写入串行排队，提交或重写前先等最后一份草稿落盘再清理。
   const draftWrite = useRef<Promise<unknown>>(Promise.resolve());
+  // 2026-12-10：新建草稿按题库存放，交卷清理新键与本次恢复的旧键。
+  const draftId = writingQuestionKey(question.task, question.id, folderId);
+  const draftIds = initial.draftId && initial.draftId !== draftId ? [draftId, initial.draftId] : [draftId];
+  const committing = useRef<Promise<unknown>>();
   const clearDraft = useCallback(async () => {
     await draftWrite.current;
-    await desktop.remove("writing-drafts", writingQuestionKey(question.task, question.id)).catch(() => {});
-  }, [question.task, question.id]);
+    // await desktop.remove("writing-drafts", writingQuestionKey(question.task, question.id)).catch(() => {});
+    // 2026-12-10：重新作答先清理本题草稿，清理失败时保留现有编辑内容。
+    await trackWorkspaceWrite(Promise.all(draftIds.map((id) => desktop.remove("writing-drafts", id))));
+  // }, [question.task, question.id]);
+  }, [draftId, initial.draftId]);
   // 2026-11-23：失败时保留作文和同一次提交的标识，重试可安全覆盖同一条记录。
   const save = useMutation({
-    mutationFn: (value: WritingSubmission) => desktop.put("writing-submissions", value.id, value),
+    // mutationFn: (value: WritingSubmission) => desktop.put("writing-submissions", value.id, value),
+    // 2026-12-10：等待旧写入结束，由桌面事务提交作文和草稿状态。
+    mutationFn: async (value: WritingSubmission) => {
+      await draftWrite.current;
+      await desktop.submitWriting(value, draftIds);
+    },
     onSuccess: async (_, value) => {
       await cache.cancelQueries({ queryKey: writingSubmissionsKey });
       cache.setQueryData<Document<WritingSubmission>[]>(writingSubmissionsKey, (records) => [
@@ -149,10 +212,14 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       ]);
       pending.current = null;
       dirty.current = false;
-      await clearDraft();
+      // await clearDraft();
+      // 2026-12-10：桌面已提交草稿清理，同步更新列表缓存。
+      cache.setQueryData<Document<WritingDraft>[]>(writingDraftsKey, (documents) => documents?.filter(({ id }) => !draftIds.includes(id)));
       setDraft(null);
       setTimer("paused");
       void cache.invalidateQueries({ queryKey: writingSubmissionsKey });
+      // 2026-12-10：重新读取数据库保留了较新的并发草稿。
+      void cache.invalidateQueries({ queryKey: writingDraftsKey });
     },
     onSettled: () => { submitting.current = false; },
   });
@@ -166,20 +233,38 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // 2026-12-02：这次提交已有批改结果时，进入题目直接展开右侧分析，回看上次作答与分析。
   const analyses = useWritingAnalyses();
   // 2026-12-08：历史模式使用正在查看的提交，作答模式读取实时草稿。
-  const [openedSubmissionId, setOpenedSubmissionId] = useState<string>();
+  // const [openedSubmissionId, setOpenedSubmissionId] = useState<string>();
+  // 2026-12-10：Task 1 历史重批以实际展开的提交为目标。
+  // const historySubmission = submissions.find(({ id }) => id === (openedSubmissionId ?? sourceSubmission)) ?? latest;
   useAssistantPageContext("写作", () => {
-    const current = mode === "history"
-      ? submissions.find(({ id }) => id === (openedSubmissionId ?? sourceSubmission)) ?? latest
-      : viewingSubmission ? latest : undefined;
+    // const current = mode === "history"
+    //   ? submissions.find(({ id }) => id === (openedSubmissionId ?? sourceSubmission)) ?? latest
+    //   : viewingSubmission ? latest : undefined;
+    // 2026-12-10：助手与批改面板共用当前历史提交。
+    // const current = mode === "history" ? historySubmission : viewingSubmission ? latest : undefined;
+    // 2026-12-11：助手仅关联作答页当前查看的提交。
+    const current = viewingSubmission ? latest : undefined;
     const currentAnalysis = analyses.data?.find(({ value }) => value.submissionId === current?.id)?.value;
+    // 2026-12-10：兼容仅提供富文本的题库，并把页面有图和已提供图表数据区分开。
+    const questionText = assistantText(question.prompt.text, 5500)
+      || assistantText(readingFragment(question.prompt.html, () => undefined).textContent ?? undefined, 5500);
+    const questionImageCount = Math.max(question.images.length, question.prompt.html.match(/<img\b/gi)?.length ?? 0);
     return {
       module: "writing", title: question.title,
       attempt: { kind: "writing", task: question.task, questionId: question.id, bankId: folderId, recordId: current?.id },
       data: {
-        phase: mode === "model" ? "范文" : mode === "history" ? "历史提交" : viewingSubmission ? "已提交" : "正在作答",
+        // phase: mode === "model" ? "范文" : mode === "history" ? "历史提交" : viewingSubmission ? "已提交" : "正在作答",
+        // 2026-12-11：当前页面只在范文、已提交和正在作答间切换。
+        phase: mode === "model" ? "范文" : viewingSubmission ? "已提交" : "正在作答",
         task: question.task,
-        question: assistantText(question.prompt.text, 5500),
-        questionImageCount: question.images.length,
+        // question: assistantText(question.prompt.text, 5500),
+        // questionImageCount: question.images.length,
+        // 2026-12-10：附带题号、题型和完整文字，缺少图表值时允许先给出构思。
+        questionCode: question.code || question.id,
+        questionType: assistantText(question.category, 120),
+        question: questionText,
+        questionImageCount,
+        chartData: questionImageCount > 0 ? "页面有题图。本轮已附带题面文字和题型，图像及图表数值未附带。" : undefined,
         answer: assistantText(current?.answer ?? answer, 10000),
         wordCount: current?.wordCount ?? writingWordCount(current?.answer ?? answer),
         analysis: assistantText(currentAnalysis?.content, 5500),
@@ -191,28 +276,46 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   });
   const analyzed = useMemo(() => latest !== undefined && (analyses.data ?? [])
     .some(({ value }) => value.submissionId === latest.id), [analyses.data, latest]);
-  const [analysisOpen, setAnalysisOpen] = useState(analyzed && viewingSubmission);
+  // const [analysisOpen, setAnalysisOpen] = useState(analyzed && viewingSubmission);
+  // 2026-12-10：笔记和分析共用原来的右栏及拖拽宽度，切换时保留编辑和分析状态。
+  const initiallyOpen = analyzed && viewingSubmission;
+  const [rightPane, setRightPane] = useState<"analysis" | "note" | null>(initiallyOpen ? "analysis" : null);
+  const [analysisMounted, setAnalysisMounted] = useState(initiallyOpen);
+  const analysisOpen = rightPane === "analysis";
+  const [notePickerOpen, setNotePickerOpen] = useState(false);
+  const noteEditor = useNoteEditor();
   const openedAnalysis = useRef(analyzed && viewingSubmission);
   useEffect(() => {
     if (!analyzed || !viewingSubmission || openedAnalysis.current) return;
     openedAnalysis.current = true;
-    setAnalysisOpen(true);
+    // setAnalysisOpen(true);
+    // 2026-12-10：已有报告仍会自动展开，用户选择笔记后保留其面板选择。
+    setAnalysisMounted(true);
+    setRightPane("analysis");
   }, [analyzed, viewingSubmission]);
   const paneId = useId();
-  const [weights, setWeights] = useState<Record<WritingPane, number>>({ question: 4, answer: 5, analysis: 4 });
+  // const [weights, setWeights] = useState<Record<WritingPane, number>>({ question: 4, answer: 5, analysis: 4 });
+  // 2026-12-09：桌面并排时给作答和范文栏更多空间。
+  const [weights, setWeights] = useState<Record<WritingPane, number>>({ question: 4, answer: 6, analysis: 3 });
   const layout = useRef<HTMLDivElement>(null);
   const drag = useRef<{ left: WritingPane; right: WritingPane; startX: number; leftWeight: number; rightWeight: number;
     total: number; width: number }>();
-  const panes = writingPaneOrder.filter((key) => key !== "analysis" || analysisOpen);
+  // const panes = writingPaneOrder.filter((key) => key !== "analysis" || analysisOpen);
   // 2026-12-01：拖动相邻两栏之间的分隔条，按当前总权重换算成两栏的弹性变化。
   function startResize(event: ReactPointerEvent<HTMLDivElement>, left: WritingPane, right: WritingPane) {
-    const container = layout.current;
-    if (!container) return;
+    // const container = layout.current;
+    // if (!container) return;
+    // 2026-12-09：按分隔线两侧的宽度计算拖动，分析移到下方时也能调整题面与作答的比例。
+    const leftPane = event.currentTarget.previousElementSibling;
+    const rightPane = event.currentTarget.nextElementSibling;
+    if (!leftPane || !rightPane) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const total = panes.reduce((sum, key) => sum + (weights[key] ?? 1), 0);
+    // const total = panes.reduce((sum, key) => sum + (weights[key] ?? 1), 0);
+    const total = weights[left] + weights[right];
     drag.current = { left, right, startX: event.clientX, leftWeight: weights[left] ?? 1,
-      rightWeight: weights[right] ?? 1, total, width: container.getBoundingClientRect().width };
+      // rightWeight: weights[right] ?? 1, total, width: container.getBoundingClientRect().width };
+      rightWeight: weights[right] ?? 1, total, width: leftPane.getBoundingClientRect().width + rightPane.getBoundingClientRect().width };
   }
   function moveResize(event: ReactPointerEvent<HTMLDivElement>) {
     const current = drag.current;
@@ -237,6 +340,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   }
   function splitter(left: WritingPane, right: WritingPane) {
     return <div key={`${left}:${right}`} className="writing-pane-splitter" role="separator" aria-orientation="vertical"
+      // 2026-12-09：分析移动到下方时按右侧面板标识隐藏对应的分隔条。
+      data-right-pane={right}
       tabIndex={0} aria-label="调整左右宽度"
       onPointerDown={(event) => startResize(event, left, right)}
       onPointerMove={moveResize}
@@ -252,21 +357,32 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   const current = useRef({ answer, timer });
   current.current = { answer, timer };
   const persist = useCallback((text = current.current.answer, ms = elapsed()) => {
+    // if (!desktopAvailable() || viewingSubmission) return;
+    // const id = writingQuestionKey(question.task, question.id);
+    // if (!text.trim() && ms === 0) {
+    //   void desktop.remove("writing-drafts", id).catch(() => {});
+    //   return;
+    // }
+    // 2026-12-10：交卷期间暂停草稿写入，暂存和删除都进入同一队列。
+    if (submitting.current) return committing.current;
     if (!desktopAvailable() || viewingSubmission) return;
-    const id = writingQuestionKey(question.task, question.id);
-    if (!text.trim() && ms === 0) {
-      void desktop.remove("writing-drafts", id).catch(() => {});
-      return;
-    }
     const value: WritingDraft = {
-      id, task: question.task, questionId: question.id, title: question.title, bankId: folderId,
+      // id, task: question.task, questionId: question.id, title: question.title, bankId: folderId,
+      // 2026-12-10：持久化使用题库内的草稿标识。
+      id: draftId, task: question.task, questionId: question.id, title: question.title, bankId: folderId,
       file: question.file, answer: text, elapsedMs: ms, updatedAt: new Date().toISOString(),
     };
-    draftWrite.current = draftWrite.current
-      .then(() => desktop.put("writing-drafts", id, value))
-      .then(() => setDraftError(""))
-      .catch((reason) => setDraftError(errorText(reason)));
-  }, [elapsed, folderId, question, viewingSubmission]);
+    // draftWrite.current = draftWrite.current
+    //   .then(() => desktop.put("writing-drafts", id, value))
+    //   .then(() => setDraftError(""))
+    //   .catch((reason) => setDraftError(errorText(reason)));
+    // 2026-12-10：保留失败通知，也让关窗和备份收到实际写入结果。
+    const write = trackWorkspaceWrite(draftWrite.current.then(() => text.trim() || ms > 0
+      ? desktop.put("writing-drafts", draftId, value) : desktop.remove("writing-drafts", draftId)));
+    draftWrite.current = write.then(() => setDraftError(""), (reason) => setDraftError(errorText(reason)));
+    return write;
+  // }, [elapsed, folderId, question, viewingSubmission]);
+  }, [elapsed, folderId, question, viewingSubmission, draftId]);
   useEffect(() => {
     if (!dirty.current || mode !== "practice" || viewingSubmission) return;
     const handle = window.setTimeout(() => { if (dirty.current) persist(); }, 700);
@@ -277,6 +393,11 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   useEffect(() => () => {
     if (dirty.current) persistRef.current();
   }, []);
+  // 2026-12-10：关闭窗口前立即暂存当前正文、计时，或等待正在提交的作文。
+  useEffect(() => registerWorkspaceWriter(async () => {
+    if (submitting.current) await committing.current;
+    else if (dirty.current) await persistRef.current();
+  }), []);
 
   // 2026-11-23：防止连续点击重复提交，用户重写时清空旧正文和计时。
   function submit() {
@@ -290,12 +411,18 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     };
     pending.current = value;
     submitting.current = true;
-    save.mutate(value);
+    // save.mutate(value);
+    // 2026-12-10：等待完整提交流程，供关窗和快照统一检查。
+    committing.current = trackWorkspaceWrite(save.mutateAsync(value));
   }
 
   async function startOver() {
+    // dirty.current = false;
+    // await clearDraft();
+    // 2026-12-10：草稿删除成功后再重置编辑器，失败时保留正文。
+    try { await clearDraft(); }
+    catch (reason) { setDraftError(errorText(reason)); return; }
     dirty.current = false;
-    await clearDraft();
     setDraft("");
     setTimer("ready");
     reset();
@@ -305,7 +432,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   const tabs = <>
     <Link to={practice} aria-current={mode === "practice" ? "page" : undefined}>作答</Link>
     <Link to={model} aria-current={mode === "model" ? "page" : undefined}>范文</Link>
-    {submissions.length > 0 && <Link to={history} aria-current={mode === "history" ? "page" : undefined}>历史</Link>}
+    {/* {submissions.length > 0 && <Link to={history} aria-current={mode === "history" ? "page" : undefined}>历史</Link>} */}
   </>;
 
   // 2026-11-21：写作题面和作答区使用正文剩余高度，AI 分析打开后三栏并排。
@@ -313,35 +440,75 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     <div className="section-heading writing-session-heading">
       {/* 2026-11-21：题目名称与返回链接同行，右侧计时操作垂直对齐。 */}
       <div className="writing-heading-main">
-        <Link className="back-link" to={back}><ArrowLeft size={16} aria-hidden="true" />返回写作题库</Link>
+        {/* <Link className="back-link" to={back}><ArrowLeft size={16} aria-hidden="true" />返回写作题库</Link> */}
+        {/* 2026-12-10：从作答页返回前保护未保存的笔记。 */}
+        <Link className="back-link" to={back} onClick={(event) => { if (!noteEditor.canSwitch()) event.preventDefault(); }}>
+          <ArrowLeft size={16} aria-hidden="true" />返回写作题库
+        </Link>
         <h2>{question.title}</h2>
       </div>
-      <div className="table-actions">
+      {/* 2026-12-10：高亮操作并入标题行，位于题名与 AI 分析工具之间。 */}
+      <WritingHighlightActions root={layout} question={question} bankId={folderId}
+        mountedContent={[mode, media.loading, media.urls, analyses.data, analysisOpen]} />
+      {/* <div className="table-actions"> */}
+      {/* 2026-12-09：计时单独成组，侧栏按钮用展开状态提示当前布局。 */}
+      <div className="table-actions writing-session-tools">
         {/* 2026-12-03：仅在选中可收录内容时显示操作。 */}
         {/* {typingSelection && <button type="button" className="button secondary" onClick={() => setCaptureTyping(true)}>加入打字练习</button>} */}
         {/* 2026-12-03：写作选区收录到词汇中心。 */}
         {typingSelection && <button type="button" className="button secondary" onClick={() => setCaptureTyping(true)}>收录词汇</button>}
-        {mode === "practice" && !viewingSubmission && <>
+        {/* {mode === "practice" && !viewingSubmission && <> */}
+        {mode === "practice" && !viewingSubmission && <div className="writing-timer-actions" role="group" aria-label="计时操作">
           <span className="time" role="timer" aria-label="作答计时"><Clock3 size={16} aria-hidden="true" />{formatClock(clock.elapsedMs)}</span>
           <button className="button secondary" type="button" disabled={save.isPending}
             onClick={() => { dirty.current = true; setTimer(timer === "running" ? "paused" : "running"); }}>
             {timer === "ready" ? "开始计时" : timer === "running" ? "暂停计时" : "继续计时"}
           </button>
-        </>}
-        {/* 2026-12-01：AI 分析入口固定在标题行，位于计时操作右侧。 */}
-        <button type="button" className="button secondary" aria-expanded={analysisOpen}
-          aria-controls={analysisOpen ? `${paneId}-analysis` : undefined}
-          onClick={() => setAnalysisOpen((open) => !open)}>
-          <Sparkles size={16} aria-hidden="true" />AI 分析
-        </button>
+        {/* </>} */}
+        </div>}
+        {/* 2026-12-10：两个右栏入口在工具区内相邻，窄窗口也作为一组换行。 */}
+        <div className="writing-side-pane-actions">
+          {/* 2026-12-10：笔记按钮弹出选择窗口，选中或新建后在右栏打开。 */}
+          {/* <button type="button" className="button secondary practice-pane-toggle" aria-haspopup="dialog"
+            aria-pressed={rightPane === "note"} disabled={!desktopAvailable() || noteEditor.save.isPending}
+            onClick={() => setNotePickerOpen(true)}> */}
+          {/* 2026-12-11：再次点击已选中的笔记按钮直接收起右栏，保留会话中的笔记草稿。 */}
+          <button type="button" className="button secondary practice-pane-toggle"
+            aria-haspopup={rightPane === "note" ? undefined : "dialog"} aria-pressed={rightPane === "note"}
+            aria-controls={rightPane === "note" ? `${paneId}-analysis` : undefined}
+            disabled={!desktopAvailable() || (rightPane !== "note" && noteEditor.save.isPending)}
+            onClick={() => {
+              if (rightPane === "note") setRightPane(null);
+              else setNotePickerOpen(true);
+            }}>
+            <NotebookPen size={16} aria-hidden="true" />笔记
+          </button>
+          {/* 2026-12-01：AI 分析入口固定在标题行，位于计时操作右侧。 */}
+          {/* <button type="button" className="button secondary" aria-expanded={analysisOpen} */}
+          <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
+            aria-controls={analysisOpen ? `${paneId}-analysis` : undefined}
+            // onClick={() => setAnalysisOpen((open) => !open)}>
+            // 2026-12-10：点击 AI 分析可从笔记切回，已发出的批改继续执行。
+            onClick={() => {
+              openedAnalysis.current = true;
+              setAnalysisMounted(true);
+              setRightPane((pane) => pane === "analysis" ? null : "analysis");
+            }}>
+            <Sparkles size={16} aria-hidden="true" />AI 分析
+          </button>
+        </div>
       </div>
     </div>
     {/* 2026-12-03：复用听力工具栏的高亮、标记和取消操作。 */}
-    <WritingHighlightActions root={layout} question={question} bankId={folderId}
-      mountedContent={[mode, media.loading, media.urls, analyses.data, analysisOpen]} />
+    {/* <WritingHighlightActions root={layout} question={question} bankId={folderId}
+      mountedContent={[mode, media.loading, media.urls, analyses.data, analysisOpen]} /> */}
     {/* <div className="writing-paper" ref={layout}> */}
     {/* 2026-12-03：支持用鼠标或键盘选择写作材料。 */}
+    {/* 2026-12-09：按分析栏是否打开调整可用宽度，窄窗口将分析排在作答下方。 */}
     <div className="writing-paper" ref={layout}
+      // data-analysis-open={analysisOpen || undefined}
+      // 2026-12-10：笔记和分析共用原右栏的窄窗口布局。
+      data-analysis-open={rightPane !== null || undefined}
       onMouseUp={(event) => { if (desktopAvailable()) setTypingSelection(readTypingSelection(event.currentTarget, event.target)); }}
       onKeyUp={(event) => {
         if (desktopAvailable() && (event.shiftKey || event.key.startsWith("Arrow") || event.key.toLowerCase() === "a")) {
@@ -371,25 +538,26 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             <div data-writing-highlight={`example:${index}`}><WritingText {...example} urls={media.urls} /></div>
           </article>)}
         </div> : <p className="muted" role="status">暂无范文。</p>
-          : mode === "history" ? <div className="writing-history">
-            {/* {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id} className="writing-history-item" open={index === 0}> */}
-            {/* 2026-12-03：优先打开出处对应的提交详情。 */}
-            {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id}
-              className="writing-history-item" open={sourceSubmission ? item.id === sourceSubmission : index === 0}
-              onToggle={(event) => {
-                const open = event.currentTarget.open;
-                setOpenedSubmissionId((current) => open ? item.id : current === item.id ? undefined : current);
-              }}>
-              <summary>
-                <span>{dateText(item.submittedAt)}</span>
-                <span>{item.wordCount ?? writingWordCount(item.answer)} 词</span>
-                <span>{item.elapsedMs ? formatClock(item.elapsedMs) : "—"}</span>
-              </summary>
-              {/* <div className="writing-history-answer" lang="en">{item.answer}</div> */}
-              {/* 2026-12-03：保留实际选中的历史作文提交 ID。 */}
-              <div className="writing-history-answer" lang="en" data-typing-surface="submission" data-typing-submission={item.id}>{item.answer}</div>
-            </details>)}
-          </div>
+          // : mode === "history" ? <div className="writing-history">
+          //   {/* {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id} className="writing-history-item" open={index === 0}> */}
+          //   {/* 2026-12-03：优先打开出处对应的提交详情。 */}
+          //   {submissions.length === 0 ? <p className="muted">暂无提交记录。</p> : submissions.map((item, index) => <details key={item.id}
+          //     className="writing-history-item" open={sourceSubmission ? item.id === sourceSubmission : index === 0}
+          //     onToggle={(event) => {
+          //       const open = event.currentTarget.open;
+          //       setOpenedSubmissionId((current) => open ? item.id : current === item.id ? undefined : current);
+          //     }}>
+          //     <summary>
+          //       <span>{dateText(item.submittedAt)}</span>
+          //       <span>{item.wordCount ?? writingWordCount(item.answer)} 词</span>
+          //       <span>{item.elapsedMs ? formatClock(item.elapsedMs) : "—"}</span>
+          //     </summary>
+          //     {/* <div className="writing-history-answer" lang="en">{item.answer}</div> */}
+          //     {/* 2026-12-03：保留实际选中的历史作文提交 ID。 */}
+          //     <div className="writing-history-answer" lang="en" data-typing-surface="submission" data-typing-submission={item.id}>{item.answer}</div>
+          //   </details>)}
+          // </div>
+          // 2026-12-11：取消作答区历史列表，直接进入现有作答分支。
           : <>
             {/* 2026-11-23：保存后的正文可查看，作答区下方提供提交和重新作答。 */}
             {submissionsError && <p className="notice danger" role="alert">{errorText(submissionsError)}</p>}
@@ -412,14 +580,39 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             {!viewingSubmission && draftError && <p className="notice danger" role="alert">草稿未保存：{draftError}</p>}
           </>}
       </section>
-      {analysisOpen && <>
+      {/* {analysisOpen && <>
         {splitter("answer", "analysis")}
         <aside id={`${paneId}-analysis`} className="paper-column writing-analysis-pane" aria-label="AI 分析"
           style={{ flexGrow: weights.analysis }}>
-          <WritingAnalysisPanel question={question} submission={latest} viewing={viewingSubmission} />
+          <WritingAnalysisPanel question={question} bankId={folderId} files={files} chartSources={content.chartSources}
+            submission={question.task === "1" && mode === "history" ? historySubmission : latest}
+            viewing={question.task === "1" && mode === "history" ? Boolean(historySubmission) : viewingSubmission}
+            historical={question.task === "1" && mode === "history"} />
         </aside>
-      </>}
+      </>} */}
+      {/* 2026-12-10：保持同一侧栏和分隔条，笔记与 AI 报告按当前选择切换。 */}
+      {rightPane && splitter("answer", "analysis")}
+      <aside id={`${paneId}-analysis`} className="paper-column writing-analysis-pane" hidden={!rightPane}
+        aria-label={rightPane === "note" ? "做题笔记" : "AI 分析"} style={{ flexGrow: weights.analysis }}>
+        {analysisMounted && <div hidden={!analysisOpen}>
+          <WritingAnalysisPanel question={question} bankId={folderId} files={files} chartSources={content.chartSources}
+            // submission={question.task === "1" && mode === "history" ? historySubmission : latest}
+            // viewing={question.task === "1" && mode === "history" ? Boolean(historySubmission) : viewingSubmission}
+            // historical={question.task === "1" && mode === "history"} active={analysisOpen} />
+            // 2026-12-11：批改栏与作答区使用同一次最新提交。
+            submission={latest} viewing={viewingSubmission} active={analysisOpen} />
+        </div>}
+        {rightPane === "note" && <NoteEditorPanel editor={noteEditor} />}
+      </aside>
     </div>
+    {/* 2026-12-10：打开的是已选目录中的原文件，取消选择时保留当前右栏。 */}
+    {notePickerOpen && <NotePicker selectedId={noteEditor.selected?.id} canSwitch={noteEditor.canSwitch}
+      onClose={() => setNotePickerOpen(false)} onSelect={(entry) => {
+        noteEditor.open(entry);
+        openedAnalysis.current = true;
+        setRightPane("note");
+        setNotePickerOpen(false);
+      }} />}
     {/* 2026-12-03：独立弹窗维护收录内容。 */}
     {captureTyping && typingSelection && <TypingCaptureDialog selection={typingSelection} question={question} bankId={folderId}
       onClose={() => { setCaptureTyping(false); setTypingSelection(undefined); }} />}

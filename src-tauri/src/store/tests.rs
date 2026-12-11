@@ -23,8 +23,19 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
     let connection = Connection::open_in_memory().unwrap();
     connection.execute_batch(include_str!("../../migrations/001_practice.sql")).unwrap();
     connection.execute_batch(include_str!("../../migrations/002_reading_writers.sql")).unwrap();
+    // 2026-12-10：测试工作区也包含旧题库绑定表及科目升级。
+    connection.execute_batch(include_str!("../../migrations/003_bank_folders.sql")).unwrap();
     // 2026-11-28：用同一套模拟命令验证混合恢复、回退点和历史读取。
     connection.execute_batch(include_str!("../../migrations/004_backup_diagnostics.sql")).unwrap();
+    // 2026-12-10：目录清单可保存四科题库来源。
+    connection.execute_batch(include_str!("../../migrations/005_speaking_folders.sql")).unwrap();
+    connection.execute_batch(include_str!("../../migrations/006_writing_folders.sql")).unwrap();
+    // 2026-12-10：IPC 备份测试覆盖助手会话和独立发音密钥表。
+    connection.execute_batch(include_str!("../../migrations/011_assistant.sql")).unwrap();
+    connection.execute_batch(include_str!("../../migrations/012_pronunciation_credentials.sql")).unwrap();
+    // 2026-12-10：模拟工作区启用录音附件的级联清理。
+    connection.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    connection.execute_batch(include_str!("../../migrations/013_workspace_audio.sql")).unwrap();
     if teacher {
         connection.execute_batch(include_str!("../../migrations/007_ai_models.sql")).unwrap();
         connection.execute_batch(include_str!("../../migrations/008_llm_profiles.sql")).unwrap();
@@ -44,6 +55,8 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
             super::pronunciation::select_pronunciation_model, super::pronunciation::delete_pronunciation_model,
             super::pronunciation::test_pronunciation_model, super::pronunciation::save_pronunciation_attempt,
             super::pronunciation::assess_pronunciation,
+            // 2026-12-10：覆盖作文交卷与草稿清理的事务边界。
+            super::commit_writing_submission,
         ])
         .build(mock_context(noop_assets())).unwrap();
     let webview = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -166,6 +179,55 @@ fn doc(collection: &str, id: &str, value: Value) -> Value {
 fn restore(webview: &WebviewWindow<MockRuntime>, backup: &Value, mode: &str) -> Value {
     let preview = invoke(webview, "preview_workspace_restore", json!({"backup": backup, "mode": mode})).unwrap();
     invoke(webview, "apply_workspace_restore", json!({"backup": backup, "mode": mode, "token": preview["token"]})).unwrap()
+}
+
+// 2026-12-10：覆盖旧版留存、完整备份回退、校验及独立凭据不受覆盖的行为。
+#[test]
+fn assistant_history_round_trips_without_exporting_credentials() {
+    let (app, webview) = workspace();
+    {
+        let db = app.state::<Database>();
+        let connection = db.lock().unwrap();
+        connection.execute_batch("INSERT INTO assistant_sessions VALUES ('session-fixture','Title');
+            INSERT INTO assistant_folders VALUES (1,'Folder');
+            INSERT INTO assistant_session_folders VALUES ('session-fixture',1);
+            INSERT INTO assistant_session_dates VALUES ('session-fixture','2026-12-10');
+            INSERT INTO assistant_turns (id,session_id,user_text,reply) VALUES ('turn-fixture','session-fixture','Question','Answer');
+            INSERT INTO pronunciation_credentials VALUES ('model-a','remote','https://example.test','local-ciphertext');").unwrap();
+    }
+    let archived = invoke(&webview, "export_workspace", json!({})).unwrap();
+    assert_eq!(archived["checksumVersion"], 2);
+    assert_eq!(archived["assistant"]["sessions"][0]["turns"][0]["reply"], "Answer");
+    assert!(!archived.to_string().contains("local-ciphertext"));
+    let mut changed = archived.clone();
+    changed["assistant"]["folders"][0]["name"] = json!("Renamed");
+    assert!(invoke(&webview, "preview_workspace_restore", json!({"backup": changed, "mode": "replace"})).is_err());
+    let old = json!({"format":"ietls4pass-backup-v1","records":[],"documents":[]});
+    restore(&webview, &old, "replace");
+    assert_eq!(invoke(&webview, "export_workspace", json!({})).unwrap()["assistant"], archived["assistant"]);
+    let applied = restore(&webview, &archived, "replace");
+    assert_eq!(applied["addedAssistantSessions"], 1);
+    assert_eq!(invoke(&webview, "export_workspace", json!({})).unwrap()["assistant"], archived["assistant"]);
+    let db = app.state::<Database>();
+    let count: i64 = db.lock().unwrap().query_row("SELECT count(*) FROM pronunciation_credentials", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1);
+}
+
+// 2026-12-10：同号异库草稿和交卷后的新草稿都必须保留。
+#[test]
+fn writing_commit_only_removes_the_matching_draft_once() {
+    let (_app, webview) = workspace();
+    let draft = |id: &str, bank: &str| json!({"id":id,"bankId":bank,"task":"2","questionId":"same","title":"Question",
+        "file":"Task 2/1.json","answer":"Answer","updatedAt":"2026-12-10T00:00:00Z","elapsedMs":0});
+    put(&webview, "writing-drafts", "first", draft("first", "bank-a")).unwrap();
+    put(&webview, "writing-drafts", "second", draft("second", "bank-b")).unwrap();
+    let submit = json!({"submission":{"id":"submission-a","bankId":"bank-a","task":"2","questionId":"same",
+        "title":"Question","answer":"Answer","submittedAt":"2026-12-10T00:01:00Z"},"draftIds":["first","second"]});
+    invoke(&webview, "commit_writing_submission", submit.clone()).unwrap();
+    assert_eq!(documents(&webview, "writing-drafts")[0]["id"], "second");
+    put(&webview, "writing-drafts", "first", draft("first", "bank-a")).unwrap();
+    invoke(&webview, "commit_writing_submission", submit).unwrap();
+    assert_eq!(documents(&webview, "writing-drafts").as_array().unwrap().len(), 2);
 }
 
 #[test]

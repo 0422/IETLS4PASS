@@ -3,7 +3,9 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
-    path::PathBuf,
+    // path::PathBuf,
+    // 2026-12-10：Prompt 可在根目录和一级用途目录中读取。
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
@@ -25,6 +27,9 @@ pub(crate) const WRITING_COACH: &str = "writing-coach.md";
 // 2026-12-01：写作批改同时发送对应 Task 的评分 Skill 文档，同样按 Prompt 文档管理。
 pub(crate) const WRITING_TASK1_SKILL: &str = "IELTS-Writing-Task1-Skill.md";
 pub(crate) const WRITING_TASK2_SKILL: &str = "IELTS-Writing-Task2-Skill.md";
+// 2026-12-10：Task 1 V2 使用独立可编辑文档，保留现有写作模板。
+pub(crate) const WRITING_TASK1_V2_SKILL: &str = "IELTS-Writing-Task1-Skill-V2.md";
+pub(crate) const WRITING_TASK1_V2_COACH: &str = "writing-coach-task1-v2.md";
 // 2026-11-23：干净克隆可编译，内置模板只在本机对应文档缺失时补齐。
 pub(crate) const TEACHER_SYSTEM: &str = "ai-teacher-system.md";
 pub(crate) const TEACHER_REPAIR: &str = "ai-teacher-repair.md";
@@ -42,7 +47,9 @@ pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
 // 2026-12-08：现有安装自动补齐备忘录操作模板。
 // const CORE_COUNT: usize = 16;
 // 2026-12-08：跟随页面的规则与其他助手模板一起补齐。
-const CORE_COUNT: usize = 17;
+// const CORE_COUNT: usize = 17;
+// 2026-12-10：Task 1 V2 文档在首次读取时一并初始化。
+const CORE_COUNT: usize = 19;
 // 2026-11-28：教师文档沿用原管理页的注册、初始化、编辑与保存。
 // const DEFAULTS: [(&str, &str, &str); 17] = [
 // 2026-12-08：注册虚拟助手的默认 Markdown 模板。
@@ -50,14 +57,22 @@ const CORE_COUNT: usize = 17;
 // 2026-12-08：把助手备忘录操作列入现有 Prompt 文档管理页。
 // const DEFAULTS: [(&str, &str, &str); 19] = [
 // 2026-12-08：新增「虚拟助手 · 当前页面」文档。
-const DEFAULTS: [(&str, &str, &str); 20] = [
+// const DEFAULTS: [(&str, &str, &str); 20] = [
+// 2026-12-10：把 V2 请求和 Skill 加入设置的写作文件夹。
+const DEFAULTS: [(&str, &str, &str); 22] = [
     (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/system.md")),
     ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking-examiner.md")),
     ("speaking-coach.md", "雅思口语陪练分析", include_str!("../../default-prompts/speaking-coach.md")),
     ("speaking-progress.md", "雅思口语多次练习对比", include_str!("../../default-prompts/speaking-progress.md")),
-    (WRITING_COACH, "雅思写作批改", include_str!("../../default-prompts/writing-coach.md")),
-    (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
+    // (WRITING_COACH, "雅思写作批改", include_str!("../../default-prompts/writing-coach.md")),
+    // (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
+    // 2026-12-10：设置页标明旧模板的使用范围，保持原文件标识和内容。
+    (WRITING_COACH, "雅思写作批改 · Task 2", include_str!("../../default-prompts/writing-coach.md")),
+    (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1（旧版）", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
     (WRITING_TASK2_SKILL, "雅思写作评分 Skill · Task 2", include_str!("../../default-prompts/IELTS-Writing-Task2-Skill.md")),
+    // 2026-12-10：这两份文档由 Task 1 批改入口实时读取。
+    (WRITING_TASK1_V2_COACH, "雅思写作批改 · Task 1 V2", include_str!("../../default-prompts/writing-coach-task1-v2.md")),
+    (WRITING_TASK1_V2_SKILL, "雅思写作评分 Skill · Task 1 V2", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill-V2.md")),
     ("写作Task1-整体汇总分析.md", "写作诊断 · Task 1 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task1-overall.md")),
     ("写作Task1-题型汇总分析.md", "写作诊断 · Task 1 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task1-type.md")),
     ("写作Task2-整体汇总分析.md", "写作诊断 · Task 2 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task2-overall.md")),
@@ -76,6 +91,64 @@ const DEFAULTS: [(&str, &str, &str); 20] = [
     (TEACHER_LISTENING, "雅思听力 AI 教师", include_str!("../../default-prompts/ai-teacher-listening.md")),
 ];
 
+// 2026-12-10：内置文档按模块放入实际子目录，业务调用继续使用已注册的短文件名。
+const FOLDER_ORDER: [&str; 7] = ["通用", "口语", "写作", "听力", "虚拟助手", "AI 教师通用", "其他"];
+
+fn prompt_folder(id: &str) -> &'static str {
+    match id {
+        SYSTEM_PROMPT | MODEL_TEST_PROMPT => "通用",
+        ASSISTANT_PROMPT | ASSISTANT_NOTES_PROMPT | ASSISTANT_CONTEXT_PROMPT => "虚拟助手",
+        TEACHER_SYSTEM | TEACHER_REPAIR => "AI 教师通用",
+        TEACHER_LISTENING | SCENE_ANALYSIS_PROMPT => "听力",
+        // WRITING_COACH | WRITING_TASK1_SKILL | WRITING_TASK2_SKILL => "写作",
+        // 2026-12-10：旧版和新版写作模板使用同一目录。
+        WRITING_COACH | WRITING_TASK1_SKILL | WRITING_TASK2_SKILL | WRITING_TASK1_V2_COACH | WRITING_TASK1_V2_SKILL => "写作",
+        _ if id.starts_with("speaking-") => "口语",
+        _ if id.starts_with("写作Task") => "写作",
+        _ => "其他",
+    }
+}
+
+// 2026-12-10：仅访问选定根目录下的一级普通目录，验证实际路径后再读写。
+fn grouped_directory(dir: &Path, folder: &str, create: bool) -> CommandResult<Option<PathBuf>> {
+    note_title(&format!("{folder}.md")).ok_or("Prompt 文件夹名称无效。")?;
+    let path = dir.join(folder);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound && create => match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(message(error)),
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(message(error)),
+    }
+    let resolved = fs::canonicalize(&path).map_err(message)?;
+    if resolved != fs::canonicalize(dir).map_err(message)?.join(folder) || !resolved.is_dir() {
+        return Err(format!("Prompt 文件夹「{folder}」不可用。"));
+    }
+    Ok(Some(resolved))
+}
+
+// 2026-12-10：已注册文档优先使用归类后的文件，保留旧版根目录和显式子目录文档的读写。
+fn prompt_path(dir: &Path, id: &str) -> CommandResult<PathBuf> {
+    if let Some((folder, file)) = id.split_once('/') {
+        let group = grouped_directory(dir, folder, false)?.ok_or("找不到 Prompt 文件夹。")?;
+        return existing_note(&group, file);
+    }
+    note_title(id).ok_or("Markdown 文件名无效。")?;
+    if DEFAULTS.iter().any(|(name, _, _)| *name == id) {
+        if let Some(group) = grouped_directory(dir, prompt_folder(id), false)? {
+            match fs::symlink_metadata(group.join(id)) {
+                Ok(_) => return existing_note(&group, id),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(message(error)),
+            }
+        }
+    }
+    existing_note(dir, id)
+}
+
 #[derive(Default)]
 pub struct PromptDocuments(Mutex<()>);
 
@@ -89,6 +162,8 @@ impl PromptDocuments {
 pub struct PromptEntry {
     id: String,
     title: String,
+    // 2026-12-10：文件树按实际子目录或旧版文档的模块归类。
+    folder: String,
 }
 
 #[derive(Serialize)]
@@ -123,7 +198,15 @@ pub(crate) fn initialize_teacher_entries(dir: &std::path::Path) -> CommandResult
 fn initialize_entries(dir: &std::path::Path, defaults: &[(&str, &str, &str)]) -> CommandResult<()> {
     // 2026-11-22：安装版首次使用时复制默认文档，已有本地修改优先。
     for (id, _, seed) in defaults {
-        let path = dir.join(id);
+        // let path = dir.join(id);
+        // 2026-12-10：新文档在模块目录补齐，旧目录已有的本地版本继续生效。
+        match fs::symlink_metadata(dir.join(id)) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(message(error)),
+        }
+        let group = grouped_directory(dir, prompt_folder(id), true)?.ok_or("无法创建 Prompt 文件夹。")?;
+        let path = group.join(id);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 let result = file.write_all(seed.as_bytes()).and_then(|_| file.sync_all());
@@ -150,6 +233,7 @@ pub fn list_prompt_documents(app: AppHandle, prompts: State<'_, PromptDocuments>
 // 2026-11-28：复用设置页实际的列表逻辑检验默认文档注册。
 pub(crate) fn list_prompt_at(dir: &std::path::Path) -> CommandResult<Vec<PromptEntry>> {
     let mut items = Vec::new();
+    /*
     for entry in fs::read_dir(dir).map_err(message)? {
         let entry = entry.map_err(message)?;
         if !entry.file_type().map_err(message)?.is_file() { continue; }
@@ -163,13 +247,57 @@ pub(crate) fn list_prompt_at(dir: &std::path::Path) -> CommandResult<Vec<PromptE
         let rank = |id: &str| DEFAULTS.iter().position(|(name, _, _)| *name == id).unwrap_or(DEFAULTS.len());
         rank(&left.id).cmp(&rank(&right.id)).then_with(|| left.title.cmp(&right.title))
     });
+    */
+    // 2026-12-10：同时列出一级子目录和旧版根目录，同一内置文档用一个稳定的标识。
+    list_prompt_entries(dir, None, &mut items)?;
+    for entry in fs::read_dir(dir).map_err(message)? {
+        let entry = entry.map_err(message)?;
+        if !entry.file_type().map_err(message)?.is_dir() { continue; }
+        let Ok(folder) = entry.file_name().into_string() else { continue; };
+        if note_title(&format!("{folder}.md")).is_none() { continue; }
+        if let Some(group) = grouped_directory(dir, &folder, false)? {
+            list_prompt_entries(&group, Some(&folder), &mut items)?;
+        }
+    }
+    let folder_rank = |folder: &str| FOLDER_ORDER.iter().position(|name| *name == folder).unwrap_or(FOLDER_ORDER.len());
+    let document_rank = |id: &str| DEFAULTS.iter().position(|(name, _, _)| *name == id).unwrap_or(DEFAULTS.len());
+    items.sort_by(|left, right| {
+        folder_rank(&left.folder).cmp(&folder_rank(&right.folder))
+            .then_with(|| left.folder.cmp(&right.folder))
+            .then_with(|| document_rank(&left.id).cmp(&document_rank(&right.id)))
+            .then_with(|| left.title.cmp(&right.title))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    items.dedup_by(|left, right| left.id == right.id);
     Ok(items)
+}
+
+// 2026-12-10：内置文档的短标识独立于路径，自定义文件保留其真实文件夹名称。
+fn list_prompt_entries(dir: &Path, folder: Option<&str>, items: &mut Vec<PromptEntry>) -> CommandResult<()> {
+    for entry in fs::read_dir(dir).map_err(message)? {
+        let entry = entry.map_err(message)?;
+        if !entry.file_type().map_err(message)?.is_file() { continue; }
+        let Ok(file) = entry.file_name().into_string() else { continue; };
+        let Some(stem) = note_title(&file) else { continue; };
+        let group = prompt_folder(&file);
+        let builtin = DEFAULTS.iter().find(|(name, _, _)| *name == file.as_str())
+            .filter(|_| folder.is_none_or(|folder| folder == group));
+        let (id, title) = if let Some((_, title, _)) = builtin {
+            (file.clone(), (*title).to_owned())
+        } else {
+            (folder.map_or_else(|| file.clone(), |folder| format!("{folder}/{file}")), stem.to_owned())
+        };
+        items.push(PromptEntry { id, title, folder: folder.unwrap_or(if builtin.is_some() { group } else { "其他" }).to_owned() });
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn read_prompt_document(app: AppHandle, prompts: State<'_, PromptDocuments>, id: String) -> CommandResult<PromptDocument> {
     let _lock = prompts.lock()?;
-    let path = existing_note(&directory(&app)?, &id)?;
+    // let path = existing_note(&directory(&app)?, &id)?;
+    // 2026-12-10：编辑器从对应模块目录读取正文。
+    let path = prompt_path(&directory(&app)?, &id)?;
     let content = fs::read_to_string(path).map_err(message)?;
     Ok(PromptDocument { revision: revision(&content), content })
 }
@@ -185,12 +313,16 @@ pub fn save_prompt_document(
 
 // 2026-11-28：设置页和隔离测试走同一保存及版本校验。
 pub(crate) fn save_prompt_at(dir: &std::path::Path, id: &str, content: &str, expected_revision: &str) -> CommandResult<PromptDocument> {
-    let path = existing_note(dir, id)?;
+    // let path = existing_note(dir, id)?;
+    // 2026-12-10：保存用与阅读、推理相同的目录定位规则。
+    let path = prompt_path(dir, id)?;
     let original = fs::read_to_string(&path).map_err(message)?;
     if revision(&original) != expected_revision {
         return Err("文档已在外部修改。请复制当前编辑内容后重新打开文档。".into());
     }
-    write_markdown(dir, &path, content)?;
+    // write_markdown(dir, &path, content)?;
+    // 2026-12-10：临时文件与目标位于同一个模块目录。
+    write_markdown(path.parent().ok_or("找不到 Prompt 文档所在目录。")?, &path, content)?;
     Ok(PromptDocument { revision: revision(content), content: content.to_owned() })
 }
 
@@ -240,7 +372,9 @@ pub(crate) fn listening_templates_at(dir:&std::path::Path)->CommandResult<[Promp
 }
 
 fn load_template(dir:&std::path::Path,id:&str)->CommandResult<PromptDocument>{
-        let path = existing_note(dir, id).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
+        // let path = existing_note(dir, id).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
+        // 2026-12-10：教师任务使用原有标识访问对应模块目录。
+        let path = prompt_path(dir, id).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
         let content = fs::read_to_string(path).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
         if content.trim().is_empty() || content.len() > MAX_PROMPT_BYTES {
             return Err(format!("Prompt 文档 {id} 为空或超过 48 KiB 上限（当前 {} 字节）。", content.len()));
@@ -262,10 +396,33 @@ pub(crate) fn compose<'a>(
     let mut sections = Vec::new();
     for id in ids {
         if !seen.insert(id) { continue; }
-        let path = existing_note(&dir, id).map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
+        // let path = existing_note(&dir, id).map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
+        // 2026-12-10：应用调用仍用原文件名，按模块目录定位正文。
+        note_title(id).ok_or_else(|| format!("Prompt 文档标识无效：{id}。"))?;
+        let path = prompt_path(&dir, id).map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
         let text = fs::read_to_string(path).map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
         let rendered = render(&text, variables).map_err(|error| format!("Prompt 文档 {id}：{error}"))?;
         if !rendered.trim().is_empty() { sections.push(rendered.trim().to_owned()); }
     }
     Ok(sections.join("\n\n"))
+}
+
+// 2026-12-10：同次读取系统、Skill 与请求模板，保留本轮实际使用的文件版本。
+pub(crate) fn writing_task1_templates(
+    app: &AppHandle, prompts: &PromptDocuments, variables: &BTreeMap<String, String>,
+) -> CommandResult<(String, String, BTreeMap<String, String>)> {
+    let _lock = prompts.lock()?;
+    let dir = markdown_directory(app, "prompts", true)?;
+    initialize_entries(&dir, &DEFAULTS[..CORE_COUNT])?;
+    let mut versions = BTreeMap::new();
+    let mut read = |id: &str| -> CommandResult<String> {
+        let text = fs::read_to_string(prompt_path(&dir, id)?)
+            .map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
+        if text.trim().is_empty() { return Err(format!("Prompt 文档 {id} 为空。")); }
+        versions.insert(id.to_owned(), revision(&text));
+        render(&text, variables).map_err(|error| format!("Prompt 文档 {id}：{error}"))
+    };
+    let system = format!("{}\n\n{}", read(SYSTEM_PROMPT)?, read(WRITING_TASK1_V2_SKILL)?);
+    let user = read(WRITING_TASK1_V2_COACH)?;
+    Ok((system, user, versions))
 }

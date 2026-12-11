@@ -5,7 +5,11 @@ import { useState } from "react";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
 import type { ResourceDirectory, ResourceDirectoryKind } from "../services/desktop";
 import { importFolder } from "../services/folderBanks";
-import { notifyKokoroDirectoryChanged } from "../services/resourceDirectories";
+// import { notifyKokoroDirectoryChanged } from "../services/resourceDirectories";
+// 2026-12-11：泛听目录切换后刷新所选目录的内容。
+// import { extensiveListeningKey, notifyKokoroDirectoryChanged } from "../services/resourceDirectories";
+// 2027-01-11：更换独立目录时只刷新受影响的播放或资料查询。
+import { extensiveListeningKey, listeningAudioKey, notifyKokoroDirectoryChanged } from "../services/resourceDirectories";
 
 const directoriesKey = ["resource-directories"] as const;
 const labels: Record<ResourceDirectoryKind, string> = {
@@ -20,6 +24,11 @@ const labels: Record<ResourceDirectoryKind, string> = {
   notes: "课程技巧",
   prompts: "Prompt 文档",
   kokoro: "Kokoro 模型",
+  // 2026-12-11：泛听素材可单独选择目录。
+  "extensive-listening": "泛听素材",
+  // 2027-01-11：题目与配套录音可分别绑定。
+  "listening-audio": "听力真题音频",
+  "answer-words-audio": "9988 答案词音频",
 };
 const affectedQueries: Record<ResourceDirectoryKind, readonly (readonly string[])[]> = {
   reading: [["reading-index"], ["reading-asset", "main"]],
@@ -27,10 +36,17 @@ const affectedQueries: Record<ResourceDirectoryKind, readonly (readonly string[]
   speaking: [["bank-folders"], ["speaking-catalog"]],
   writing: [["bank-folders"], ["writing-catalog"]],
   vocabulary: [["words"], ["reading-ecdict"]],
-  "answer-words": [["answer-words-chapters"], ["answer-words-index"], ["answer-words-item"]],
+  // "answer-words": [["answer-words-chapters"], ["answer-words-index"], ["answer-words-item"]],
+  // 2027-01-11：答案词题目重新载入时总览也应随目录切换。
+  "answer-words": [["answer-words-chapters"], ["answer-words-index"], ["answer-words-item"], ["answer-words-summary"]],
   notes: [["course-notes"], ["course-note"]],
   prompts: [["prompt-documents"], ["prompt-document"]],
   kokoro: [],
+  // 2026-12-11：切换泛听目录时清除旧素材列表和文本缓存。
+  "extensive-listening": [extensiveListeningKey],
+  // 2027-01-11：不重建题目索引即可更换录音，答案词播放时重新请求文件。
+  "listening-audio": [listeningAudioKey],
+  "answer-words-audio": [],
 };
 
 export function ResourceDirectories() {
@@ -71,7 +87,9 @@ export function ResourceDirectories() {
       </select>
       <div className="resource-directory-detail">
         <div className="resource-directory-path" title={selected.path}>{selected.path}</div>
-        {!selected.available && <div className="muted resource-directory-note">{selected.bundled ? "当前使用内置资源" : "目录尚不可用"}</div>}
+        {/* {!selected.available && <div className="muted resource-directory-note">{selected.bundled ? "当前使用内置资源" : "目录尚不可用"}</div>} */}
+        {/* 2027-01-11：空的用户目录仍可能由允许的内置题库提供题目。 */}
+        {(selected.bundled || !selected.available) && <div className="muted resource-directory-note">{selected.bundled ? "当前使用内置资源" : "目录尚不可用"}</div>}
         {selected.overridden && <div className="muted resource-directory-note" title={selected.defaultPath}>默认 {selected.defaultPath}</div>}
       </div>
       <div className="table-actions resource-directory-actions" role="group" aria-label={`${labels[selected.kind]}操作`}>

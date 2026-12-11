@@ -1,5 +1,7 @@
 // 2026-11-20：以分页词表浏览和编辑词条，列表和详情共用原词条标识。
 import { useState } from "react";
+// 2027-01-11：其他功能共用的定位逻辑在通用组件层维护。
+import { placeListMenu } from "../components/ListItemMenu";
 // 2026-11-20：通过分页表单接收键盘提交。
 import type { FormEvent } from "react";
 // 2026-11-20：词条的更多操作沿用浮层菜单的省略号与删除图标。
@@ -21,20 +23,20 @@ function timeText(value?: string) {
 
 // 2026-11-20：计算菜单在列表可见区域内的方向，避免底部条目的操作被裁切。
 // 2026-11-21：课程笔记复用词汇列表的更多操作浮层定位。
-export function placeListMenu(menu: HTMLDetailsElement, listSelector = ".vocabulary-list-entries") {
-  if (!menu.open) {
-    delete menu.dataset.placement;
-    return;
-  }
-  // 2026-11-21：按当前列表滚动容器判断浮层方向。
-  const list = menu.closest(listSelector)?.getBoundingClientRect();
-  const anchor = menu.getBoundingClientRect();
-  const panel = menu.querySelector<HTMLElement>(".vocabulary-word-menu-pop");
-  if (!list || !panel) return;
-  const roomBelow = Math.min(list.bottom, window.innerHeight) - anchor.bottom;
-  const roomAbove = anchor.top - Math.max(list.top, 0);
-  menu.dataset.placement = roomBelow < panel.offsetHeight + 4 && roomAbove > roomBelow ? "above" : "below";
-}
+// export function placeListMenu(menu: HTMLDetailsElement, listSelector = ".vocabulary-list-entries") {
+//   if (!menu.open) {
+//     delete menu.dataset.placement;
+//     return;
+//   }
+//   // 2026-11-21：按当前列表滚动容器判断浮层方向。
+//   const list = menu.closest(listSelector)?.getBoundingClientRect();
+//   const anchor = menu.getBoundingClientRect();
+//   const panel = menu.querySelector<HTMLElement>(".vocabulary-word-menu-pop");
+//   if (!list || !panel) return;
+//   const roomBelow = Math.min(list.bottom, window.innerHeight) - anchor.bottom;
+//   const roomAbove = anchor.top - Math.max(list.top, 0);
+//   menu.dataset.placement = roomBelow < panel.offsetHeight + 4 && roomAbove > roomBelow ? "above" : "below";
+// }
 
 // 2026-11-23：删除交由后台处理，编辑保存仍保留原来的等待状态。
 export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemove, onEditingChange }: {
@@ -124,7 +126,7 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
             disabled={locked} onClick={() => setSelectedId(entry.id)} lang="en">{entry.word}</button>
           {/* 2026-11-20：将更多操作浮在单词行上方，保持列表项原有位置。 */}
           {editable && !locked && <details className="vocabulary-word-menu"
-            onToggle={(event) => placeListMenu(event.currentTarget)}
+            onToggle={(event) => placeListMenu(event.currentTarget, ".vocabulary-list-entries")}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
             }}
@@ -249,10 +251,10 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
           if (origin.bankId) params.set("folder", origin.bankId);
           if (origin.file) params.set("question", origin.file);
           if (origin.surface === "example") params.set("mode", "model");
-          if (origin.submissionId) {
-            params.set("mode", "history");
-            params.set("submission", origin.submissionId);
-          }
+          // if (origin.submissionId) {
+          //   params.set("mode", "history");
+          //   params.set("submission", origin.submissionId);
+          // }
           return <details key={`${selected.id}:${index}`} open={index === 0}>
             <summary>{origin.label} · {timeText(origin.createdAt)}</summary>
             <dl className="vocabulary-word-fields">
@@ -261,7 +263,9 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
               {origin.surface && <div><dt>来源位置</dt><dd>{writingVocabularySurfaceLabels[origin.surface]}</dd></div>}
               {origin.wrong && <div><dt>原错误拼写</dt><dd lang="en">{origin.wrong}</dd></div>}
               {origin.bankId && origin.file && <div><dt>来源题目</dt><dd>
-                <Link to={`/writing-practice?${params}`}>{origin.submissionId ? "查看对应提交" : "查看题目"}</Link>
+                {/* <Link to={`/writing-practice?${params}`}>{origin.submissionId ? "查看对应提交" : "查看题目"}</Link> */}
+                {/* 2026-12-11：词汇仍可跳到来源题目，原句继续在收录出处中显示。 */}
+                <Link to={`/writing-practice?${params}`}>查看题目</Link>
               </dd></div>}
               {origin.submissionId && <div><dt>提交 ID</dt><dd>{origin.submissionId}</dd></div>}
             </dl>

@@ -1,8 +1,9 @@
+// 2027-01-11?Rust ???????????? Schema ??????
 // 2026-11-28：校验本项目报告协议使用的 JSON Schema 关键字。
 use serde_json::Value;
 use std::{collections::HashSet,sync::OnceLock};
 
-const SESSION:&str=include_str!("../../../src/domain/aiTeacher/schemas/session-analysis.v1.json");
+const SESSION:&str=include_str!("../../../shared/contracts/ai-teacher/schemas/session-analysis.v1.json");
 
 pub(super) fn candidate(value:&Value)->bool{
     static ROOT:OnceLock<Value>=OnceLock::new();

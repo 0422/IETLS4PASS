@@ -25,7 +25,9 @@ function optionalObject<T>(text: string, pattern: RegExp) {
 // 2026-11-21：阅读和听力持久化索引，口语和写作按本机文件加载。
 type ExamBankKind = Extract<BankFolder["kind"], "reading" | "listening">;
 interface CatalogDocument { title: string; catalog?: FolderCatalog }
-export const folderRefreshInterval = 8_000;
+// export const folderRefreshInterval = 8_000;
+// 2026-12-10：保留进入页面和聚焦时的刷新，降低后台目录递归扫描频率。
+export const folderRefreshInterval = 30_000;
 const catalogKey = (kind: ExamBankKind) => kind === "reading" ? "banks" : "listening";
 
 export async function importFolder(folder: BankFolder, previous?: FolderCatalog, force = false) {
@@ -39,7 +41,9 @@ export async function importFolder(folder: BankFolder, previous?: FolderCatalog,
   // 2026-11-21：升级图片、答案和解析读取后重新扫描原有听力目录。
   // 2026-11-29：刷新旧听力目录，为已有 Section 补齐题型摘要。
   // 2026-11-29：题型规则修正后重建旧索引，更新以输入框呈现的匹配题摘要。
-  const revision = folder.kind === "listening" ? `listening-export-v4:${scan.revision}` : scan.revision;
+  // const revision = folder.kind === "listening" ? `listening-export-v4:${scan.revision}` : scan.revision;
+  // 2027-01-11：重扫一次补齐原清单中的相对音频文件名，题目 ID 保持原算法。
+  const revision = folder.kind === "listening" ? `listening-export-v5:${scan.revision}` : scan.revision;
   // 2026-11-29：版本相同的旧索引也可能缺少题型字段，需重扫一次补齐。空数组表示已识别但没有可用题型。
   const questionTypesReady = folder.kind !== "listening" || previous?.entries.every((entry) =>
     !entry.exportedListening || Array.isArray(entry.exportedListening.questionTypes));
@@ -173,9 +177,13 @@ export async function folderReadingAsset(catalog: FolderCatalog, requestedId: st
   };
 }
 
-export function useFolderMedia(id: string, resources?: Record<string, string>) {
+// export function useFolderMedia(id: string, resources?: Record<string, string>) {
+// 2027-01-11：听力播放可在原入口重读失效或补齐的本地音频。
+export function useFolderMedia(id: string, resources?: Record<string, string>, revision = 0) {
   const serialized = JSON.stringify(resources ?? {});
-  const key = `${id}:${serialized}`;
+  // const key = `${id}:${serialized}`;
+  // 2027-01-11：显式重载与缓存观测使用同一版本。
+  const key = `${id}:${revision}:${serialized}`;
   const [result, setResult] = useState<{ key: string; urls: Record<string, string>; missing: string[] }>();
   useEffect(() => {
     const paths = Object.entries(JSON.parse(serialized) as Record<string, string>);

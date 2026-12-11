@@ -24,6 +24,8 @@ import { showReadingLocation } from "./readingHtml";
 import { useDraftWriter } from "./useDraftWriter";
 import { formatClock, usePracticeClock } from "./usePracticeClock";
 import { useReadingTiming } from "./useReadingTiming";
+// 2026-12-10：离页余下的阅读草稿和交卷进入应用写入等待。
+import { registerWorkspaceWriter, trackWorkspaceWrite } from "../../services/workspaceWrites";
 
 // 2026-11-20：单篇阅读使用自己的作答计时和暂停状态。
 export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, mediaUrl }: {
@@ -79,10 +81,16 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
 
   const flush = useCallback(() => {
     if (writerId && !busy.current && !ended.current && writer.owned.current) {
-      void save(snapshot(latest.current.frozen)).catch(() => {});
+      // void save(snapshot(latest.current.frozen)).catch(() => {});
+      // 2026-12-10：即使切页卸载，也能等待已发起的阅读草稿写入。
+      void trackWorkspaceWrite(save(snapshot(latest.current.frozen))).catch(() => {});
     }
   }, [save, snapshot, writer.owned, writerId]);
   autoSave.current = flush;
+  // 2026-12-10：关窗前在阅读写入权仍有效时立即保存当前进度。
+  useEffect(() => registerWorkspaceWriter(async () => {
+    if (writerId && !busy.current && !ended.current && writer.owned.current) await save(snapshot(latest.current.frozen));
+  }), [save, snapshot, writer.owned, writerId]);
   useEffect(() => {
     if (!writerId) return;
     const interval = window.setInterval(() => { if (timingActive.current) flush(); }, 4_500);
@@ -210,6 +218,7 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
         <Link to="/library" className="back-link"><ArrowLeft size={16} />返回阅读题库</Link>
       </div>
       {/* 2026-11-21：将作答数和可定位的题号放在工具栏中间。 */}
+      {/*
       {!result && <nav className="question-navigation" aria-label="答题进度">
         <span>{answered.size} / {exam.questionOrder.length} 题已作答</span>
         {exam.questionOrder.map((id) => <button key={id} type="button"
@@ -218,12 +227,19 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
             select([id]); if (root.current) showReadingLocation(root.current, id);
           }}>{exam.questionDisplayMap?.[id] ?? id.slice(1)}</button>)}
       </nav>}
+      */}
+      {/* 2026-12-09：顶栏保留计时、恢复和提交，题号移到下方的答题工具区。 */}
       <div className="practice-actions">
         <span className="time" title="本篇前台有效练习用时"><Clock3 size={17} />{formatClock(clock.elapsedMs)}</span>
-        {!result && !frozen && <button type="button" className="button secondary" disabled={pending} onClick={() => void togglePause()}>
+        {/* {!result && !frozen && <button type="button" className="button secondary" disabled={pending} onClick={() => void togglePause()}> */}
+        {!result && !frozen && <button type="button" className={paused ? "button primary" : "button secondary"} disabled={pending} onClick={() => void togglePause()}>
           {paused ? <Play size={16} /> : <Pause size={16} />}{paused ? "继续" : "暂停"}</button>}
-        {!result && <button type="button" className="button primary" disabled={pending || !coverage || coverage.missing.length > 0 || (paused && !frozen) || !writer.owned.current}
-          onClick={() => void submit()}><Check size={17} />{pending ? "正在保存…" : frozen ? "重试提交" : writerId ? "提交练习" : "评分预览"}</button>}
+        {/* {!result && <button type="button" className="button primary" disabled={pending || !coverage || coverage.missing.length > 0 || (paused && !frozen) || !writer.owned.current} */}
+        {!result && <button type="button" className={paused && !frozen ? "button secondary" : "button primary"}
+          disabled={pending || !coverage || coverage.missing.length > 0 || (paused && !frozen) || !writer.owned.current}
+          // onClick={() => void submit()}><Check size={17} />{pending ? "正在保存…" : frozen ? "重试提交" : writerId ? "提交练习" : "评分预览"}</button>}
+          // 2026-12-10：等待整个阅读交卷流程完成再关窗。
+          onClick={() => void trackWorkspaceWrite(submit())}><Check size={17} />{pending ? "正在保存…" : frozen ? "重试提交" : writerId ? "提交练习" : "评分预览"}</button>}
       </div>
     </div>
     {error && <p className="notice danger" role="alert">{error}</p>}
@@ -231,13 +247,25 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
     {frozen && !result && !pending && <div className="notice">已冻结本次作答和计时。<button className="text-button" type="button" onClick={resumeAnswering}>返回作答</button></div>}
     {/* 2026-11-21：隐藏前台计时归属和最近保存提示，作答计时与草稿照常记录。 */}
     {!!coverage?.missing.length && <p className="notice" role="status">此篇有 {coverage.missing.length} 题缺少可作答控件。</p>}
-    <div className="table-actions reading-annotation-actions">
-      <button type="button" className="button secondary" disabled={!editable || !activeQuestion}
-        aria-pressed={Boolean(activeQuestion && annotations.markedQuestions.includes(activeQuestion))} onClick={markQuestion}>标记／取消当前题</button>
-      <button type="button" className="button secondary" disabled={!editable} onPointerDown={(event) => event.preventDefault()} onClick={highlightSelection}>高亮所选原文</button>
-      {/* 2026-11-23：在同一行取消高亮，按下按钮时保留原文选区。 */}
-      <button type="button" className="button secondary" disabled={!editable || !annotations.highlights.length}
-        onPointerDown={(event) => event.preventDefault()} onClick={clearHighlightSelection}>取消所选高亮</button>
+    {/* <div className="table-actions reading-annotation-actions"> */}
+    {/* 2026-12-09：题号定位与标注各自成组，使用同一区域以节省原文和题目的空间。 */}
+    <div className="reading-study-tools">
+      {!result && <nav className="question-navigation" aria-label="题号定位">
+        <span>{answered.size} / {exam.questionOrder.length} 题已作答</span>
+        {exam.questionOrder.map((id) => <button key={id} type="button"
+          className={`${answered.has(id) ? "answered" : ""} ${annotations.markedQuestions.includes(id) ? "marked" : ""}`}
+          aria-current={activeQuestion === id ? "true" : undefined} onClick={() => {
+            select([id]); if (root.current) showReadingLocation(root.current, id);
+          }}>{exam.questionDisplayMap?.[id] ?? id.slice(1)}</button>)}
+      </nav>}
+      <div className="table-actions reading-annotation-actions" role="group" aria-label="阅读标注">
+        <button type="button" className="button secondary" disabled={!editable || !activeQuestion}
+          aria-pressed={Boolean(activeQuestion && annotations.markedQuestions.includes(activeQuestion))} onClick={markQuestion}>标记／取消当前题</button>
+        <button type="button" className="button secondary" disabled={!editable} onPointerDown={(event) => event.preventDefault()} onClick={highlightSelection}>高亮所选原文</button>
+        {/* 2026-11-23：在同一行取消高亮，按下按钮时保留原文选区。 */}
+        <button type="button" className="button secondary" disabled={!editable || !annotations.highlights.length}
+          onPointerDown={(event) => event.preventDefault()} onClick={clearHighlightSelection}>取消所选高亮</button>
+      </div>
     </div>
     <ReadingPaper exam={exam} answers={answers} mediaUrl={mediaUrl ?? media} disabled={!editable} highlights={annotations.highlights}
       onChange={(changes: Answers) => setAnswers((current) => ({ ...current, ...changes }))}

@@ -1,3 +1,4 @@
+// 2027-01-11?????????????????????
 // 2026-12-03：大厅负责课程导航，专项页复用题型、录音和评估交互。
 // 2026-12-03：使用图标返回键，为卡片内容留出顶部空间。
 // import { AudioLines, BookOpen, ClipboardList, Headphones, Mic, Settings2, Target, Volume2 } from "lucide-react";
@@ -9,7 +10,7 @@ import { assessmentAvailability, capabilities, courseProgress } from "../../doma
 import type { AssessmentResult, AudioInterval, PronunciationAttempt, PronunciationExercise, PronunciationRule } from "../../domain/pronunciation";
 import { courseById, courseSections, exerciseById, ruleById, rules } from "../../domain/pronunciationCatalog";
 import { errorText, pronunciationDesktop } from "../../services/desktop";
-import { useSpeakingRecorder } from "../useSpeakingRecorder";
+import { useAudioRecorder } from "../../hooks/useAudioRecorder";
 import { usePronunciationAttempts, usePronunciationSettings } from "./usePronunciationData";
 
 const root = "/pronunciation";
@@ -100,7 +101,12 @@ function Hall({ completed, loading }: { completed: ReadonlySet<string>; loading:
         <select id="pronunciation-model" value={settings.current?.id ?? ""} disabled={busy || !settings.data}
           onChange={(event) => void select(event.currentTarget.value)}>
           <option value="">离线练习</option>
-          {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+          {/* {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)} */}
+          {/* 2026-12-10：模型下拉框说明本机运行环境是否已找到。 */}
+          {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}
+            disabled={model.providerId === "pronunciada" && settings.runtime.data === false}>
+            {model.name}{model.providerId === "pronunciada" && settings.runtime.data === false ? " · 需运行环境" : ""}
+          </option>)}
         </select>
         <Link className="button secondary" to={settingsPath} title="模型设置" aria-label="模型设置"><Settings2 size={16} /></Link>
       </div>
@@ -146,6 +152,8 @@ function AssessmentFeedback({ result, replay }: { result: AssessmentResult; repl
   const unavailable = [
     result.overall == null && "总体", !result.words?.length && "单词", !result.syllables?.length && "音节",
     !result.phonemes?.length && "音素",
+    // 2026-12-10：本机评估缺少重音匹配数据时，在反馈中说明。
+    result.source.providerId === "pronunciada" && !result.wordStress?.length && "单词重音",
   ].filter(Boolean);
   return <div className="pronunciation-results">
     <div className="pronunciation-toolbar"><strong>评估结果</strong><span className="muted">
@@ -169,12 +177,23 @@ function AssessmentFeedback({ result, replay }: { result: AssessmentResult; repl
           {" "}{score.score}
         </span>)}</div></details> : null;
     })}
+    {/* 2026-12-10：单词重音匹配以概率展示，并复用片段回听。 */}
+    {!!result.wordStress?.length && <details><summary>单词重音匹配</summary>
+      <div className="pronunciation-capabilities">{result.wordStress.map(({ text, probability, interval }, index) => <span key={index}>
+        {interval ? <button className="text-button" onClick={() => replay(interval)}>{text}</button> : text}
+        {` ${(probability * 100).toFixed(1)}%`}
+      </span>)}</div>
+    </details>}
   </div>;
 }
 
 function Exercise({ exercise, append }: { exercise: PronunciationExercise; append: (attempt: PronunciationAttempt) => void }) {
   const settings = usePronunciationSettings();
-  const availability = assessmentAvailability(settings.current, exercise.requires);
+  // const availability = assessmentAvailability(settings.current, exercise.requires);
+  // 2026-12-10：本机模型可先给出通用评分，题目专项规则仍由评估结果标记。
+  const localAssessment = settings.current?.providerId === "pronunciada";
+  const required = localAssessment ? [] : exercise.requires;
+  const availability = assessmentAvailability(settings.current, required);
   const [error, setError] = useState("");
   const [option, setOption] = useState<number>();
   const [submitted, setSubmitted] = useState<PronunciationAttempt>();
@@ -187,7 +206,7 @@ function Exercise({ exercise, append }: { exercise: PronunciationExercise; appen
   const [assessing, setAssessing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const audio = usePlayback(setError);
-  const recorder = useSpeakingRecorder((take) => {
+  const recorder = useAudioRecorder((take) => {
     savedRecording.current = undefined;
     setRecording({ id: crypto.randomUUID(), blob: new Blob([new Uint8Array(take.bytes)], { type: "audio/wav" }) });
     setResult(undefined);
@@ -195,7 +214,9 @@ function Exercise({ exercise, append }: { exercise: PronunciationExercise; appen
   }, setError);
   const choice = exercise.kind === "recognition" || exercise.kind === "listening";
   const canRecord = exercise.kind === "imitation" || exercise.kind === "assessment";
-  const assessment = exercise.kind === "assessment";
+  // const assessment = exercise.kind === "assessment";
+  // 2026-12-10：选用本机模型时，已有录音的模仿题也可以评估。
+  const assessment = exercise.kind === "assessment" || (localAssessment && canRecord);
 
   async function run(action: () => Promise<void>) {
     if (running.current) return;
@@ -227,8 +248,11 @@ function Exercise({ exercise, append }: { exercise: PronunciationExercise; appen
       requestId.current = id;
       setAssessing(true);
       try {
-        const response = await pronunciationDesktop.assess({ requestId: id, attemptId: attempt.id,
-          reference: exercise.reference, locale: exercise.locale, ruleIds: exercise.ruleIds, required: exercise.requires ?? [] });
+        // const response = await pronunciationDesktop.assess({ requestId: id, attemptId: attempt.id,
+        //   reference: exercise.reference, locale: exercise.locale, ruleIds: exercise.ruleIds, required: exercise.requires ?? [] });
+        // 2026-12-10：用题目原文评估当前录音，并锁定点击时选择的模型。
+        const response = await pronunciationDesktop.assess({ requestId: id, attemptId: attempt.id, modelId: settings.current?.id,
+          reference: exercise.reference, locale: exercise.locale, ruleIds: exercise.ruleIds, required: required ?? [] });
         append(response);
         setResult(response.assessments?.find((item) => item.requestId === id));
       } finally {
@@ -290,12 +314,22 @@ function Exercise({ exercise, append }: { exercise: PronunciationExercise; appen
         onClick={() => void run(async () => { await save(); })}>{submitted ? "已完成" : "标记完成"}</button>}
       {recording && <button className="button secondary" disabled={pending || recorder.state !== "idle" || !!submitted}
         onClick={() => void run(async () => { await save(); })}>{submitted ? "已保存" : "保存练习"}</button>}
-      {assessment && availability.state === "ready" && <button className="button primary"
+      {/* {assessment && availability.state === "ready" && <button className="button primary"
         disabled={pending || !recording || recorder.state !== "idle"} onClick={submitAssessment}
-        title={`将本次录音发送给 ${settings.current?.name}`}>{assessing ? "评估中…" : result ? "重新评估" : "提交评估"}</button>}
+        title={`将本次录音发送给 ${settings.current?.name}`}>{assessing ? "评估中…" : result ? "重新评估" : "提交评估"}</button>} */}
+      {/* 2026-12-10：本机评分按钮提示录音在本机处理。 */}
+      {/* 2026-12-10：运行环境缺失时先显示恢复入口。 */}
+      {assessment && availability.state === "ready" && <button className="button primary"
+        disabled={pending || !recording || recorder.state !== "idle" || (localAssessment && settings.runtime.data === false)} onClick={submitAssessment}
+        title={localAssessment ? "使用本机 Pronunciada 评估本次录音" : `将本次录音发送给 ${settings.current?.name}`}>
+        {assessing ? "评估中…" : result ? "重新评估" : "提交评估"}</button>}
       {assessing && <button className="button secondary" disabled={cancelling} onClick={cancelAssessment}>取消评估</button>}
     </div>
     {assessment && availability.state === "offline" && <p className="muted">离线练习 · 未评估</p>}
+    {/* 2026-12-10：已有本机选择在新设备上也可看见缺失原因。 */}
+    {assessment && localAssessment && settings.runtime.data === false && <p className="notice" role="status">
+      当前机器缺少 Pronunciada 运行环境。<Link to={settingsPath}>查看发音评估模型设置</Link>
+    </p>}
     {assessment && availability.state === "missing" && <p className="muted">未评估 · {availability.missing.map((id) =>
       `${capabilities[id]}${settings.current?.capabilities[id] === "unsupported" ? "不支持" : "尚未验证"}`).join("、")}</p>}
     {result && recording && <AssessmentFeedback result={result} replay={(interval) => void audio.play(recording.blob, interval)} />}

@@ -1,21 +1,36 @@
+// 2027-01-11?????????????????????
 // 2026-12-01：写作批改在作答页右侧面板展示，结果按提交标识保存。
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { dateText } from "../domain/records";
+// import { dateText } from "../domain/records";
 import type { WritingAnalysis, WritingQuestion, WritingSubmission } from "../domain/writing";
 import { writingWordCount } from "../domain/writing";
-import { writingAnalysisDocument, writingAnalysisRequest } from "../domain/writingAnalysis";
+// import { writingAnalysisDocument, writingAnalysisRequest } from "../domain/writingAnalysis";
+// 2026-12-10：新版 Task 1 结果在保存前核对引用和分数。
+import { writingAnalysisDocument, writingAnalysisRequest, writingTask1Request } from "../domain/writingAnalysis";
+import { writingTask1Document } from "../domain/writingTask1V2";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
 import { useWritingAnalyses, writingAnalysesKey } from "../services/writingBank";
-import { NoteMarkdown } from "./NoteMarkdown";
+import { NoteMarkdown } from "../components/NoteMarkdown";
 
-export function WritingAnalysisPanel({ question, submission, viewing }: {
+// export function WritingAnalysisPanel({ question, submission, viewing }: {
+// 2026-12-10：历史提交只手动发起重批，题图绑定当前题源。
+// export function WritingAnalysisPanel({ question, submission, viewing, historical, bankId, files, chartSources }: {
+// 2026-12-10：笔记显示时保留现有分析任务，但不发起新的自动批改。
+// export function WritingAnalysisPanel({ question, submission, viewing, historical, bankId, files, chartSources, active }: {
+// 2026-12-11：分析栏只处理作答页关联的最近一次提交。
+export function WritingAnalysisPanel({ question, submission, viewing, bankId, files, chartSources, active }: {
   question: WritingQuestion;
   // 2026-12-01：面板按最近一次正式提交批改，未提交时只给出提示。
   submission?: WritingSubmission;
   // 2026-12-01：中间区域正在显示这篇提交时为 true，重新作答期间只展示上次结果。
   viewing: boolean;
+  // historical: boolean;
+  active: boolean;
+  bankId: string;
+  files: string[];
+  chartSources: string[];
 }) {
   const cache = useQueryClient();
   const analyses = useWritingAnalyses();
@@ -35,60 +50,136 @@ export function WritingAnalysisPanel({ question, submission, viewing }: {
     setError("");
     try {
       const words = submission.wordCount ?? writingWordCount(submission.answer);
-      const reply = await desktop.generateText(writingAnalysisRequest(question, submission, words));
-      if (!reply.content.trim()) throw new Error("模型没有返回批改内容。");
-      // 2026-12-01：说明文字要求简体中文，全英文回复按失败处理，不写入批改记录。
-      if (!/[\u3400-\u9fff]/.test(reply.content)) throw new Error("模型返回了全英文内容，未保存。请重新分析。");
-      // const value = writingAnalysisDocument(submission, reply.content, reply.model);
-      // 2026-12-03：同一作文重新分析时保留此前核实的拼写位置。
-      const value = writingAnalysisDocument(submission, reply.content, reply.model, analysis);
-      await desktop.put("writing-analyses", value.id, value);
+      // const reply = await desktop.generateText(writingAnalysisRequest(question, submission, words));
+      // if (!reply.content.trim()) throw new Error("模型没有返回批改内容。");
+      // if (!/[\u3400-\u9fff]/.test(reply.content)) throw new Error("模型返回了全英文内容，未保存。请重新分析。");
+      // const value = writingAnalysisDocument(submission, reply.content, reply.model, analysis);
+      // 2026-12-10：Task 2 继续使用现有接口和解析，新版 Task 1 独立发送材料并核验报告。
+      let value: WritingAnalysis;
+      if (question.task === "1") {
+        const reply = await desktop.gradeWritingTask1(writingTask1Request(question, submission, words, bankId, files, chartSources));
+        value = writingTask1Document(submission, reply, analysis);
+      } else {
+        const reply = await desktop.generateText(writingAnalysisRequest(question, submission, words));
+        if (!reply.content.trim()) throw new Error("模型没有返回批改内容。");
+        if (!/[\u3400-\u9fff]/.test(reply.content)) throw new Error("模型返回了全英文内容，未保存。请重新分析。");
+        value = writingAnalysisDocument(submission, reply.content, reply.model, analysis);
+      }
+      // await desktop.put("writing-analyses", value.id, value);
+      // 2026-12-10：Task 1 重批在保存前核对版本，Task 2 保留原保存入口。
+      if (question.task === "1") await desktop.saveWritingTask1Analysis(value, analysis?.createdAt ?? null);
+      else await desktop.put("writing-analyses", value.id, value);
       cache.setQueryData<Document<WritingAnalysis>[]>(writingAnalysesKey, (records) => [
         ...(records ?? []).filter(({ id }) => id !== value.id),
         { collection: "writing-analyses", id: value.id, value },
       ]);
     } catch (reason) {
       setError(errorText(reason));
+      // 2026-12-10：报告并发更新或存储错误后重新核对当前缓存。
+      if (question.task === "1") void cache.invalidateQueries({ queryKey: writingAnalysesKey });
     } finally {
       setGrading(false);
     }
   // }, [cache, grading, question, submission]);
   // 2026-12-03：读取当前提交的既有拼写证据。
-  }, [analysis, cache, grading, question, submission]);
+  // }, [analysis, cache, grading, question, submission]);
+  // 2026-12-10：写作题图的来源随本轮请求固定。
+  }, [analysis, bankId, cache, chartSources, files, grading, question, submission]);
 
   // 2026-12-01：打开面板即为当前提交请求一次批改，已有结果直接展示。
   useEffect(() => {
-    if (!submission || !viewing || analyses.isLoading || analysis || grading) return;
+    // if (!submission || !viewing || analyses.isLoading || analysis || grading) return;
+    // 2026-12-10：旧提交只在点击开始或重新分析后请求模型。
+    // if (!submission || !viewing || historical || analyses.isLoading || analyses.error || analysis || grading) return;
+    // 2026-12-10：仅当用户能看到分析栏时才自动开始批改。
+    // if (!active || !submission || !viewing || historical || analyses.isLoading || analyses.error || analysis || grading) return;
+    // 2026-12-11：作答页仍只在查看已提交作文时自动开始批改。
+    if (!active || !submission || !viewing || analyses.isLoading || analyses.error || analysis || grading) return;
     if (automatic.current === submission.id) return;
     automatic.current = submission.id;
     void grade();
-  }, [analysis, analyses.isLoading, grading, grade, submission, viewing]);
+  // }, [analysis, analyses.isLoading, grading, grade, submission, viewing]);
+  // 2026-12-10：历史切换和读取失败时不触发自动重批。
+  // }, [analysis, analyses.error, analyses.isLoading, grading, grade, historical, submission, viewing]);
+  // 2026-12-10：切回分析栏时重新检查是否需要首次批改。
+  // }, [active, analysis, analyses.error, analyses.isLoading, grading, grade, historical, submission, viewing]);
+  // 2026-12-11：作答页已取消历史视图，不再依赖历史状态。
+  }, [active, analysis, analyses.error, analyses.isLoading, grading, grade, submission, viewing]);
+
+  // 2026-12-10：说明当前报告所用证据及其校验结果。
+  const validation = analysis?.task1V2;
+  const evidence = validation?.evidence;
+  // const evidenceText = evidence?.kind === "images" ? `已随请求发送 ${evidence.imageCount} 张原始题图`
+  //   : evidence?.kind === "structured" ? "已发送题库结构化图表数据"
+  //   : evidence?.reason === "text_model" ? "当前模型未启用题图输入，题库也无完整结构化数据"
+  //   : evidence?.reason === "image_missing" || evidence?.reason === "image_unavailable" ? "题图不全或无法读取，题库也无完整结构化数据"
+  //   : "未提供可靠图表证据";
+  // 2026-12-11：只有证据缺失并影响估分时才需要说明原因。
+  const missingEvidence = evidence?.kind !== "none" ? ""
+    : evidence.reason === "text_model" ? "当前模型未启用题图输入。"
+    : evidence.reason === "image_missing" || evidence.reason === "image_unavailable" ? "题图不全或无法读取。"
+    : "缺少可靠的图表证据。";
 
   return <section className="writing-analysis">
     <div className="writing-analysis-heading">
       <h3>AI 分析</h3>
       {/* 2026-12-02：批改时间和模型跟在标题右侧，正文直接进入结果。 */}
-      {analysis && <span className="muted writing-analysis-meta">
+      {/* {analysis && <span className="muted writing-analysis-meta">
         {dateText(analysis.createdAt)}{analysis.model ? ` · ${analysis.model}` : ""}
-      </span>}
-      {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || grading}
+      </span>} */}
+      {/* 2026-12-11：省去每份报告的批改时间和模型信息。 */}
+      {/* {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || grading}
+        onClick={() => void grade()}>{grading ? "正在分析…" : analysis ? "重新分析" : "开始分析"}</button>} */}
+      {/* 2026-12-10：拿到既有报告后才允许覆盖当前版本。 */}
+      {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || !submission || grading || analyses.isLoading || Boolean(analyses.error)}
         onClick={() => void grade()}>{grading ? "正在分析…" : analysis ? "重新分析" : "开始分析"}</button>}
     </div>
     {!submission ? <p className="muted" role="status">提交作文后，可以在这里查看 AI 评分与评价。</p> : <>
+      {/* 2026-12-10：手动重批前可核对当前选择的历史作文。 */}
+      {/* {historical && <p className="muted">历史提交 · {dateText(submission.submittedAt)}</p>} */}
       {!viewing && <p className="muted">{analysis
         ? "本次作答尚未提交，下面是上一次提交的分析。"
         : "本次作答尚未提交，提交后可以在这里查看分析。"}</p>}
       {error && <p className="notice danger" role="alert">{error}{" "}
         <Link to="/settings/ai-models">打开 AI 模型设置</Link></p>}
       {analyses.error && <p className="notice danger" role="alert">{errorText(analyses.error)}</p>}
-      {grading && <p className="muted" role="status">正在把题目、作文和评分标准发给模型，请稍候…</p>}
+      {/* {grading && <p className="muted" role="status">正在把题目、作文和评分标准发给模型，请稍候…</p>} */}
+      {/* 2026-12-11：按钮已显示批改进度，只有按钮不可见时才显示简短进度。 */}
+      {grading && !viewing && <p className="muted" role="status">正在分析…</p>}
+      {/* 2026-12-10：图表证据与异常状态在报告顶部可见，原始 Markdown 仍在原位置。 */}
+      {validation && <>
+        {/* <p className="muted">Task 1 V2 · {evidenceText}。{validation.scores.TA === null && " TA 和总分无法可靠评估。"}</p> */}
+        {/* 2026-12-11：成功发送题图无需提示，仅提醒无法可靠评估的情况。 */}
+        {validation.scores.TA === null && <p className="notice" role="status">{missingEvidence}TA 和总分无法可靠评估。</p>}
+        {validation.scoreCorrected && <p className="notice" role="status">模型回复中的分数有出入，已按分项评分复算并更新报告。</p>}
+        {validation.invalidQuotes > 0 && <p className="notice danger" role="status">
+          {validation.invalidQuotes} 条原文引用未通过校验，已排除出错词收录。
+          {validation.invalidDimensions.length > 0 && ` ${validation.invalidDimensions.join("、")} 的评分依据存在异常，相关分数不计入学习诊断。`}
+        </p>}
+      </>}
       {/* {analysis ? <NoteMarkdown content={analysis.content} /> */}
       {/* 2026-12-03：分析正文选区保留其实际关联的提交。 */}
       {/* 2026-12-03：解析范围按提交定位，重开面板后只恢复仍能匹配原文的高亮。 */}
+      {/* {analysis ? <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
+        data-writing-highlight={`analysis:${analysis.submissionId}`}><NoteMarkdown content={analysis.content} /></div> */}
+      {/* 2026-12-11：分析报告各节默认收起，收到新报告时重置展开状态。 */}
       {analysis ? <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
-        data-writing-highlight={`analysis:${analysis.submissionId}`}><NoteMarkdown content={analysis.content} /></div>
-        : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p>
-        : !grading && !error && viewing && <p className="muted" role="status">还没有分析结果。</p>}
+        data-writing-highlight={`analysis:${analysis.submissionId}`}>
+        <NoteMarkdown key={`${analysis.submissionId}:${analysis.createdAt}`} content={analysis.content} foldSections />
+      </div>
+        // : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p>
+        // : !grading && !error && viewing && <p className="muted" role="status">还没有分析结果。</p>}
+        // 2026-12-11：空报告由「开始分析」按钮提示，保留读取中的状态反馈。
+        : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p> : null}
+      {/* 2026-12-10：分析面板只展示当前提交的最新报告，旧报告数据留档。 */}
+      {/* {analysis?.previousVersions?.length ? <details className="writing-history-item">
+        <summary>以往的批改报告（{analysis.previousVersions.length}）</summary>
+        {[...analysis.previousVersions].reverse().map((version, index) => <details key={`${version.createdAt}:${index}`} className="writing-history-item">
+          <summary>{dateText(version.createdAt)}{version.model ? ` · ${version.model}` : ""}</summary>
+          {version.task1V2?.invalidQuotes ? <p className="notice">{version.task1V2.invalidQuotes} 条原文引用未通过校验。</p> : null}
+          <NoteMarkdown content={version.content} />
+        </details>)}
+      </details> : null} */}
     </>}
   </section>;
 }

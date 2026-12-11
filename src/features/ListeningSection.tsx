@@ -11,7 +11,9 @@ import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "re
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 // 2026-11-20：导出题面中的题图通过现有本地资源映射读取。
 // 2026-11-21：题图映射仅使用本机题库中的相对路径。
-import { baseName, legacyHtmlPaper, localImageRefs, parent, safeRelative } from "../domain/bankSource";
+// import { baseName, legacyHtmlPaper, localImageRefs, parent, safeRelative } from "../domain/bankSource";
+// 2027-01-11：题目读取只生成相对音频候选，播放器独立查找录音。
+import { baseName, legacyHtmlPaper, listeningAudioPaths, localImageRefs, parent, safeRelative } from "../domain/bankSource";
 import { listeningExam, parseListeningPaper, questionsPerSection } from "../domain/listening";
 import type { ListeningDraft, ListeningPart, ListeningRow } from "../domain/listening";
 // 2026-11-20：直接读取导出题源的逐句时间轴和题面。
@@ -24,10 +26,17 @@ import type { ListeningAnswerPair, ListeningExportBlock, ListeningSentence } fro
 // 2026-11-27：按交卷时的评分和选项匹配结果还原错题颜色。
 // 2026-11-29：交卷后的正确答案使用与答案对比相同的文本规则。
 import { answerText, answeredReadingQuestions, answersMatch } from "../domain/scoring";
+// 2026-12-10：交卷结果使用独立的听力判分视图。
+import { ListeningAnswerReview, listeningOutcome, type ListeningScore } from "./ListeningReview";
 // 2026-11-21：详解及交卷结果使用同一份题目解析。
 // 2026-11-23：听力题面和阅读原文共享文字范围结构。
 import type { AnswerResult, Answers, Explanation, PassageHighlight, PracticeRecord, ReadingExam } from "../domain/types";
-import { desktop, documentsKey, errorText, recordsKey } from "../services/desktop";
+// import { desktop, documentsKey, errorText, recordsKey } from "../services/desktop";
+// 2027-01-11：独立录音查询仅在桌面本机协议可用时运行。
+import { desktop, desktopAvailable, documentsKey, errorText, recordsKey } from "../services/desktop";
+import { listeningAudioKey, resourceFile } from "../services/resourceDirectories";
+// 2026-12-10：离页和关窗时保留当前听力作答与播放进度。
+import { registerWorkspaceWriter, trackWorkspaceWrite } from "../services/workspaceWrites";
 // 2026-12-08：为助手提供听力题面、作答及播放位置附近的原文。
 import { assistantPracticeData, assistantText, useAssistantPageContext } from "../services/assistantContext";
 import type { AssistantPageContext } from "../services/assistantContext";
@@ -53,6 +62,8 @@ interface SectionContent {
   part?: ListeningPart;
   graded: boolean;
   audio?: string;
+  // 2027-01-11：用现有 JSON 或 HTML 声明关联可能尚未安装的音频。
+  audioHint?: string;
   images?: Record<string, string>;
   problem?: string;
   // 2026-11-20：录音、题面预览和评分题目可以分别存在。
@@ -250,7 +261,9 @@ async function loadSection(row: ListeningRow, teacherEnabled = false): Promise<S
     return jsonSection(row, row.source.part);
   }
   const { catalog, entry } = row.source;
-  if (!entry.file) return { graded: false, audio: entry.audio };
+  // if (!entry.file) return { graded: false, audio: entry.audio };
+  // 2027-01-11：音频提示也适用于只有 PDF 的题源。
+  if (!entry.file) return { graded: false, audio: entry.audio, audioHint: entry.audioHint };
   try {
     const text = (opened?.text ?? await desktop.bankText(catalog.folderId, entry.file)).replace(/^\uFEFF/, "");
     if (entry.kind === "listening-json" || entry.file.toLowerCase().endsWith(".json")) {
@@ -262,14 +275,23 @@ async function loadSection(row: ListeningRow, teacherEnabled = false): Promise<S
         // 2026-11-21：新版题源的图片与解析跟随本节读入。
         const practice = !exported.part && exported.questionBlocks.length
           ? exportedListeningExam(row, exported.questionBlocks, exported.keys, entry.file, catalog.files, exported.imageFiles) : undefined;
-        return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio,
+        // return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio,
+        // 2027-01-11：导出资料的音频文件名在原目录无音频时仍可匹配外置目录。
+        return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio, audioHint: exported.audioFile,
           transcript: exported.transcript, questionText: exported.questionText, explanation: exported.explanation };
       }
       const source = parseListeningPaper(data, baseName(entry.file));
-      return { ...jsonSection(row, source.parts.find((part) => part.part === row.section)), ...receipt, audio: entry.audio };
+      // return { ...jsonSection(row, source.parts.find((part) => part.part === row.section)), ...receipt, audio: entry.audio };
+      // 2027-01-11：普通题库 JSON 可用 audioFile 指定录音。
+      const audioFile = (data as { audioFile?: unknown } | null)?.audioFile;
+      return { ...jsonSection(row, source.parts.find((part) => part.part === row.section)), ...receipt,
+        audio: entry.audio, audioHint: typeof audioFile === "string" ? audioFile : entry.audioHint };
     }
-    const { exam, graded, media, audio } = legacyHtmlPaper(text, entry, catalog.files, "listening");
-    return { exam, graded: graded && exam.questionOrder.length === questionsPerSection, ...receipt, audio, images: media };
+    // const { exam, graded, media, audio } = legacyHtmlPaper(text, entry, catalog.files, "listening");
+    // return { exam, graded: graded && exam.questionOrder.length === questionsPerSection, ...receipt, audio, images: media };
+    // 2027-01-11：旧 HTML 播放路径继续支持同目录与外置目录。
+    const { exam, graded, media, audio, audioHint } = legacyHtmlPaper(text, entry, catalog.files, "listening");
+    return { exam, graded: graded && exam.questionOrder.length === questionsPerSection, ...receipt, audio, audioHint, images: media };
   } catch (error) {
     return { graded: false, audio: entry.audio, problem: errorText(error) };
   }
@@ -285,6 +307,18 @@ export function ListeningSection({ row, draft, mode, back, result, intensiveRow 
     queryFn: () => loadSection(row, teacherEnabled), enabled: !teacher.isLoading });
   // 2026-11-20：从续做页也能重开本节，复用开始答题时替换草稿的流程。
   const [restartRequested, setRestartRequested] = useState(false);
+  // 2026-12-10：题源丢失或已更换时，回看仍可展示原始判分，不套用当前题面。
+  if (result && (query.error || (query.data && result.listeningSourceHash && result.listeningSourceHash !== query.data.sourceHash))) {
+    return <section className="listening-section exercise-page">
+      <Link className="button secondary back-link" to={back}>返回听力题库</Link>
+      <p className="notice" role="status">{query.error ? "原题资料暂不可用。" : "当前题源与交卷时的版本无法匹配。"}以下为交卷时保存的判分。</p>
+      <p className="muted">得分 {result.points ?? "—"} / {result.possible ?? "—"}</p>
+      <ListeningAnswerReview record={result} />
+      <ol>{result.details?.map((detail) => <li key={detail.questionId}>
+        第 {detail.label} 题 · 你的答案 {answerText(detail.userAnswer)} · {detail.points} / {detail.possible}
+      </li>)}</ol>
+    </section>;
+  }
   if (query.error) return <p className="notice danger" role="alert">{errorText(query.error)}</p>;
   if (!query.data) return <p className="muted">正在读取听力资料…</p>;
   // 2026-11-29：历史回看独立挂载，读取上次交卷的快照。
@@ -330,8 +364,25 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
   const [audio, setAudio] = useState<File>();
   const [rate, setRate] = useState(1);
   const [repeat, setRepeat] = useState(false);
-  const nativeMedia = useFolderMedia(row.bankId, source.audio ? { audio: source.audio } : undefined);
-  const file = useLocalFileUrl(audio) ?? nativeMedia.urls?.audio;
+  // const nativeMedia = useFolderMedia(row.bankId, source.audio ? { audio: source.audio } : undefined);
+  // const file = useLocalFileUrl(audio) ?? nativeMedia.urls?.audio;
+  // 2027-01-11：优先探测独立音频目录，已有题库同目录音频仍可作为回退。
+  const entry = row.source.type === "folder" ? row.source.entry : undefined;
+  const paths = listeningAudioPaths(row.examId, entry?.file ?? entry?.pdf, source.audioHint, source.audio);
+  const external = useQuery({ queryKey: [...listeningAudioKey, row.id, paths], enabled: desktopAvailable() && paths.length > 0,
+    retry: false, refetchOnMount: "always", queryFn: async ({ signal }) => {
+      for (const path of paths) {
+        const url = resourceFile("listening-audio", path);
+        const response = await fetch(url, { method: "HEAD", signal });
+        if (response.ok) return url;
+      }
+      return null;
+    } });
+  const [reload, setReload] = useState(0);
+  const nativeMedia = useFolderMedia(row.bankId, !external.isLoading && !external.data && source.audio ? { audio: source.audio } : undefined, reload);
+  const automatic = external.data ?? nativeMedia.urls?.audio;
+  const loadingAudio = external.isLoading || nativeMedia.loading;
+  const file = useLocalFileUrl(audio) ?? automatic;
   useEffect(() => { if (player.current) player.current.playbackRate = rate; }, [file, player, rate]);
   // 2026-11-27：切换录音或离开页面时暂停已挂载的音轨。
   useEffect(() => {
@@ -354,7 +405,7 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
     else element.pause();
   }
   const playbackLabel = track.playing ? "暂停播放" : "播放";
-  const suppliedAudio = Boolean(source.audio);
+  // const suppliedAudio = Boolean(source.audio);
   // 2026-11-21：作答计时从零开始。
   const showAttemptHeader = attemptElapsedMs !== undefined;
   // 2026-11-29：侧栏紧凑播放器和共用播放器都可以调整语速和循环。
@@ -398,7 +449,8 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
               syncAudio(element);
             }} />
           <span className="listening-time">{formatClock(track.time * 1000)} / {formatClock(track.duration * 1000)}</span>
-        </> : <span className="muted">{nativeMedia.loading ? "正在加载音频…" : suppliedAudio ? "本地音频不可用" : "请选择本节音频"}</span>}
+        {/* 2027-01-11：录音缺失时题面与评分仍可使用。 */}
+        </> : <span className="muted">{loadingAudio ? "正在加载音频…" : "未找到本节音频。请检查设置中的听力真题音频目录，或手动选择文件。"}</span>}
       </div>
       <div className="listening-player-actions">
         {actions}
@@ -417,9 +469,13 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
     {error && <p className="notice danger" role="alert">{error}</p>}
     <div className="table-actions listening-media">
     {/* 2026-11-20：已有可读录音的本地题源直接使用，兼容旧资料的手选音频。 */}
-    {!nativeMedia.urls?.audio && !nativeMedia.loading && <label className="button secondary file-button"><FileAudio size={16} />{file ? "更换音频" : "选择音频"}
+    {/* {!nativeMedia.urls?.audio && !nativeMedia.loading && <label className="button secondary file-button"><FileAudio size={16} />{file ? "更换音频" : "选择音频"} */}
+    {/* 2027-01-11：补齐默认目录里的文件后可在原页面重新查找。 */}
+    {!automatic && !loadingAudio && <label className="button secondary file-button"><FileAudio size={16} />{file ? "更换音频" : "选择音频"}
       <input type="file" accept="audio/*,.m4a,.mp3,.wav" onChange={(event) => setAudio(event.currentTarget.files?.[0])} />
     </label>}
+    {desktopAvailable() && (!file || error) && <button type="button" className="button secondary" disabled={loadingAudio || external.isFetching}
+      onClick={() => { setError(""); setReload((value) => value + 1); if (paths.length) void external.refetch(); player.current?.load(); }}>重新加载音频</button>}
     {/* 2026-11-23：展示与本节关联的本地参考资料。 */}
     {row.source.type === "folder" && row.source.entry.pdf && <LocalPdf folderId={row.bankId} relative={row.source.entry.pdf} />}
     </div>
@@ -722,19 +778,26 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
         title={`正确 ${score.correct} · 错误 ${score.wrong}${score.blank > 0 ? ` · 未作答 ${score.blank}` : ""}`}>
         答对 <b>{score.points ?? "—"}/{score.possible ?? "—"}</b>
       </span>}
-      <div className="listening-question-toolbar-actions">
-        {explanationTarget && <button type="button" className="button secondary listening-pane-toggle"
+      {/* <div className="listening-question-toolbar-actions"> */}
+      {/* 2026-12-09：把解析、精听和分析呈现为可独立展开的侧栏操作。 */}
+      {Boolean(explanationTarget || intensive || ai) && <div className="listening-question-toolbar-actions" role="group" aria-label="侧栏面板">
+        <span className="practice-pane-label">侧栏</span>
+        {/* {explanationTarget && <button type="button" className="button secondary listening-pane-toggle" */}
+        {explanationTarget && <button type="button" className="button secondary practice-pane-toggle"
           aria-expanded={openPanes.has("explanation")} aria-controls={openPanes.has("explanation") ? `${paneId}-explanation` : undefined}
           onClick={() => togglePane("explanation")}>答案解析</button>}
-        {intensive && <button type="button" className="button secondary listening-pane-toggle"
+        {/* {intensive && <button type="button" className="button secondary listening-pane-toggle" */}
+        {intensive && <button type="button" className="button secondary practice-pane-toggle"
           aria-expanded={openPanes.has("intensive")} aria-controls={openPanes.has("intensive") ? `${paneId}-intensive` : undefined}
           onClick={() => togglePane("intensive")}>
           <Headphones size={16} aria-hidden="true" /> 精听
         </button>}
-        {ai && <button type="button" className="button secondary listening-pane-toggle"
+        {/* {ai && <button type="button" className="button secondary listening-pane-toggle" */}
+        {ai && <button type="button" className="button secondary practice-pane-toggle"
           aria-expanded={openPanes.has("ai")} aria-controls={openPanes.has("ai") ? `${paneId}-ai` : undefined}
           onClick={() => togglePane("ai")}>AI 分析</button>}
-      </div>
+        {/* </div> */}
+      </div>}
     </div>
     <div className="listening-question-layout" ref={layout}>
       {/* 2026-11-29：左侧只保留题面和交卷后的正确答案，标注列表移到结果区底部。 */}
@@ -931,62 +994,63 @@ function useListeningReviewAnnotations(row: ListeningRow, source: SectionContent
   return { explanation, hasExplanation, target };
 }
 
-// 2026-11-29：空值和占位符不算作答，交卷得分和标准答案色块共用此判断。
-function hasAnswerValue(value: string | null | undefined) {
-  const text = value?.trim();
-  return Boolean(text) && text !== "—";
-}
-
-// 2026-11-29：工具栏只显示得分，逐项统计放在悬停说明里。
-interface ListeningScore {
-  points: number | null; possible: number | null; correct: number; wrong: number; blank: number;
-}
-
-function listeningOutcome(record: PracticeRecord): ListeningScore {
-  const details = record.details ?? [];
-  const answered = details.filter(({ userAnswer }) =>
-    (Array.isArray(userAnswer) ? userAnswer : [userAnswer]).some(hasAnswerValue));
-  const correct = details.filter(({ points, possible }) => possible > 0 && points === possible).length;
-  return { points: record.points, possible: record.possible, correct,
-    wrong: answered.length - correct, blank: details.length - answered.length };
-}
-
-// 2026-11-29：交卷后左侧保留原题，题面底部只放一个标准答案内容框。
-function ListeningAnswerReview({ record, autoReveal = false }: {
-  record: PracticeRecord; autoReveal?: boolean;
-}) {
-  const section = useRef<HTMLElement>(null);
-  // 2026-11-29：刚交卷时把标准答案滚到左侧做题区内，完整可见时保持原位置。
-  useEffect(() => {
-    if (!autoReveal) return;
-    const element = section.current;
-    const container = element?.closest<HTMLElement>(".listening-question-content");
-    if (!element || !container) return;
-    const bounds = container.getBoundingClientRect();
-    const own = element.getBoundingClientRect();
-    if (own.top >= bounds.top && own.bottom <= bounds.bottom) return;
-    element.scrollIntoView({ block: "start" });
-  }, [autoReveal]);
-  const details = record.details ?? [];
-  return <section ref={section} className="listening-review" aria-label="正确答案与答题笔记">
-    {/* 2026-11-29：标准答案放在独立内容框内，从左到右排列并沿用交卷判分的颜色。 */}
-    {details.length > 0 && <div className="listening-answer-key" aria-label="正确答案">
-      <h3 className="listening-answer-key-title">正确答案</h3>
-      <div className="listening-answer-key-items" role="list">
-        {details.map((detail) => {
-          const values = Array.isArray(detail.userAnswer) ? detail.userAnswer : [detail.userAnswer];
-          const done = values.some(hasAnswerValue);
-          const outcome = detail.possible > 0 && detail.points === detail.possible ? "correct" : done ? "incorrect" : "unanswered";
-          return <span key={detail.questionId} role="listitem" className={`listening-answer-key-item ${outcome}`}
-            aria-label={`第 ${detail.label} 题 标准答案 ${answerText(detail.correctAnswer)}`}
-            title={`第 ${detail.label} 题 · 你的答案：${answerText(detail.userAnswer)}`}>
-            <b>{detail.label}</b><span>{answerText(detail.correctAnswer)}</span>
-          </span>;
-        })}
-      </div>
-    </div>}
-  </section>;
-}
+// 2026-12-10：下方原实现已迁入 ListeningReview。
+// // 2026-11-29：空值和占位符不算作答，交卷得分和标准答案色块共用此判断。
+// function hasAnswerValue(value: string | null | undefined) {
+//   const text = value?.trim();
+//   return Boolean(text) && text !== "—";
+// }
+//
+// // 2026-11-29：工具栏只显示得分，逐项统计放在悬停说明里。
+// interface ListeningScore {
+//   points: number | null; possible: number | null; correct: number; wrong: number; blank: number;
+// }
+//
+// function listeningOutcome(record: PracticeRecord): ListeningScore {
+//   const details = record.details ?? [];
+//   const answered = details.filter(({ userAnswer }) =>
+//     (Array.isArray(userAnswer) ? userAnswer : [userAnswer]).some(hasAnswerValue));
+//   const correct = details.filter(({ points, possible }) => possible > 0 && points === possible).length;
+//   return { points: record.points, possible: record.possible, correct,
+//     wrong: answered.length - correct, blank: details.length - answered.length };
+// }
+//
+// // 2026-11-29：交卷后左侧保留原题，题面底部只放一个标准答案内容框。
+// function ListeningAnswerReview({ record, autoReveal = false }: {
+//   record: PracticeRecord; autoReveal?: boolean;
+// }) {
+//   const section = useRef<HTMLElement>(null);
+//   // 2026-11-29：刚交卷时把标准答案滚到左侧做题区内，完整可见时保持原位置。
+//   useEffect(() => {
+//     if (!autoReveal) return;
+//     const element = section.current;
+//     const container = element?.closest<HTMLElement>(".listening-question-content");
+//     if (!element || !container) return;
+//     const bounds = container.getBoundingClientRect();
+//     const own = element.getBoundingClientRect();
+//     if (own.top >= bounds.top && own.bottom <= bounds.bottom) return;
+//     element.scrollIntoView({ block: "start" });
+//   }, [autoReveal]);
+//   const details = record.details ?? [];
+//   return <section ref={section} className="listening-review" aria-label="正确答案与答题笔记">
+//     {/* 2026-11-29：标准答案放在独立内容框内，从左到右排列并沿用交卷判分的颜色。 */}
+//     {details.length > 0 && <div className="listening-answer-key" aria-label="正确答案">
+//       <h3 className="listening-answer-key-title">正确答案</h3>
+//       <div className="listening-answer-key-items" role="list">
+//         {details.map((detail) => {
+//           const values = Array.isArray(detail.userAnswer) ? detail.userAnswer : [detail.userAnswer];
+//           const done = values.some(hasAnswerValue);
+//           const outcome = detail.possible > 0 && detail.points === detail.possible ? "correct" : done ? "incorrect" : "unanswered";
+//           return <span key={detail.questionId} role="listitem" className={`listening-answer-key-item ${outcome}`}
+//             aria-label={`第 ${detail.label} 题 标准答案 ${answerText(detail.correctAnswer)}`}
+//             title={`第 ${detail.label} 题 · 你的答案：${answerText(detail.userAnswer)}`}>
+//             <b>{detail.label}</b><span>{answerText(detail.correctAnswer)}</span>
+//           </span>;
+//         })}
+//       </div>
+//     </div>}
+//   </section>;
+// }
 
 // 2026-11-27：历史回看保留原题面和精听，使用最近一次交卷的答案及判分。
 function ListeningResultPage({ row, source, record, back, intensiveRow }: {
@@ -1004,6 +1068,8 @@ function ListeningResultPage({ row, source, record, back, intensiveRow }: {
     markContext: learningContext(row, source, "question", "review", record.id),
     disabled: saved.disabled || !source.exam || (!source.part && images.loading) };
   return <section className="listening-section exercise-page">
+    {/* 2026-12-10：旧记录可继续回看，并明确显示题源版本的可验证状态。 */}
+    {!record.listeningSourceHash && <p className="muted" role="status">这条旧记录缺少交卷题源版本，题面取自当前题库。</p>}
     {/* 2026-11-29：返回入口移到高亮工具栏左侧，播放条只保留播放相关控件。 */}
     <ListeningMedia row={row} source={source} player={player} attemptElapsedMs={record.elapsedMs ?? 0}
       preferences={row.id === intensiveRow.id}
@@ -1077,12 +1143,15 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: 
     // 2026-11-23：题面高亮与作答、计时和音频位置一起写入有版本的草稿。
     const snapshot = { ...base, startedAt: startTime.current, elapsedMs: clock.elapsed(),
       position: player.current?.currentTime ?? base.position, answers: next, questionHighlights: latestHighlights.current };
-    const pending = saveTail.current.then(async () => {
+    // const pending = saveTail.current.then(async () => {
+    // 2026-12-10：草稿写入加入跨页面等待队列。
+    const pending = trackWorkspaceWrite(saveTail.current.then(async () => {
       const draft = await desktop.saveListeningDraft(row.id, { ...snapshot, revision: (expected.current?.revision ?? 0) + 1 }, expected.current);
       expected.current = { id: draft.id, revision: draft.revision };
       updateDraftCache(cache, row.id, draft);
       return draft;
-    });
+    // });
+    }));
     saveTail.current = pending.then(() => setSaveError(""), (error: unknown) => setSaveError(errorText(error)));
     return pending;
   }
@@ -1154,6 +1223,10 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: 
     },
   });
   const result = submit.data;
+  // 2026-12-10：关闭窗口时保存当前播放位置及作答，交卷期间等待提交任务。
+  useEffect(() => registerWorkspaceWriter(async () => {
+    if (active && !result && !submitting.current) await persist();
+  }));
   const explanations = useListeningReviewAnnotations(row, source, result?.details ?? [], result);
   // 2026-11-27：交卷前更新草稿，交卷后的高亮作为本次成绩的个人批注保存。
   const reviewHighlights = useSavedListeningHighlights(result ? `question:${result.id}` : undefined, result?.questionHighlights);
@@ -1201,7 +1274,9 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: 
       const unanswered = exam.questionOrder.filter((id) => !extraSlots.has(id) && !answered.has(id)).length;
       if (unanswered && !window.confirm(`还有 ${unanswered} 题未作答。确定交卷吗？`)) return;
     }
-    submit.mutate();
+    // submit.mutate();
+    // 2026-12-10：关窗或进入备份时等待本次听力交卷的完整任务。
+    void trackWorkspaceWrite(submit.mutateAsync()).catch(() => undefined);
   }
   // 2026-11-29：交卷后左侧仍保留原题，答题情况和详解接在题面底部展示。
   return <section className="listening-section exercise-page">
@@ -1213,17 +1288,23 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: 
       playbackLocked={paused || savingResult || submit.isPending || leave.isPending}
       onPause={() => { if (active && !disabled && !submitting.current) void persist().catch(() => undefined); }}
       actions={<>
+        {/* 2026-12-09：保留启动、暂停和交卷的原有条件，强调当前可继续的动作。 */}
         {!active ? <button type="button" className="button primary" onClick={() => start.mutate()} disabled={start.isPending}>
-          {resumed ? "继续答题" : "开始答题"}
-        </button> : !result && <button type="button" className="button secondary" onClick={toggleAttemptPause}
+          {/* {resumed ? "继续答题" : "开始答题"} */}
+          {resumed ? "继续作答" : "开始作答"}
+          {/* </button> : !result && <button type="button" className="button secondary" onClick={toggleAttemptPause} */}
+        </button> : !result && <button type="button" className={paused ? "button primary" : "button secondary"} onClick={toggleAttemptPause}
           disabled={savingResult || submit.isPending || Boolean(frozen.current) || leave.isPending}>
-          {paused ? "继续答题" : "暂停答题"}
+          {/* {paused ? "继续答题" : "暂停答题"} */}
+          {paused ? "继续作答" : "暂停作答"}
         </button>}
         {active && !frozen.current ? <button type="button" className="button secondary" onClick={() => leave.mutate()}
           disabled={leave.isPending || savingResult || submit.isPending}>退出练习</button>
           : submit.isPending ? <button type="button" className="button secondary" disabled>退出练习</button>
           : <Link className="button secondary" to={back}>退出练习</Link>}
-        {!result && <button type="button" className="button primary" onClick={confirmSubmission}
+        {/* {!result && <button type="button" className="button primary" onClick={confirmSubmission} */}
+        {/* 2026-12-09：开始作答后才展示交卷，暂停时优先提示继续作答。 */}
+        {active && !result && <button type="button" className={paused ? "button secondary" : "button primary"} onClick={confirmSubmission}
           disabled={!source.graded || !active || paused || submit.isPending || leave.isPending}>
           {frozen.current ? "重试提交" : "交卷"}
         </button>}

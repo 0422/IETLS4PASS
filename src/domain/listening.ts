@@ -164,7 +164,9 @@ export function listeningRows(documents: { id: string; value: ListeningDocument 
 // 2026-11-20：顺序视图可单独定位同一节可播放的题源。
 export function canListenToRow(row?: ListeningRow) {
   const source = row?.source;
-  return source?.type === "paper" || Boolean(source?.entry.audio || source?.entry.kind === "html");
+  // return source?.type === "paper" || Boolean(source?.entry.audio || source?.entry.kind === "html");
+  // 2027-01-11：独立录音仍可用于题库条目，索引无同目录音频也能进入精听。
+  return source?.type === "paper" || Boolean(source?.entry.audio || source?.entry.kind === "html" || source?.entry.kind === "listening-json");
 }
 
 export function listeningExam(row: ListeningRow, part: ListeningPart): ReadingExam {

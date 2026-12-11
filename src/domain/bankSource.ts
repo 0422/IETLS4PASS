@@ -19,6 +19,8 @@ export type LocalEntry = {
   explanation?: string;
   pdf?: string;
   audio?: string;
+  // 2027-01-11：保留清单中的相对音频提示，音频未安装时也能索引题目。
+  audioHint?: string;
   // 2026-11-20：精听导出可能只有录音和原文，题面及答案需独立判断。
   // 2026-11-29：旧目录及纯音频资料可以省略题型。
   exportedListening?: { hasQuestions: boolean; hasAnswers: boolean; questionTypes?: ListeningQuestionType[] };
@@ -54,6 +56,25 @@ export function safeRelative(value: string) {
     } else parts.push(segment);
   }
   return parts.length ? parts.join("/") : undefined;
+}
+
+// 2027-01-11：先用书号唯一的 ID 和题源相对路径定位音频，避免把不同书的同名 Section 混用。
+export function listeningAudioPaths(examId: string, source?: string, declared?: string, colocated?: string) {
+  const hint = declared && safeRelative(declared);
+  const hints = [colocated, hint && source && parent(source) && `${parent(source)}/${hint}`, hint]
+    .flatMap((hint) => {
+      const path = hint && safeRelative(hint);
+      return path && audioPattern.test(path) ? [path] : [];
+    });
+  const names = [source?.replace(/\.[^.]+$/, ""), /^[\w-]{1,120}$/.test(examId) ? examId : undefined];
+  // 2027-01-11：剑雅 12 的旧 JSON 仍指向 Test 5–8，优先命中迁移后保留原名的同节录音。
+  const renamedTest = /^cambridge-12-([1-4])-[1-4]$/.exec(examId);
+  const sameStem = renamedTest && hint && source && new RegExp(`^Test ${Number(renamedTest[1]) + 4}_Section [1-4]\\.mp3$`, "i").test(baseName(hint))
+    ? safeRelative(source.replace(/\.[^.]+$/, ".mp3")) : undefined;
+  return [...new Set([...(sameStem ? [sameStem] : []), ...hints, ...names.flatMap((name) => {
+    const path = name && safeRelative(name);
+    return path ? ["mp3", "m4a", "wav", "ogg", "aac", "flac", "mp4"].map((ext) => `${path}.${ext}`) : [];
+  })])];
 }
 
 export function findResource(files: string[], hint?: string, directory = "") {
@@ -140,7 +161,10 @@ export function sourceEntries(manifest: Record<string, LegacyEntry> | LegacyEntr
     // 2026-11-19：索引记录中的场景和 JSON 题源交由听力工作区使用。
     return [{ examId, title, category: part, frequency: item.frequency, scene: item.scene,
       kind: file?.toLowerCase().endsWith(".json") && kind === "listening" ? "listening-json"
-        : item.script ? "generated" : file ? "html" : "pdf", file, pdf, audio }];
+        // : item.script ? "generated" : file ? "html" : "pdf", file, pdf, audio }];
+        // 2027-01-11：索引中的音频相对路径不依赖录音已存在。
+        : item.script ? "generated" : file ? "html" : "pdf", file, pdf, audio,
+      audioHint: kind === "listening" && item.audioFilename ? safeRelative(item.audioFilename) : undefined }];
   });
   return entries;
 }
@@ -368,5 +392,7 @@ export function legacyHtmlPaper(html: string, entry: LocalEntry, files: string[]
     })),
   };
   const audioSource = root.querySelector("audio[src], audio source[src]")?.getAttribute("src") ?? undefined;
-  return { exam, graded, media, audio: entry.audio ?? findResource(files, audioSource, directory) };
+  // return { exam, graded, media, audio: entry.audio ?? findResource(files, audioSource, directory) };
+  // 2027-01-11：外置录音查找保留 HTML 声明的文件路径。
+  return { exam, graded, media, audio: entry.audio ?? findResource(files, audioSource, directory), audioHint: audioSource ?? entry.audioHint };
 }

@@ -1,4 +1,7 @@
 // 2026-11-21：解析本地写作导出，保留题面、分类、图表引用和范文。
+// 2026-12-10：题库可以提供结构化图表证据，作为没有可用原图输入时的依据。
+import { parseWritingVisual, type WritingStructuredVisual } from "./writingVisual";
+
 export type WritingTask = "1" | "2";
 
 interface WritingText {
@@ -18,6 +21,8 @@ export interface WritingQuestion {
   topics: string[];
   prompt: WritingText;
   images: { url: string; file: string }[];
+  // 2026-12-10：只有通过完整性校验的题库数据才参与评分。
+  visual?: WritingStructuredVisual;
   examples: (WritingText & { band?: string })[];
 }
 
@@ -63,10 +68,17 @@ export interface WritingAnalysis {
   content: string;
   // 2026-12-03：正文继续为 Markdown，可选拼写证据随原有单次批改保存。
   spellingErrors?: import("./writingSpelling").WritingSpellingError[];
+  // 2026-12-10：结构化评分和旧报告版本随原分析文档保存，兼容旧数据。
+  task1V2?: import("./writingTask1V2").WritingTask1Verification;
+  previousVersions?: Omit<WritingAnalysis, "previousVersions">[];
 }
 
-export function writingQuestionKey(task: WritingTask, id: string) {
-  return `${task}:${id}`;
+// export function writingQuestionKey(task: WritingTask, id: string) {
+//   return `${task}:${id}`;
+// }
+// 2026-12-10：题库内的题号参与身份，旧题号键仍用于匹配历史资料。
+export function writingQuestionKey(task: WritingTask, id: string, bankId?: string) {
+  return bankId ? `${bankId}:${task}:${id}` : `${task}:${id}`;
 }
 
 // 2026-12-01：作答题、草稿和历史共用同一套词数规则。
@@ -83,6 +95,12 @@ const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 export function writingFileTask(file: string): WritingTask | undefined {
   const task = /^Task\s*([12])\/.+\.json$/i.exec(file)?.[1];
   return task === "1" || task === "2" ? task : undefined;
+}
+
+// 2027-01-11：已核验的旧题源文件名用于兼容历史链接及旧备份。
+export function sameWritingSource(current: string, requested: string) {
+  return current === requested || (requested === "Task 2/是否同意/C8T3W2_剑雅8 Test 3.json"
+    && current === "Task 2/同意与否题/C8T3W2_剑雅8 Test 3.json");
 }
 
 export function parseWritingQuestion(value: unknown, file: string): WritingQuestion {
@@ -108,7 +126,9 @@ export function parseWritingQuestion(value: unknown, file: string): WritingQuest
     const image = object(value);
     const url = text(image.url);
     const file = text(image.file);
-    return url && file ? [{ url, file }] : [];
+    // return url && file ? [{ url, file }] : [];
+    // 2026-12-10：允许题库仅列本机图像文件，不依赖外部 URL。
+    return file && (url || task === "1") ? [{ url: url || file, file }] : [];
   });
   const examples = list(input.modelAnswer).flatMap((value) => {
     const example = object(value);
@@ -116,6 +136,9 @@ export function parseWritingQuestion(value: unknown, file: string): WritingQuest
     const content = text(example.text);
     return html || content ? [{ html, text: content, band: identifier(example.band) || undefined }] : [];
   });
+  // return { id, file, task, title: title || code || id, code, book: Number(book) || 0, test: Number(test) || 0,
+  //   category, topics, prompt, images, examples };
+  // 2026-12-10：不合格或缺失的结构化数据继续作为无证据处理。
   return { id, file, task, title: title || code || id, code, book: Number(book) || 0, test: Number(test) || 0,
-    category, topics, prompt, images, examples };
+    category, topics, prompt, images, examples, visual: task === "1" ? parseWritingVisual(body.visual) : undefined };
 }

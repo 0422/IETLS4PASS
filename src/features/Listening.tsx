@@ -62,6 +62,13 @@ export function Listening() {
   const drafts = new Map((saved.data ?? []).map((document) => [document.id, document.value]));
   // 2026-11-27：列表和回看共用交卷记录，以提交时间选出最近一次。
   const results = [...(history.data ?? [])].sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt));
+  // 2026-12-10：同一节有多份题源时，优先保留可续做或有交卷记录的已关联题库。
+  const recordedSources = new Set(results.filter(({ kind, bankId, examId }) => kind === "listening" && bankId && examId)
+    .map(({ bankId, examId }) => JSON.stringify([bankId, examId])));
+  const catalogRows = rows.map((row) => ({ row, priority: drafts.get(row.id)?.examId === row.examId ? 2
+    : Number(recordedSources.has(JSON.stringify([row.bankId, row.examId])) || (row.legacyExamId !== undefined
+      && recordedSources.has(JSON.stringify([row.bankId, row.legacyExamId])))) }))
+    .sort((first, second) => second.priority - first.priority).map(({ row }) => row);
 
   // 2026-11-29：旧独立精听链接回到题库，由查看页打开精听。
   if (mode === "listen") return <Navigate replace to={back} />;
@@ -94,7 +101,9 @@ export function Listening() {
   }
 
   const matching = scene === "全部" ? rows : rows.filter((row) => row.scene === scene);
-  const order = book !== undefined ? listeningOrderGroups(book, rows) : [];
+  // const order = book !== undefined ? listeningOrderGroups(book, rows) : [];
+  // 2026-12-10：顺序视图可以直接打开已恢复的草稿或回看。
+  const order = book !== undefined ? listeningOrderGroups(book, catalogRows) : [];
   // 2026-11-20：顶栏切换题库视图，按顺序时在顶部横排显示各册。
   const views = <nav className="study-view-tabs" aria-label="听力题库视图">
     <Link to={listeningLink(scene, undefined, undefined, book ?? listeningBooks[0])} aria-current={book !== undefined ? "page" : undefined}>按顺序</Link>
@@ -103,7 +112,10 @@ export function Listening() {
   // 2026-11-29：在我的结果前显示本节的题型。
   const catalogHead = <thead><tr>
     <th scope="col">听力真题</th><th scope="col" className="listening-question-types">题型</th>
-    <th scope="col">我的结果</th><th scope="col">练习答题</th>
+    <th scope="col">我的结果</th>
+    {/* <th scope="col">练习答题</th> */}
+    {/* 2026-12-09：与其他题库统一操作列名称。 */}
+    <th scope="col" className="catalog-action-heading">操作</th>
   </tr></thead>;
   if (book !== undefined) return <>
     {views}
@@ -129,7 +141,9 @@ export function Listening() {
     </section>}
   </>;
   // 2026-11-20：预设目录和普通列表共用草稿、成绩与练习入口。
-  const groups = scene === "全部" ? undefined : listeningCatalogGroups(scene, rows);
+  // const groups = scene === "全部" ? undefined : listeningCatalogGroups(scene, rows);
+  // 2026-12-10：按场景分组也优先使用有进度的题源。
+  const groups = scene === "全部" ? undefined : listeningCatalogGroups(scene, catalogRows);
   const renderRow = (row: ListeningRow, displayTitle?: string) => <ListeningCatalogRow key={row.id} row={row}
     scene={scene} displayTitle={displayTitle} inProgress={drafts.get(row.id)?.examId === row.examId}
     result={latestListeningResult(row, results)} />;
@@ -198,6 +212,7 @@ function ListeningCatalogRow({ row, scene, inProgress, result, displayTitle, sub
 }
 
 // 2026-11-29：按场景和按顺序的目录行只保留答题和查看，答案与解析随交卷结果展示。
+/*
 function ListeningActions({ scene, row, inProgress, book, hasResult }: {
   scene: Category; row?: ListeningRow; inProgress?: boolean; book?: number; hasResult?: boolean;
 }) {
@@ -214,4 +229,22 @@ function ListeningAction({ label, to, hint, unavailable }: { label: string; to?:
   return <span className="listening-unavailable-action" title={unavailable}>
     <button type="button" className="button secondary" aria-label={`${label}，${unavailable}`} disabled>{label}</button>
   </span>;
+}
+*/
+
+// 2026-12-09：将继续作答明确写在主要入口上，交卷后再提供回看操作。
+function ListeningActions({ scene, row, inProgress, book, hasResult }: {
+  scene: Category; row: ListeningRow; inProgress: boolean; book?: number; hasResult: boolean;
+}) {
+  const label = inProgress ? "继续作答" : "开始作答";
+  return <div className="catalog-row-actions">
+    {row.potentialPractice ? <Link className="catalog-action catalog-action-main" data-resuming={inProgress || undefined}
+      to={listeningLink(scene, row.id, undefined, book)} aria-label={`${label}：${row.title}`}>{label}</Link>
+      : <span className="catalog-action-unavailable" title="缺少可作答的本节题目">
+        <button className="catalog-action catalog-action-main" type="button" disabled
+          aria-label={`${row.title}缺少可作答的题目`}>不可作答</button>
+      </span>}
+    {hasResult && <Link className="catalog-action" to={listeningLink(scene, row.id, "result", book)}
+      aria-label={`回看结果：${row.title}`}>回看结果</Link>}
+  </div>;
 }

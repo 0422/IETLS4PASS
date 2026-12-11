@@ -3,7 +3,13 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { desktopAvailable } from "./desktop";
 
 // 2026-12-01：9988 答案词与阅读、词汇共用 data 目录下的资源配置。
-export type StudyResourceKind = "reading" | "vocabulary" | "answer-words" | "kokoro";
+// export type StudyResourceKind = "reading" | "vocabulary" | "answer-words" | "kokoro";
+// 2026-12-11：泛听使用现有本机资源协议，切换目录后刷新人物、素材和原文。
+// export type StudyResourceKind = "reading" | "vocabulary" | "answer-words" | "kokoro" | "extensive-listening";
+// 2027-01-11：听力真题独立音轨由已有本机协议加载。
+export type StudyResourceKind = "reading" | "vocabulary" | "answer-words" | "kokoro" | "extensive-listening" | "listening-audio";
+export const extensiveListeningKey = ["extensive-listening"] as const;
+export const listeningAudioKey = ["listening-audio"] as const;
 
 export function resourceBase(kind: StudyResourceKind) {
   if (desktopAvailable()) return `${convertFileSrc(kind, "study-data")}/`;
@@ -12,7 +18,9 @@ export function resourceBase(kind: StudyResourceKind) {
     : `${import.meta.env.BASE_URL}data/${kind}/`;
 }
 
-export function resourceFile(kind: "reading" | "vocabulary" | "answer-words", relative: string) {
+// export function resourceFile(kind: "reading" | "vocabulary" | "answer-words", relative: string) {
+// 2026-12-11：泛听文件名沿用按路径段编码的本机资源地址。
+export function resourceFile(kind: Exclude<StudyResourceKind, "kokoro">, relative: string) {
   return resourceBase(kind) + relative.split("/").map(encodeURIComponent).join("/");
 }
 

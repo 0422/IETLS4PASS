@@ -1,34 +1,37 @@
-# 2026-11-19：排除本机依赖、构建产物和独立保留的上游源码快照。
+# 依赖与构建产物
 node_modules/
 /.pnpm-store/
 dist/
 src-tauri/target/
 src-tauri/gen/
 *.tsbuildinfo
+
+# 本机配置：cargo 构建缓存指向 library/build
+/.cargo/
+
+# 本机资料库：题库、媒体、归档与构建缓存都不进 Git
+/library/
+/.data-backup/
+# 2027-01-11：本机文档、历史快照、缓存及抓取凭据都与源码隔离。
+/user_data/
+/.local/
+/scripts/scrapers/**/cookie.txt
+/scripts/scrapers/**/.9988-cookie.txt
+/scripts/cookie.txt
+/scripts/.9988-cookie.txt
+/scripts/scrapers/raw/
+__pycache__/
+# 2027-01-11：第三方模型、运行环境和缓存独立准备，不进入源码仓库。
+/third_party/kokoro/
+/third_party/pronunciada/
 IELTS-practice-main/
-# 2026-11-28：本机 ACL 检查报告不进入代码仓库。
 /acl-report-*.jsonl
 
-# 2026-11-23：资料只在本机保存，用占位文件保留目录。
-/data/*
-!/data/.gitkeep
-/resource/*
-!/resource/.gitkeep
-# 2026-12-01：9988 资源、抓取脚本和登录态只留在本机，不进入仓库。
-/resource/9988听力答案词/
-# 2026-12-01：编号调整前后的听力副本只留本机，避免音频和图片进入仓库。
-/.data-backup/
+# 2027-01-11：维护中的工程文档随源码，历史本机报告和生成报告保留在本机。
+/docs/reports/history/
+/docs/reports/generated/
 
-# 2026-12-08：Pronunciada 的本机运行环境、模型和下载缓存放在同一目录。
-/third_party/pronunciada/
-
-# 2026-12-01：设计、审计和验收文档只留本机，不随仓库上传。
-# 2026-12-02：docs/screenshots 及其中的图片放开，随仓库上传（README 引用）。
-/docs/*
-!/docs/screenshots/
-!/docs/screenshots/**
-
-# 2026-11-23：排除含模型密钥的 SQLite 数据库及其写入文件。
+# 含模型密钥的数据库
 ietls4pass.db
 ietls4pass.db-wal
 ietls4pass.db-shm

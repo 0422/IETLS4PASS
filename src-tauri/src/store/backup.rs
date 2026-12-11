@@ -9,6 +9,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use tauri::State;
+// 2026-12-10：桌面备份使用原生文件选择和 Rust 缓冲读写，避免在 WebView 反复复制大文件。
+use std::{fs::{self, File, OpenOptions}, io::{BufRead, BufReader, BufWriter, Write}, path::PathBuf, sync::Mutex};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+// 2026-12-10：助手历史按完整会话进行快照、校验及恢复。
+pub(super) mod assistant;
 
 const FORMAT: &str = "ietls4pass-backup-v1";
 
@@ -47,7 +54,15 @@ fn hash(value: &Value) -> String {
 
 // 2026-12-02：校验值仍只覆盖成绩和工作区文档，旧备份可以继续验签；教师和模型单独参与恢复预览令牌。
 fn content_hash(backup: &WorkspaceBackup) -> String {
-    hash(&json!([backup.format, backup.records, backup.documents]))
+    // hash(&json!([backup.format, backup.records, backup.documents]))
+    // 2026-12-10：旧版计算方式保留，新版校验覆盖全部数据段。
+    if backup.checksum_version == Some(2) {
+        // hash(&json!([backup.format, 2, backup.records, backup.documents, backup.teacher, backup.models, backup.assistant]))
+        // 2026-12-10：完整校验也覆盖可移机的题库标识。
+        hash(&json!([backup.format, 2, backup.records, backup.documents, backup.teacher, backup.models, backup.assistant, backup.bank_sources]))
+    } else {
+        hash(&json!([backup.format, backup.records, backup.documents]))
+    }
 }
 
 fn has_table(connection: &Connection, name: &str) -> CommandResult<bool> {
@@ -195,6 +210,11 @@ pub(super) fn snapshot(connection: &Connection) -> CommandResult<WorkspaceBackup
         documents: read_documents(connection, None)?,
         teacher: read_teacher(connection)?,
         models: read_models(connection)?,
+        // 2026-12-10：导出助手会话及目录，并校验全部数据段。
+        assistant: Some(assistant::snapshot(connection)?),
+        // 2026-12-10：只备份题库逻辑标识，本机路径留在目录绑定中。
+        bank_sources: if has_table(connection, "bank_folders")? { super::bank::backup_sources(connection)? } else { Vec::new() },
+        checksum_version: Some(2),
         checksum: None,
     };
     backup.checksum = Some(content_hash(&backup));
@@ -225,7 +245,9 @@ fn validate_record(record: &Value) -> CommandResult<&str> {
 
 fn validate_document(document: &Document) -> CommandResult<()> {
     collection(&document.collection)?;
-    key(&document.id)?;
+    // key(&document.id)?;
+    // 2026-12-10：备份恢复接受已带题库前缀的写作草稿键。
+    super::document_key(&document.collection, &document.id)?;
     let value = &document.value;
     let valid = match document.collection.as_str() {
         "drafts" => value["answers"].is_object() && value["id"].is_string()
@@ -366,11 +388,23 @@ fn validate_models(models: &[ModelConnectionBackup]) -> CommandResult<()> {
 // 2026-11-28：先核对旧备份原件的校验值，再选取本项目仍支持的记录。
 fn prepare_restore(mut backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup> {
     if backup.format != FORMAT { return Err("备份格式不受支持".into()); }
+    // 2026-12-10：识别旧版与完整校验，避免未知版本误按旧规则通过。
+    if backup.checksum_version.is_some() && (backup.checksum_version != Some(2) || backup.checksum.is_none()) {
+        return Err("备份校验版本不受支持或缺少校验值。".into());
+    }
     if let Some(checksum) = &backup.checksum {
         if checksum != &content_hash(&backup) { return Err("备份校验失败，文件内容可能发生过变化".into()); }
     }
     validate_teacher(&backup.teacher)?;
     validate_models(&backup.models)?;
+    // 2026-12-10：助手会话和文件夹在恢复预览之前完成结构校验。
+    if let Some(archive) = &backup.assistant { assistant::validate(archive)?; }
+    // 2026-12-10：旧档没有题库清单时，从明确带题库号的已有记录恢复重连选项。
+    if backup.checksum_version.is_none() && backup.bank_sources.is_empty() {
+        backup.bank_sources = super::bank::legacy_backup_sources(&backup);
+    }
+    // 2026-12-10：确认题库来源元数据支持安全重连。
+    super::bank::validate_backup_sources(&backup.bank_sources)?;
     let original_counts = (backup.records.len(), backup.documents.len());
     // 2026-11-28：保留合法混合备份，同时清除退役子成绩及其资料的显式引用。
     let retired_ids = super::legacy::retain_records(&mut backup.records);
@@ -403,6 +437,10 @@ pub enum Mode { Merge, Replace }
 pub struct Preview {
     token: String,
     verified: bool,
+    // 2026-12-10：预览准确说明校验和及助手会话的覆盖范围。
+    checksum_version: Option<u8>,
+    incoming_assistant_sessions: Option<usize>,
+    existing_assistant_sessions: usize,
     incoming_records: usize,
     incoming_documents: usize,
     // 2026-12-02：教师分析与模型配置也进入恢复预览。
@@ -418,9 +456,15 @@ fn preview(current: &WorkspaceBackup, backup: &WorkspaceBackup, mode: Mode) -> P
     let records: HashSet<_> = current.records.iter().filter_map(|record| record["id"].as_str()).collect();
     let documents: HashSet<_> = current.documents.iter().map(|item| (&item.collection, &item.id)).collect();
     Preview {
+        // token: hash(&json!([&current.checksum, content_hash(backup), mode,
+        //     &current.teacher, &backup.teacher, &current.models, &backup.models])),
+        // 2026-12-10：预览令牌在旧备份中也纳入新增数据段，防止预览后内容变化。
         token: hash(&json!([&current.checksum, content_hash(backup), mode,
-            &current.teacher, &backup.teacher, &current.models, &backup.models])),
+            &current.teacher, &backup.teacher, &current.models, &backup.models, &backup.assistant, &backup.bank_sources])),
         verified: backup.checksum.is_some(),
+        checksum_version: backup.checksum_version,
+        incoming_assistant_sessions: backup.assistant.as_ref().map(assistant::AssistantArchive::session_count),
+        existing_assistant_sessions: current.assistant.as_ref().map_or(0, assistant::AssistantArchive::session_count),
         incoming_records: backup.records.len(), incoming_documents: backup.documents.len(),
         incoming_teacher_attempts: backup.teacher.attempts.len(), incoming_models: backup.models.len(),
         existing_records: current.records.len(), existing_documents: current.documents.len(),
@@ -431,6 +475,12 @@ fn preview(current: &WorkspaceBackup, backup: &WorkspaceBackup, mode: Mode) -> P
 
 #[tauri::command]
 pub fn preview_workspace_restore(db: State<'_, Database>, backup: WorkspaceBackup, mode: Mode) -> CommandResult<Preview> {
+    // 2026-12-10：原版兼容入口和桌面文件入口共用恢复预览。
+    preview_restore(db.inner(), backup, mode)
+}
+
+// 2026-12-10：备份内容在 Rust 内验证及比较。
+fn preview_restore(db: &Database, backup: WorkspaceBackup, mode: Mode) -> CommandResult<Preview> {
     let backup = prepare_restore(backup)?;
     let mut connection = db.lock()?;
     let transaction = connection.transaction().map_err(message)?;
@@ -447,6 +497,8 @@ pub struct Applied {
     // 2026-12-02：教师分析与模型配置的写入数量。
     added_teacher_attempts: usize,
     added_models: usize,
+    // 2026-12-10：返回实际恢复的助手会话数量。
+    added_assistant_sessions: usize,
     rollback_id: Option<i64>,
 }
 
@@ -608,9 +660,15 @@ fn insert_models(connection: &Connection, models: &[ModelConnectionBackup]) -> C
 }
 
 fn merge(connection: &Connection, backup: WorkspaceBackup) -> CommandResult<Applied> {
-    let WorkspaceBackup { records, documents, teacher, models, .. } = backup;
+    // let WorkspaceBackup { records, documents, teacher, models, .. } = backup;
+    // 2026-12-10：助手资料随事务恢复，同标识会话保留本机版本。
+    // let WorkspaceBackup { records, documents, teacher, models, assistant, .. } = backup;
+    // 2026-12-10：恢复登记尚未绑定本机路径的题库。
+    let WorkspaceBackup { records, documents, teacher, models, assistant, bank_sources, .. } = backup;
     let mut result = Applied {
-        added_records: 0, added_documents: 0, added_teacher_attempts: 0, added_models: 0, rollback_id: None,
+        // added_records: 0, added_documents: 0, added_teacher_attempts: 0, added_models: 0, rollback_id: None,
+        // 2026-12-10：对无需恢复助手的文件返回零条会话。
+        added_records: 0, added_documents: 0, added_teacher_attempts: 0, added_models: 0, added_assistant_sessions: 0, rollback_id: None,
     };
     for record in records {
         if add_record(connection, &record)? { result.added_records += 1; }
@@ -623,19 +681,35 @@ fn merge(connection: &Connection, backup: WorkspaceBackup) -> CommandResult<Appl
             let session_id = required_key(&document.value["sessionId"])?;
             if !super::speaking::references_audio(connection, session_id, &document.id)? { continue; }
         }
-        result.added_documents += connection.execute(
+        // result.added_documents += connection.execute(
+        // 2026-12-10：恢复旧格式录音时，在同一事务把二进制移入附件表。
+        let added = connection.execute(
             "INSERT INTO workspace_documents (collection, id, document_json)
              VALUES (?1, ?2, ?3) ON CONFLICT(collection, id) DO NOTHING",
             params![document.collection, document.id, document.value.to_string()],
         ).map_err(message)?;
+        if added > 0 && super::audio::is_audio(&document.collection) {
+            super::reading::write_document(connection, &document.collection, &document.id, &document.value)?;
+        }
+        result.added_documents += added;
     }
     result.added_teacher_attempts = insert_teacher(connection, &teacher)?;
     result.added_models = insert_models(connection, &models)?;
+    // 2026-12-10：旧备份不带助手段时保留当前会话。
+    if let Some(archive) = assistant { result.added_assistant_sessions = assistant::restore(connection, archive)?; }
+    // 2026-12-10：保留原题库标识，用户在目标机器选择实际目录后即可继续使用原记录。
+    super::bank::remember_unbound_sources(connection, bank_sources)?;
     Ok(result)
 }
 
 #[tauri::command]
 pub fn apply_workspace_restore(db: State<'_, Database>, backup: WorkspaceBackup, mode: Mode, token: String) -> CommandResult<Applied> {
+    // 2026-12-10：复用同一事务处理旧版导入、桌面文件以及本机回退点。
+    apply_restore(db.inner(), backup, mode, token)
+}
+
+// 2026-12-10：文件内容重读后再次校验预览令牌，再执行事务。
+fn apply_restore(db: &Database, backup: WorkspaceBackup, mode: Mode, token: String) -> CommandResult<Applied> {
     let backup = prepare_restore(backup)?;
     let mut connection = db.lock()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
@@ -664,6 +738,8 @@ pub fn apply_workspace_restore(db: State<'_, Database>, backup: WorkspaceBackup,
             );
         }
         transaction.execute_batch(&deletes).map_err(message)?;
+        // 2026-12-10：有助手段的备份才覆盖助手数据，覆盖前的回退点包含当前会话。
+        if backup.assistant.is_some() { assistant::clear(&transaction)?; }
         Some(id)
     } else { None };
     let result = Applied { rollback_id,..merge(&transaction, backup)? };
@@ -713,6 +789,12 @@ pub fn create_workspace_backup(db: State<'_, Database>) -> CommandResult<i64> {
 
 #[tauri::command]
 pub fn read_workspace_backup(db: State<'_, Database>, id: i64) -> CommandResult<WorkspaceBackup> {
+    // 2026-12-10：保留兼容入口，桌面回退点优先由 Rust 直接读取。
+    stored_backup(db.inner(), id)
+}
+
+// 2026-12-10：备份下载、预览和恢复共用同一回退点读取逻辑。
+fn stored_backup(db: &Database, id: i64) -> CommandResult<WorkspaceBackup> {
     let json: Option<String> = db.lock()?.query_row(
         "SELECT backup_json FROM workspace_backups WHERE id = ?1", [id], |row| row.get(0),
     ).optional().map_err(message)?;
@@ -726,12 +808,99 @@ pub fn delete_workspace_backup(db: State<'_, Database>, id: i64) -> CommandResul
     Ok(())
 }
 
+// 2026-12-10：只接受用户通过原生文件选择器选中的备份，前端使用不含路径的临时标识。
+#[derive(Default)]
+pub struct SelectedBackupFile(Mutex<Option<(String, PathBuf)>>);
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum BackupLocation { File { id: String }, Snapshot { id: i64 } }
+
+#[tauri::command]
+pub async fn choose_workspace_backup_file(app: AppHandle) -> CommandResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app.dialog().file().add_filter("桌面备份", &["json"]).blocking_pick_file() else { return Ok(None); };
+        let path = file.into_path().map_err(message)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let state = app.state::<SelectedBackupFile>();
+        *state.0.lock().map_err(|_| "备份文件选择状态暂不可用。")? = Some((id.clone(), path));
+        Ok(Some(id))
+    }).await.map_err(message)?
+}
+
+fn read_backup_location(app: &AppHandle, location: BackupLocation) -> CommandResult<WorkspaceBackup> {
+    let db = app.state::<Database>();
+    match location {
+        BackupLocation::Snapshot { id } => stored_backup(db.inner(), id),
+        BackupLocation::File { id } => {
+            let state = app.state::<SelectedBackupFile>();
+            let path = state.0.lock().map_err(|_| "备份文件选择状态暂不可用。")?.as_ref()
+                .filter(|(selected, _)| selected == &id).map(|(_, path)| path.clone()).ok_or("请重新选择备份文件。")?;
+            let mut reader = BufReader::new(File::open(path).map_err(message)?);
+            if reader.fill_buf().map_err(message)?.starts_with(&[0xef, 0xbb, 0xbf]) { reader.consume(3); }
+            serde_json::from_reader(reader).map_err(|_| "桌面备份格式无效。原版文件请使用原版导入。".into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn preview_workspace_backup_location(app: AppHandle, location: BackupLocation, mode: Mode) -> CommandResult<Preview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let backup = read_backup_location(&app, location)?;
+        preview_restore(app.state::<Database>().inner(), backup, mode)
+    }).await.map_err(message)?
+}
+
+#[tauri::command]
+pub async fn apply_workspace_backup_location(app: AppHandle, location: BackupLocation, mode: Mode, token: String) -> CommandResult<Applied> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let backup = read_backup_location(&app, location)?;
+        apply_restore(app.state::<Database>().inner(), backup, mode, token)
+    }).await.map_err(message)?
+}
+
+#[tauri::command]
+pub async fn export_workspace_backup_file(app: AppHandle, id: Option<i64>) -> CommandResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = id.map_or_else(|| "ietls4pass-backup.json".to_owned(), |id| format!("ietls4pass-snapshot-{id}.json"));
+        let Some(file) = app.dialog().file().set_file_name(&name).add_filter("桌面备份", &["json"]).blocking_save_file()
+            else { return Ok(false); };
+        let path = file.into_path().map_err(message)?;
+        let db = app.state::<Database>();
+        let backup = if let Some(id) = id {
+            stored_backup(db.inner(), id)?
+        } else {
+            let mut connection = db.lock()?;
+            let transaction = connection.transaction().map_err(message)?;
+            let backup = snapshot(&transaction)?;
+            transaction.commit().map_err(message)?;
+            backup
+        };
+        let temp = path.with_file_name(format!(".ietls4pass-{}.part", uuid::Uuid::new_v4()));
+        let result = (|| -> CommandResult<()> {
+            let file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(message)?;
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &backup).map_err(message)?;
+            writer.flush().map_err(message)?;
+            writer.get_ref().sync_all().map_err(message)?;
+            drop(writer);
+            fs::rename(&temp, &path).map_err(message)
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        result.map(|()| true)
+    }).await.map_err(message)?
+}
+
 // 2026-11-28：原包先验签，再校验同计数但内容已清理的恢复结果。
 #[cfg(test)]
 #[test]
 fn checksummed_archive_is_validated_before_cleanup() {
     let mut original = WorkspaceBackup {
         format: FORMAT.into(), records: vec![], teacher: TeacherBackup::default(), models: vec![], checksum: None,
+        // 2026-12-10：保留旧版校验和清理顺序的测试夹具。
+        assistant: None, checksum_version: None,
+        // 2026-12-10：旧档没有题库绑定来源。
+        bank_sources: vec![],
         documents: vec![Document {
             collection: "settings".into(), id: "legacy-import:recovery.drafts".into(),
             value: json!([{"suiteId": "retired"}, {"id": "ordinary"}]),

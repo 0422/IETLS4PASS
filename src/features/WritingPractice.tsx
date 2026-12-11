@@ -3,11 +3,16 @@ import { NotebookPen } from "lucide-react";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 // 2026-11-23：题库去重和学习进度共用题目标识。
-import { writingQuestionKey } from "../domain/writing";
+// 2027-01-11：页面旧链接与历史索引采用同一文件迁移别名。
+import { sameWritingSource, writingQuestionKey } from "../domain/writing";
 // 2026-11-21：从本机写作目录读取分类列表，并打开同题的作答与范文视图。
 import { desktopAvailable, errorText } from "../services/desktop";
 // 2026-12-02：已批改的题目在列表里直接显示为“已作答”。
-import { useWritingAnalyses, useWritingCatalog } from "../services/writingBank";
+// import { useWritingAnalyses, useWritingCatalog } from "../services/writingBank";
+// 2026-12-09：题库按草稿和正式提交显示与详情页一致的操作。
+// import { useWritingCatalog, useWritingDrafts, useWritingSubmissions } from "../services/writingBank";
+// 2026-12-10：列表按题库区分同号题及其草稿。
+import { indexWritingQuestions, useWritingCatalog, useWritingDrafts, useWritingSubmissions } from "../services/writingBank";
 import { WritingExercise } from "./WritingExercise";
 
 const tasks = [
@@ -56,9 +61,21 @@ export function WritingPractice() {
   const folderId = search.get("folder");
   const catalog = useWritingCatalog(!questionFile);
   // 2026-12-02：列表按题目判断是否已有批改结果，作为“已作答”的入口标记。
-  const analyses = useWritingAnalyses();
-  const analyzed = useMemo(() => new Set((analyses.data ?? [])
-    .map(({ value }) => writingQuestionKey(value.task, value.questionId))), [analyses.data]);
+  // const analyses = useWritingAnalyses();
+  // const analyzed = useMemo(() => new Set((analyses.data ?? [])
+  //   .map(({ value }) => writingQuestionKey(value.task, value.questionId))), [analyses.data]);
+  // 2026-12-09：沿用详情页的题目标识，区分可继续的草稿与可回看的提交。
+  const drafts = useWritingDrafts();
+  const submissions = useWritingSubmissions();
+  // const drafted = useMemo(() => new Set((drafts.data ?? [])
+  //   .map(({ value }) => writingQuestionKey(value.task, value.questionId))), [drafts.data]);
+  // const submitted = useMemo(() => new Set((submissions.data ?? [])
+  //   .map(({ value }) => writingQuestionKey(value.task, value.questionId))), [submissions.data]);
+  // 2026-12-10：来源明确的记录直接定位，旧记录只在题号可唯一匹配时定位。
+  const questionIndex = useMemo(() => indexWritingQuestions(catalog.data ?? []), [catalog.data]);
+  const drafted = useMemo(() => new Set((drafts.data ?? []).map(({ value }) => questionIndex.recordKey(value))), [drafts.data, questionIndex]);
+  const submitted = useMemo(() => new Set((submissions.data ?? []).map(({ value }) => questionIndex.recordKey(value))), [submissions.data, questionIndex]);
+  const recordsLoading = drafts.isLoading || submissions.isLoading;
   const task = tasks.find((item) => item.id === search.get("task")) ?? tasks[0];
   const chart = charts.find((item) => item.id === search.get("chart")) ?? charts[0];
   const smallEssay = task.id === "1";
@@ -92,7 +109,9 @@ export function WritingPractice() {
   // for (const key of ["question", "folder", "mode"]) listSearch.delete(key);
   // 2026-12-03：离开词汇出处指向的题目时清除提交定位。
   for (const key of ["question", "folder", "mode", "submission"]) listSearch.delete(key);
-  const link = (id: string, file: string, mode?: "model" | "history") => {
+  // const link = (id: string, file: string, mode?: "model" | "history") => {
+  // 2026-12-11：题目只提供作答和范文入口。
+  const link = (id: string, file: string, mode?: "model") => {
     const next = new URLSearchParams(listSearch);
     next.set("folder", id);
     next.set("question", file);
@@ -104,24 +123,33 @@ export function WritingPractice() {
   if (catalog.isLoading) return <p className="muted" role="status">正在读取写作题库…</p>;
   if (questionFile) {
     const folder = folders.find(({ id }) => id === folderId);
-    const question = folder?.questions.find(({ file }) => file === questionFile);
+    // 2027-01-11：仍在使用旧目录的独立题库首先加载指向的原文件。
+    const question = folder?.questions.find(({ file }) => file === questionFile)
+      ?? folder?.questions.find(({ file }) => sameWritingSource(file, questionFile));
     if (!folder || !question) return <p className="notice" role="status">
       {catalog.error ? errorText(catalog.error) : "本地目录中找不到这道写作题。"} <Link to={back}>返回写作题库</Link>
     </p>;
     const view = search.get("mode");
     return <WritingExercise key={`${folder.id}:${question.file}`} question={question} folderId={folder.id} files={folder.files}
-      mode={view === "model" ? "model" : view === "history" ? "history" : "practice"}
+      // 2026-12-10：只在题号唯一时接纳没有题库标识的旧作文。
+      uniqueQuestion={Boolean(questionIndex.matchesLegacy({ task: question.task, questionId: question.id }))}
+      // mode={view === "model" ? "model" : view === "history" ? "history" : "practice"}
+      // 2026-12-11：旧历史链接也落到正常作答页。
+      mode={view === "model" ? "model" : "practice"}
       practice={link(folder.id, question.file)} model={link(folder.id, question.file, "model")}
-      history={link(folder.id, question.file, "history")} back={back} />;
+      // history={link(folder.id, question.file, "history")} back={back} />;
+      back={back} />;
   }
 
-  const unique = new Set<string>();
-  const questions = folders.flatMap(({ id, questions }) => questions.flatMap((question) => {
-    const identity = writingQuestionKey(question.task, question.id);
-    if (question.task !== task.id || unique.has(identity)) return [];
-    unique.add(identity);
-    return [{ bankId: id, question }];
-  }));
+  // const unique = new Set<string>();
+  // const questions = folders.flatMap(({ id, questions }) => questions.flatMap((question) => {
+  //   const identity = writingQuestionKey(question.task, question.id);
+  //   if (question.task !== task.id || unique.has(identity)) return [];
+  //   unique.add(identity);
+  //   return [{ bankId: id, question }];
+  // }));
+  // 2026-12-10：不同题库的同号题并列展示。
+  const questions = [...questionIndex.questions.values()].filter(({ question }) => question.task === task.id);
   const visible = questions.filter(({ question }) => smallEssay ? question.category === chart.label
     : filters.every(({ key, selected }) => selected.id === "all"
       || (key === "topic" ? question.topics.includes(selected.label) : question.category === selected.label)))
@@ -155,20 +183,36 @@ export function WritingPractice() {
       <ul>{problems.map((problem, index) => <li key={index}>{problem}</li>)}</ul>
     </details>}
     {visible.length > 0 ? <div className="card table-scroll writing-catalog"><table>
-      <thead><tr><th>题目</th><th>分类</th><th>操作</th></tr></thead>
+      {/* <thead><tr><th>题目</th><th>分类</th><th>操作</th></tr></thead> */}
+      {/* 2026-12-09：按共用的题库操作列样式对齐。 */}
+      <thead><tr><th>题目</th><th>分类</th><th className="catalog-action-heading">操作</th></tr></thead>
       <tbody>{visible.map(({ bankId, question }) => {
         // 2026-12-02：批改过的题目把“作答”改为“已作答”，回车直接查看上次作答与分析。
-        const done = analyzed.has(writingQuestionKey(question.task, question.id));
+        // const done = analyzed.has(writingQuestionKey(question.task, question.id));
+        // 2026-12-09：同一题有草稿时优先续写，其次查看正式提交。
+        // const key = writingQuestionKey(question.task, question.id);
+        // 2026-12-10：作答入口只读取当前题库的草稿或提交状态。
+        const key = writingQuestionKey(question.task, question.id, bankId);
+        const resuming = !recordsLoading && drafted.has(key);
+        const actionLabel = recordsLoading ? "打开题目"
+          : resuming ? "继续作答" : submitted.has(key) ? "查看作答" : "开始作答";
         return <tr key={`${bankId}:${question.file}`}>
           <td>
             <Link to={link(bankId, question.file)}><strong>{question.title}</strong></Link>
             {question.prompt.text && <small className="writing-question-preview" lang="en">{question.prompt.text}</small>}
           </td>
           <td>{[question.category, ...question.topics].filter(Boolean).join(" · ")}</td>
-          <td><div className="table-actions writing-row-actions">
+          {/* <td><div className="table-actions writing-row-actions">
             <Link className="button secondary" to={link(bankId, question.file)}
               title={done ? "查看上次作答与 AI 分析" : undefined}>{done ? "已作答" : "作答"}</Link>
             <Link className="button secondary" to={link(bankId, question.file, "model")}>范文</Link>
+          </div></td> */}
+          {/* 2026-12-09：主入口写明打开后的动作，范文仍可直接进入。 */}
+          <td><div className="catalog-row-actions">
+            <Link className="catalog-action catalog-action-main" data-resuming={resuming || undefined}
+              to={link(bankId, question.file)} aria-label={`${actionLabel}：${question.title}`}>{actionLabel}</Link>
+            <Link className="catalog-action" to={link(bankId, question.file, "model")}
+              aria-label={`查看范文：${question.title}`}>范文</Link>
           </div></td>
         </tr>;
       })}</tbody>

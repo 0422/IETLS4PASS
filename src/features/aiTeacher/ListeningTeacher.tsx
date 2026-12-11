@@ -1,3 +1,4 @@
+// 2027-01-11?????????????????????
 // 2026-11-29：只保留听力结果页的 AI 分析面板和内联报告，旧版完整报告页已删除。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -7,8 +8,8 @@ import { listeningRows, latestListeningResult } from "../../domain/listening";
 import type { ListeningDocument, ListeningRow } from "../../domain/listening";
 import type { PracticeRecord } from "../../domain/types";
 import type { EvidenceKind, Job, ListeningSourceRequest, ModelCall, SessionAnalysisReport, SubjectData } from "../../domain/aiTeacher/contracts";
-import baseline from "../../domain/aiTeacher/taxonomy/listening.v1.json";
-import additions from "../../domain/aiTeacher/taxonomy/listening.v2.json";
+import baseline from "../../../shared/contracts/ai-teacher/taxonomy/listening.v1.json";
+import additions from "../../../shared/contracts/ai-teacher/taxonomy/listening.v2.json";
 
 const statusKey = ["teacher-listening", "status"] as const;
 const statesKey = ["teacher-listening", "states"] as const;

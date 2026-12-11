@@ -92,12 +92,14 @@ pub fn save_ai_model(db: State<'_, Database>, draft: ModelDraft) -> CommandResul
     let models_json = serde_json::to_string(&models).map_err(message)?;
     let parameters = GenerationParameters::from_json(draft.generation_parameters)?;
     let parameters_json = serde_json::to_string(&parameters).map_err(message)?;
-    let parsed = Url::parse(base_url).map_err(|_| "请填写有效的 API 根地址。".to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || base_url.len() > 2048
-        || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some()
-        || base_url.chars().any(char::is_control) {
-        return Err("API 根地址须使用 HTTP 或 HTTPS，且不能包含账户信息、查询参数或片段。".into());
-    }
+    // let parsed = Url::parse(base_url).map_err(|_| "请填写有效的 API 根地址。".to_string())?;
+    // if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || base_url.len() > 2048
+    //     || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some()
+    //     || base_url.chars().any(char::is_control) {
+    //     return Err("API 根地址须使用 HTTP 或 HTTPS，且不能包含账户信息、查询参数或片段。".into());
+    // }
+    // 2026-12-10：保存模型和实际请求共用地址规则，避免将资料或密钥发到非本机明文地址。
+    validate_text_endpoint(base_url)?;
     if api_key.len() > 4096 || api_key.chars().any(char::is_control) {
         return Err("API Key 格式无效。".into());
     }
@@ -151,6 +153,20 @@ pub fn set_ai_model_variant(db: State<'_, Database>, id: i64, model: String) -> 
         params![id, model],
     ).map_err(message)?;
     if updated == 0 { return Err("该模型已不在连接的可用列表中。".into()); }
+    Ok(())
+}
+
+// 2026-12-10：HTTP 只用于回环地址，旧配置在请求发出前也按同一规则检查。
+pub(crate) fn validate_text_endpoint(base_url: &str) -> CommandResult<()> {
+    let url = Url::parse(base_url).map_err(|_| "请填写有效的 API 根地址。".to_string())?;
+    let host = url.host_str().unwrap_or_default();
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if (url.scheme() != "https" && !(url.scheme() == "http" && loopback)) || url.host_str().is_none()
+        || base_url.len() > 2048 || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some() || base_url.chars().any(char::is_control) {
+        return Err("远程 API 请使用 HTTPS。本机回环服务可使用 HTTP。地址中请省去账户信息、查询参数和片段。".into());
+    }
     Ok(())
 }
 

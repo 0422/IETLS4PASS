@@ -37,18 +37,24 @@ function validPair(wrong: string, correct: string) {
   return !grammatical && !spellingVariant(a, b) && closeSpelling(a, b);
 }
 
-type Candidate = { wrong: string; correct: string; context?: string };
+// type Candidate = { wrong: string; correct: string; context?: string };
+// 2026-12-10：Task 1 V2 可传入已按完整原文定位的拼写位置。
+type Candidate = { wrong: string; correct: string; context?: string; positions?: ReadonlySet<number> };
 
 function verify(essay: string, candidates: Candidate[]) {
   const result = new Map<number, WritingSpellingError>();
   const conflicts = new Set<number>();
   const tokens = [...essay.matchAll(wordPattern)];
-  for (const { wrong, correct, context } of candidates) {
+  // for (const { wrong, correct, context } of candidates) {
+  // 2026-12-10：新报告只收录已匹配到的确切位置，旧报告沿用原有规则。
+  for (const { wrong, correct, context, positions } of candidates) {
     if (!validPair(wrong, correct) || (context && (!essay.includes(context) || ![...context.matchAll(wordPattern)]
       .some((token) => normalized(token[0]) === normalized(wrong))))) continue;
     const matching = tokens.filter((token) => normalized(token[0]) === normalized(wrong));
     for (const token of matching) {
       const start = token.index;
+      // 2026-12-10：空位置集表示证据未能定位，不能回退到同词的其他位置。
+      if (positions && !positions.has(start)) continue;
       if (context) {
         const from = essay.lastIndexOf(context, start);
         if (from < 0 || start + token[0].length > from + context.length) continue;
@@ -62,6 +68,11 @@ function verify(essay: string, candidates: Candidate[]) {
     }
   }
   return [...result.values()].sort((a, b) => a.start - b.start);
+}
+
+// 2026-12-10：复用已有拼写变体、词形变化和候选冲突检查。
+export function verifyTask1WritingSpelling(essay: string, candidates: { wrong: string; correct: string; positions: ReadonlySet<number> }[]) {
+  return verify(essay, candidates);
 }
 
 function historicalCandidates(content: string): Candidate[] {
@@ -97,6 +108,8 @@ export function splitWritingSpelling(content: string, essay: string) {
 
 export function writingSpellingErrors(report: WritingAnalysis, submission: WritingSubmission) {
   if (report.submissionId !== submission.id || report.task !== submission.task || report.questionId !== submission.questionId) return [];
+  // 2026-12-10：新版报告仅使用经过验证的拼写记录，缺字段时不得从正文猜测。
+  if (report.task1V2 && !report.spellingErrors) return [];
   if (!report.spellingErrors) return verify(submission.answer, historicalCandidates(report.content));
   const tokens = new Map([...submission.answer.matchAll(wordPattern)].map((token) => [token.index, token[0]]));
   return report.spellingErrors.filter((error) => typeof error.wrong === "string" && typeof error.correct === "string" &&

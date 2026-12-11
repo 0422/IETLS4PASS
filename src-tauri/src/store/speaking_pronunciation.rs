@@ -10,12 +10,16 @@ use std::{
 use reqwest::{redirect::Policy, Client};
 use rusqlite::Connection;
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+// use tauri::{AppHandle, Manager, State};
+// 2026-12-10：共用本机评估的命令支持桌面运行时和内存测试运行时。
+use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::Mutex;
 
 use super::{key, reading::{document, write_document}, speaking, CommandResult, Database};
 
-const ENGINE_VERSION: &str = "1.3.0";
+// const ENGINE_VERSION: &str = "1.3.0";
+// 2026-12-10：发音纠正的内置模型与口语使用同一个版本声明。
+pub(super) const ENGINE_VERSION: &str = "1.3.0";
 const MAX_RESPONSE_BYTES: usize = 8_000_000;
 const RUNTIME_EXECUTABLE: &str = if cfg!(windows) { "runtime/Scripts/python.exe" } else { "runtime/bin/python" };
 // 2026-12-08：由系统分配回环端口，应用退出后标准输入关闭，子进程随之退出。
@@ -100,16 +104,32 @@ impl Drop for Worker {
     }
 }
 
-fn runtime_root(app: &AppHandle) -> CommandResult<PathBuf> {
-    let development = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../third_party/pronunciada");
-    let bundled = app.path().resource_dir().ok().map(|path| path.join("third_party/pronunciada"));
-    bundled.into_iter().chain([development])
+// fn runtime_root(app: &AppHandle) -> CommandResult<PathBuf> {
+// 2026-12-10：口语和发音纠正从相同位置加载运行环境。
+fn runtime_root<R: Runtime>(app: &AppHandle<R>) -> CommandResult<PathBuf> {
+    // let development = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../third_party/pronunciada");
+    // let bundled = app.path().resource_dir().ok().map(|path| path.join("third_party/pronunciada"));
+    // bundled.into_iter().chain([development])
+    // 2027-01-11：安装版优先使用用户数据目录，旧位置的运行环境和同根缓存仍可使用。
+    let default = super::resources::third_party_directory(app)?.join("pronunciada");
+    let legacy_resource = app.path().resource_dir().ok().map(|path| path.join("third_party").join("pronunciada"));
+    let legacy_workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../third_party/pronunciada");
+    std::iter::once(default.clone()).chain(legacy_resource).chain([legacy_workspace])
         .find(|root| root.join(RUNTIME_EXECUTABLE).is_file())
-        .ok_or_else(|| "找不到本机 Pronunciada。请在 third_party/pronunciada 准备运行环境。".into())
+        // .ok_or_else(|| "找不到本机 Pronunciada。请在 third_party/pronunciada 准备运行环境。".into())
+        .ok_or_else(|| format!("找不到本机 Pronunciada。请在 {} 准备运行环境。", super::resources::desktop_path(&default)))
+}
+
+// 2026-12-10：选择评估前检查运行环境文件，服务测试仍负责验证模型能否启动。
+#[tauri::command]
+pub fn pronunciada_runtime_available(app: AppHandle) -> bool {
+    runtime_root(&app).is_ok()
 }
 
 // 2026-12-08：口语页预启动与实际评分共用进程，重复进入或同时请求时只启动一次。
-async fn ensure_worker(app: &AppHandle, worker: &mut Option<Worker>) -> CommandResult<u16> {
+// async fn ensure_worker(app: &AppHandle, worker: &mut Option<Worker>) -> CommandResult<u16> {
+// 2026-12-10：两个模块共用服务进程的启动和重试逻辑。
+async fn ensure_worker<R: Runtime>(app: &AppHandle<R>, worker: &mut Option<Worker>) -> CommandResult<u16> {
     if !worker.as_mut().is_some_and(Worker::is_running) {
         let root = runtime_root(app)?;
         *worker = Some(tauri::async_runtime::spawn_blocking(move || Worker::start(root)).await
@@ -118,10 +138,30 @@ async fn ensure_worker(app: &AppHandle, worker: &mut Option<Worker>) -> CommandR
     worker.as_ref().map(|worker| worker.port).ok_or_else(|| "本机 Pronunciada 未就绪。".into())
 }
 
+/*
 #[tauri::command]
 pub async fn prepare_speaking_pronunciation(app: AppHandle, service: State<'_, SpeakingPronunciation>) -> CommandResult<()> {
     let mut worker = service.0.lock().await;
     ensure_worker(&app, &mut worker).await.map(|_| ())
+}
+*/
+// 2026-12-10：启动和评分可直接用参考文本与 WAV，练习录音无需创建口语会话。
+impl SpeakingPronunciation {
+    pub(super) async fn prepare<R: Runtime>(&self, app: &AppHandle<R>) -> CommandResult<()> {
+        let mut worker = self.0.lock().await;
+        ensure_worker(app, &mut worker).await.map(|_| ())
+    }
+
+    pub(super) async fn score_recording<R: Runtime>(&self, app: &AppHandle<R>, text: &str, wav: Vec<u8>) -> CommandResult<Value> {
+        let mut worker = self.0.lock().await;
+        let port = ensure_worker(app, &mut worker).await?;
+        score(port, text, wav).await
+    }
+}
+
+#[tauri::command]
+pub async fn prepare_speaking_pronunciation(app: AppHandle, service: State<'_, SpeakingPronunciation>) -> CommandResult<()> {
+    service.prepare(&app).await
 }
 
 fn recorded_answer(connection: &Connection, session_id: &str, audio_id: &str) -> CommandResult<(String, Value)> {
@@ -209,10 +249,17 @@ pub async fn assess_speaking_reply(app: AppHandle, db: State<'_, Database>, serv
     // 2026-12-08：评分可以重试预启动失败的进程，并复用已就绪的进程。
     let port = ensure_worker(&app, &mut worker).await?;
     let result = score(port, &text, wav).await?;
-    let connection = db.lock()?;
-    let (current_text, mut current) = recorded_answer(&connection, &session_id, &audio_id)?;
+    // let connection = db.lock()?;
+    // let (current_text, mut current) = recorded_answer(&connection, &session_id, &audio_id)?;
+    // 2026-12-10：发音评估的录音元数据和二进制附件更新一起提交。
+    let mut connection = db.lock()?;
+    let tx = connection.transaction().map_err(super::message)?;
+    let (current_text, mut current) = recorded_answer(&tx, &session_id, &audio_id)?;
     if current_text != text || current["wav"] != recording["wav"] { return Err("这条回答在评估期间已更改，请重试。".into()); }
     current["pronunciation"] = result.clone();
-    write_document(&connection, speaking::AUDIO_COLLECTION, &audio_id, &current)?;
+    // write_document(&connection, speaking::AUDIO_COLLECTION, &audio_id, &current)?;
+    // 2026-12-10：重评成功和录音附件同步落盘。
+    write_document(&tx, speaking::AUDIO_COLLECTION, &audio_id, &current)?;
+    tx.commit().map_err(super::message)?;
     Ok(result)
 }

@@ -1,7 +1,10 @@
+// 2027-01-11?????????????????????
 // 2026-11-19：建立独立的桌面导航与功能路由，统一处理浏览器预览和页面错误。
 // import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, Keyboard, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
 // 2026-12-08：侧栏以会话图标替换原入乡随俗入口。
-import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Headphones, Keyboard, LayoutDashboard, MessageCircle, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
+// import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Headphones, Keyboard, LayoutDashboard, MessageCircle, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
+// 2026-12-10：泛听磨耳使用耳朵图标，便于在折叠侧栏中辨认。
+import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, Ear, FileCode2, FileText, FolderOpen, Headphones, Keyboard, LayoutDashboard, MessageCircle, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 // 2026-11-19：收集页面边界和桌面窗口的异常状态。
 // 2026-11-19：在应用层维护侧栏展开状态。
@@ -25,6 +28,8 @@ import { PronunciationModelSettings } from "../features/pronunciation/Pronunciat
 import { SpeakingBank, seasonalSpeakingPath } from "../features/SpeakingBank";
 // 2026-11-20：写作练习进入可切换作文类型的页面。
 import { WritingPractice } from "../features/WritingPractice";
+// 2026-12-11：泛听首页列出人物，并从同一路由打开素材播放页。
+import { ExtensiveListening } from "../features/ExtensiveListening";
 // 2026-11-29：总览不再提供练习记录视图。
 // 2026-11-29：学习诊断先开放听力；9988 答案词由后续实现计划接入。
 import { Diagnosis } from "../features/Diagnosis";
@@ -34,7 +39,7 @@ import { Vocabulary } from "../features/Vocabulary";
 // 2026-12-03：保留原导航与路由，接入打字练习大厅。
 import { TypingPractice } from "../features/TypingPractice";
 // 2026-11-21：课程笔记在学习工具分组中提供独立页面。
-import { CourseNotes } from "../features/CourseNotes";
+import { CourseNotes } from "../features/notes/CourseNotes";
 // 2026-11-28：Prompt 文档作为设置子页单独管理。
 import { PromptDocuments } from "../features/PromptDocuments";
 // 2026-11-19：正式成绩刷新后维护成就解锁进度。
@@ -48,6 +53,8 @@ import { AssistantHistory } from "../features/AssistantHistory";
 import { diagnosticReport, reportDiagnostic } from "../services/diagnostics";
 // 2026-11-23：退出流程和全局提示共用词条删除队列。
 import { vocabularyRemovals } from "../services/vocabularyRemovals";
+// 2026-12-10：关闭窗口前等待各练习编辑器和待落盘写入。
+import { flushWorkspaceWrites } from "../services/workspaceWrites";
 
 
 // 2026-11-28：四科题库归入真题练习，诊断与提高提供学习诊断和 9988 答案词入口。
@@ -67,6 +74,8 @@ const navigationGroups = [
   { title: "专项练习", links: [
     { path: "/ai-examiner/training", title: "9988答案词", icon: Target },
     { path: "/pronunciation", title: "发音纠正", icon: AudioLines },
+    // 2026-12-10：专项练习新增独立的泛听磨耳入口。
+    { path: "/extensive-listening", title: "泛听磨耳", icon: Ear },
     // 2026-12-02：打字练习先放入口，后续用于作文词汇和精听。
     { path: "/typing", title: "打字练习", icon: Keyboard },
   ] },
@@ -178,9 +187,16 @@ function WindowControls() {
       if (!active || closing) return;
       closing = true;
       try {
+        // if (await vocabularyRemovals.flush(cache)) await appWindow.destroy();
+        // 2026-12-10：先暂存练习草稿，最后关闭主窗口。
+        await flushWorkspaceWrites();
         if (await vocabularyRemovals.flush(cache)) await appWindow.destroy();
-      } catch {
+      // } catch {
+      } catch (error) {
         reportDiagnostic("window_error");
+        // 2026-12-10：暂存失败时让用户选择继续编辑或关闭窗口。
+        const detail = error instanceof Error ? error.message : String(error);
+        if (window.confirm(`有内容未能保存。${detail}\n确定关闭窗口？`)) await appWindow.destroy();
       } finally {
         closing = false;
       }
@@ -228,7 +244,10 @@ export function App() {
   const speakingTopic = path === "/speaking" ? new URLSearchParams(location.search).get("topic") : undefined;
   // 2026-11-21：切换写作题时回到页面顶部，切换作答与范文时保留当前题。
   const writingQuestion = path === "/writing-practice" ? new URLSearchParams(location.search).get("question") : undefined;
-  const topicPage = listeningSection || speakingTopic || writingQuestion;
+  // const topicPage = listeningSection || speakingTopic || writingQuestion;
+  // 2026-12-11：进入或离开人物素材页时，从正文顶部开始。
+  const extensivePerson = path === "/extensive-listening" ? new URLSearchParams(location.search).get("person") : undefined;
+  const topicPage = listeningSection || speakingTopic || writingQuestion || extensivePerson;
   // 2026-11-29：旧成就及统计链接仍定位到总览。
   const studyView = path === "/achievements" || path === "/statistics";
   const activePath = reading ? "/library" : studyView ? "/" : path;
@@ -242,6 +261,8 @@ export function App() {
   const [collapsed, setCollapsed] = useState(readSidebarPreference);
   // 2026-12-08：会话树的文件按钮通过全局浮窗创建对话。
   const [newAssistantSession, setNewAssistantSession] = useState<{ folderId: number | null }>();
+  // 2026-12-10：以模块正文的可见高度计算助手浮窗的默认高度。
+  const mainContent = useRef<HTMLElement>(null);
   const toggleLabel = collapsed ? "展开侧边栏" : "收起侧边栏";
   const preview = !desktopAvailable();
   // 2026-11-19：让桌面诊断覆盖 React 事件和未处理的异步异常。
@@ -320,7 +341,9 @@ export function App() {
     {/* 2026-11-20：窗口按钮对齐侧栏品牌行并保持在正文滚动区外。 */}
     {!preview && <WindowControls />}
     {/* 2026-11-19：正文独立滚动，切换页面时从正文顶部开始。 */}
-    <main className="main-content" key={topicPage ? `${location.pathname}:${topicPage}` : location.pathname}>
+    {/* <main className="main-content" key={topicPage ? `${location.pathname}:${topicPage}` : location.pathname}> */}
+    {/* 2026-12-10：切换模块后，助手仍可读取当前正文的可见高度。 */}
+    <main ref={mainContent} className="main-content" key={topicPage ? `${location.pathname}:${topicPage}` : location.pathname}>
       {/* 2026-11-23：后台词条删除失败时提示，正常删除无需弹窗。 */}
       {removalError && <div className="notice danger table-actions" role="alert">
         {removalError}<button type="button" className="text-button" onClick={vocabularyRemovals.dismissError}>关闭提示</button>
@@ -361,6 +384,13 @@ export function App() {
           </section>} /> */}
           {/* 2026-12-03：原侧栏入口进入发音训练大厅及课内练习。 */}
           <Route path="pronunciation" element={<Pronunciation />} />
+          {/* 2026-12-10：泛听磨耳入口进入独立页面，素材接入前显示空状态。 */}
+          {/* <Route path="extensive-listening" element={<>
+            <header className="page-heading"><h1>泛听磨耳</h1></header>
+            <section className="card empty"><p>暂无泛听素材。</p></section>
+          </>} /> */}
+          {/* 2026-12-11：泛听首页改为人物卡片，点击浏览本机素材。 */}
+          <Route path="extensive-listening" element={<ExtensiveListening />} />
           {/* 2026-12-02：打字练习先占位，后续接入作文词汇和精听。 */}
           {/* <Route path="typing" element={<section className="card empty">
             <Keyboard size={24} aria-hidden="true" /><p>暂无打字练习。</p>
@@ -392,6 +422,8 @@ export function App() {
     {/* 2026-12-08：切换练习页面时保留助手和当前对话。 */}
     {/* {!preview && <AssistantOverlay />} */}
     {/* 2026-12-08：全局浮窗接收会话模块的新建请求。 */}
-    {!preview && <AssistantOverlay newSessionRequest={newAssistantSession} />}
+    {/* {!preview && <AssistantOverlay newSessionRequest={newAssistantSession} />} */}
+    {/* 2026-12-10：助手停靠在正文右侧，组件在模块切换时继续保留。 */}
+    {!preview && <AssistantOverlay mainContent={mainContent} newSessionRequest={newAssistantSession} />}
   </div>;
 }

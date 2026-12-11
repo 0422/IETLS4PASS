@@ -1,3 +1,4 @@
+// 2027-01-11?????????????????????
 // 2026-12-08：独立会话模块复用备忘录的两级树、行菜单和拖放体验。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // import { ChevronDown, ChevronRight, ChevronsDownUp, FolderPlus, MessageCircle, X } from "lucide-react";
@@ -12,7 +13,9 @@ import {
 } from "../services/desktop";
 import type { AssistantSession, AssistantTurn } from "../services/desktop";
 import { Transcript } from "./Assistant";
-import { NoteTreeMenu } from "./CourseNotes";
+// import { NoteTreeMenu } from "./notes/CourseNotes";
+// 2027-01-11：助手会话与笔记依赖同一通用组件。
+import { ListItemMenu } from "../components/ListItemMenu";
 
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 // 2026-12-08：自建文件夹使用数字 ID，月与日使用各自的 ISO 日期键。
@@ -189,7 +192,7 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
         <span>{item.title}</span>
         <time dateTime={new Date(item.updatedAt * 1000).toISOString()}>{date.format(item.updatedAt * 1000)}</time>
       </button>
-      <NoteTreeMenu title={item.title} busy={busy} onRename={() => {
+      <ListItemMenu listSelector=".course-notes-items" title={item.title} busy={busy} onRename={() => {
         const next = window.prompt("重命名会话", item.title)?.trim();
         if (next && next !== item.title) change.mutate({ kind: "renameSession", sessionId: item.id, title: next });
       }} onDelete={() => {
@@ -261,7 +264,7 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
                 <span>{folder.name}</span>
               </button>
               {/* 2026-12-08：文件夹菜单可直接在当前位置开始会话。 */}
-              <NoteTreeMenu title={folder.name} busy={busy} createLabel="在此新建会话"
+              <ListItemMenu listSelector=".course-notes-items" title={folder.name} busy={busy} createLabel="在此新建会话"
                 onCreate={() => onNewSession(folder.id)} onRename={() => {
                 const next = window.prompt("重命名文件夹", folder.name)?.trim();
                 if (next && next !== folder.name) change.mutate({ kind: "renameFolder", folderId: folder.id, name: next });

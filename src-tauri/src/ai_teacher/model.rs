@@ -1,3 +1,4 @@
+// 2027-01-11?Rust ???????????? Schema ??????
 // 2026-11-28：教师请求使用冻结的 Markdown 及证据范围。各科并行的生成请求沿用既有客户端。
 use super::{contracts::PromptRef, hash, report::MAX_OUTPUT};
 use crate::{llm::{self, TextMessage, TextModel, TextRole}, store::{ai_models,Database,prompts::{self, MAX_PROMPT_BYTES, PromptDocument, TEACHER_REPAIR, TEACHER_SYSTEM,TEACHER_LISTENING}}};
@@ -6,8 +7,8 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 #[cfg(test)]
-pub const CANDIDATE_SCHEMA: &str = include_str!("../../../src/domain/aiTeacher/schemas/candidate.v1.json");
-pub const LISTENING_SCHEMA: &str = include_str!("../../../src/domain/aiTeacher/schemas/listening-candidate.v1.json");
+pub const CANDIDATE_SCHEMA: &str = include_str!("../../../shared/contracts/ai-teacher/schemas/candidate.v1.json");
+pub const LISTENING_SCHEMA: &str = include_str!("../../../shared/contracts/ai-teacher/schemas/listening-candidate.v1.json");
 
 // 2026-11-29：常规教师版直接读取启用的连接。预览与用户确认控制真实发送。
 pub fn provider(db:&Database)->Result<Box<dyn Provider>,String>{

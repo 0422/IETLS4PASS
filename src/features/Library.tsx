@@ -81,7 +81,9 @@ export function Library() {
     <div className="card table-scroll">
       <table>
         {/* 2026-11-23：成绩列按时间显示最近一次提交，点击可查看该篇各次得分。 */}
-        <thead><tr><th>篇目</th><th>分篇</th><th>频率</th><th>进度</th><th>得分</th><th>操作</th></tr></thead>
+        {/* <thead><tr><th>篇目</th><th>分篇</th><th>频率</th><th>进度</th><th>得分</th><th>操作</th></tr></thead> */}
+        {/* 2026-12-09：操作列按四科题库共用的方式对齐。 */}
+        <thead><tr><th>篇目</th><th>分篇</th><th>频率</th><th>进度</th><th>得分</th><th className="catalog-action-heading">操作</th></tr></thead>
         <tbody>{visible.map((entry) => {
           const route = `/reading/${encodeURIComponent(bankId)}/${encodeURIComponent(entry.examId)}`;
           const plan = lookup(entry.examId);
@@ -89,6 +91,11 @@ export function Library() {
           const attempts = attempted.get(entry.examId);
           const latest = attempts?.[0];
           const score = latest && usableScore(latest) ? `${latest.points} / ${latest.possible}` : "—";
+          // 2026-12-09：明确区分纯资料、桌面草稿和可开始作答的篇目。
+          const isPdf = local?.kind === "pdf";
+          const resuming = !isPdf && inProgress.has(entry.examId);
+          const actionLabel = isPdf ? "查看资料" : resuming ? "继续作答" : "开始作答";
+          const replayLabel = due(entry.examId) ? "回放 · 已到期" : "回放";
           return <tr key={entry.examId}>
             <td><Link className="exam-link" to={route}><BookOpen size={17} /><span>{entry.title}</span></Link></td>
             <td><span className="category">{entry.category}</span></td>
@@ -99,11 +106,22 @@ export function Library() {
                 setScoreExam({ id: entry.examId, title: entry.title });
                 scoreDialog.current?.showModal();
               }}>{score}</button> : score}</td>
-            <td><div className="table-actions">
+            {/* <td><div className="table-actions">
               <Link to={route}>{local?.kind === "pdf" ? "查看资料" : inProgress.has(entry.examId) ? "继续" : "练习"}</Link>
               {local?.kind !== "pdf" && <Link to={`${route}?mode=study`}>背题</Link>}
               {plan && <Link to={`${route}?mode=replay&record=${encodeURIComponent(plan.recordId)}`}
                 title={`下次复习 ${dateText(plan.nextReview)}`}>{due(entry.examId) ? "回放 · 已到期" : "回放"}</Link>}
+            </div></td> */}
+            {/* 2026-12-09：把作答或资料入口放在首位，背题与回放使用轻量操作样式。 */}
+            <td><div className="catalog-row-actions">
+              <Link className="catalog-action catalog-action-main" data-resuming={resuming || undefined} to={route}
+                aria-label={`${actionLabel}：${entry.title}`}>{actionLabel}</Link>
+              {!isPdf && <Link className="catalog-action" to={`${route}?mode=study`}
+                aria-label={`背题：${entry.title}`}>背题</Link>}
+              {plan && <Link className="catalog-action" to={`${route}?mode=replay&record=${encodeURIComponent(plan.recordId)}`}
+                title={`下次复习 ${dateText(plan.nextReview)}`} aria-label={`${replayLabel}：${entry.title}`}>
+                {replayLabel}
+              </Link>}
             </div></td>
           </tr>;
         })}</tbody>

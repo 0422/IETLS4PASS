@@ -64,7 +64,7 @@ pub(super) fn markdown_directory(_app: &AppHandle, folder: &str, create: bool) -
         return Ok(canonical);
     }
     // 2026-11-23：默认资源目录与系统设置展示路径使用同一个解析结果。
-    let default = super::resources::default_directory(_app, folder)?;
+    /* let default = super::resources::default_directory(_app, folder)?;
     let base = default.parent().and_then(Path::parent).ok_or("找不到 Markdown 根目录。")?;
     if create {
         fs::create_dir_all(&base).map_err(message)?;
@@ -72,21 +72,47 @@ pub(super) fn markdown_directory(_app: &AppHandle, folder: &str, create: bool) -
     let base = match fs::canonicalize(&base) {
         Ok(base) => base,
         // 2026-11-22：统一处理两种 Markdown 目录尚未创建的情况。
-        Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(base.join("data").join(folder)),
+        Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(base.join("banks").join(folder)),
         Err(error) => return Err(message(error)),
     };
     // 2026-11-21：逐级确认目录布局后再创建文件，防止链接目录将保存操作指向其他位置。
     let mut dir = base.clone();
     // 2026-11-22：按业务目录逐级校验本机路径。
-    for name in ["data", folder] {
+    for name in ["banks", folder] {
         dir.push(name);
         match fs::canonicalize(&dir) {
             Ok(path) if path == dir && path.is_dir() => {},
             // 2026-11-22：错误反馈指向具体的 Markdown 目录。
-            Ok(_) => return Err(format!("Markdown 目录 data/{folder} 不可用。")),
+            Ok(_) => return Err(format!("Markdown 目录 banks/{folder} 不可用。")),
             Err(error) if error.kind() == ErrorKind::NotFound && create => fs::create_dir(&dir).map_err(message)?,
             // 2026-11-22：只读路径查询不要求预先存在。
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(base.join("data").join(folder)),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(base.join("banks").join(folder)),
+            Err(error) => return Err(message(error)),
+        }
+    }
+    Ok(dir) */
+    // 2027-01-11：解析一次有效文档路径，逐级验证目录并供读取、创建和保存共用。
+    let (base, relative) = super::resources::markdown_location(_app, folder)?;
+    if create { fs::create_dir_all(&base).map_err(message)?; }
+    let mut dir = match fs::canonicalize(&base) {
+        Ok(path) => path,
+        Err(error) if error.kind() == ErrorKind::NotFound && !create => return Ok(base.join(relative)),
+        Err(error) => return Err(message(error)),
+    };
+    let expected = dir.join(&relative);
+    for name in relative.iter() {
+        dir.push(name);
+        match fs::canonicalize(&dir) {
+            Ok(path) if path == dir && path.is_dir() => {},
+            Ok(_) => return Err(format!("Markdown 目录 {} 不可用。", relative.display())),
+            Err(error) if error.kind() == ErrorKind::NotFound && create => match fs::create_dir(&dir) {
+                Ok(()) => {},
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    if fs::canonicalize(&dir).map_err(message)? != dir || !dir.is_dir() { return Err("Markdown 目录已变化。".into()); }
+                },
+                Err(error) => return Err(message(error)),
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(expected),
             Err(error) => return Err(message(error)),
         }
     }
@@ -148,7 +174,9 @@ pub(super) fn revision(content: &str) -> String {
 // }
 
 // 2026-12-07：文件夹沿用 Windows 文件名规则，并限制为单个目录名。
-fn valid_folder_name(name: &str) -> bool {
+// fn valid_folder_name(name: &str) -> bool {
+// 2026-12-11：泛听人物目录复用普通文件夹名称校验。
+pub(super) fn valid_folder_name(name: &str) -> bool {
     note_title(&format!("{name}.md")).is_some()
 }
 

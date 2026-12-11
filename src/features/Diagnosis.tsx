@@ -1,3 +1,4 @@
+// 2027-01-11?????????????????????
 // 2026-11-29：学习诊断按场景筛选听力分析，并在表格下方生成场景总体分析。
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,7 +8,7 @@ import { listeningScenes } from "../domain/listening";
 import type { ListeningScene } from "../domain/listening";
 import { desktop, desktopAvailable, errorText } from "../services/desktop";
 import { useFolderBankSync } from "../services/folderBanks";
-import { NoteMarkdown } from "./NoteMarkdown";
+import { NoteMarkdown } from "../components/NoteMarkdown";
 import { ListeningReportInline } from "./aiTeacher/ListeningTeacher";
 import type { ListeningReportData } from "./aiTeacher/ListeningTeacher";
 import type { ListeningDiagnosisEntry } from "./aiTeacher/useListeningDiagnosis";

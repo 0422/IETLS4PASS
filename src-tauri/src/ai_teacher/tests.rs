@@ -399,6 +399,9 @@ fn prompt_store_edits_bind_new_tasks_and_preserve_running_and_saved_versions() {
     for id in [prompts::TEACHER_SYSTEM,prompts::TEACHER_REPAIR,"speaking-examiner.md"] {
         assert!(list.as_array().unwrap().iter().any(|entry|entry["id"]==id));
     }
+    // 2026-12-10：已注册文档保持原标识，同时在列表中返回实际用途目录。
+    assert!(list.as_array().unwrap().iter().any(|entry| entry["id"] == prompts::TEACHER_SYSTEM && entry["folder"] == "AI 教师通用"));
+    assert!(fixture.path().join("口语").join("speaking-examiner.md").is_file());
     let before=prompts::teacher_templates_at(fixture.path()).unwrap();
     let expected=before[0].revision.clone();
     let modified=format!("{}\n Local edition A",before[0].content);
@@ -448,7 +451,9 @@ fn prompt_store_edits_bind_new_tasks_and_preserve_running_and_saved_versions() {
     let current=prompts::teacher_templates_at(fixture.path()).unwrap();
     prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,"missing variable",&current[0].revision).unwrap();
     assert!(model::assemble_teacher_prompts(prompts::teacher_templates_at(fixture.path()).unwrap()).is_err());
-    fs::remove_file(fixture.path().join(prompts::TEACHER_REPAIR)).unwrap();
+    // fs::remove_file(fixture.path().join(prompts::TEACHER_REPAIR)).unwrap();
+    // 2026-12-10：从老师通用目录移走模板时，任务仍应报告缺失。
+    fs::remove_file(fixture.path().join("AI 教师通用").join(prompts::TEACHER_REPAIR)).unwrap();
     assert!(prompts::teacher_templates_at(fixture.path()).is_err());
 }
 
@@ -752,7 +757,9 @@ fn listening_prompt_bootstraps_before_settings_and_reports_later_missing_files()
     prompts::initialize_teacher_entries(fixture.path()).unwrap();
     let loaded=prompts::listening_templates_at(fixture.path()).unwrap();
     assert_eq!(loaded[2].content,"local edition");
-    fs::remove_file(fixture.path().join(prompts::TEACHER_SYSTEM)).unwrap();
+    // fs::remove_file(fixture.path().join(prompts::TEACHER_SYSTEM)).unwrap();
+    // 2026-12-10：新增模板按组创建，原有根目录的本地听力模板继续读取。
+    fs::remove_file(fixture.path().join("AI 教师通用").join(prompts::TEACHER_SYSTEM)).unwrap();
     prompts::initialize_teacher_entries(fixture.path()).unwrap();
     assert!(matches!(prompts::listening_templates_at(fixture.path()),Err(error) if error.contains(prompts::TEACHER_SYSTEM)));
 }

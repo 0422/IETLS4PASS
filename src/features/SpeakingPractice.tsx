@@ -1,9 +1,12 @@
+// 2027-01-11?????????????????????
 // 2026-11-21：口语真题详情按分 Part 的阶段、轮数和时间运行语音问答。
 // 2026-11-21：考官音色偏好沿用工作区设置存储。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-11-21：语音气泡负责播放图标，练习页保留麦克风图标。
 import { Mic } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+// import { useEffect, useRef, useState } from "react";
+// 2026-12-09：为分析开关与实际侧栏建立关联。
+import { useEffect, useId, useRef, useState } from "react";
 import { speakingTopicId } from "../domain/speaking";
 import type { SpeakingTopic } from "../domain/speaking";
 // 2026-11-21：本机合成与考官音色选择使用统一标识。
@@ -22,7 +25,7 @@ import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
 // 2026-12-08：助手读取口语话题、文字作答和同场分析。
 import { assistantText, useAssistantPageContext } from "../services/assistantContext";
 // 2026-11-29：AI 分析的 Markdown 结果在右侧面板中显示。
-import { NoteMarkdown } from "./NoteMarkdown";
+import { NoteMarkdown } from "../components/NoteMarkdown";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
 import type { Document } from "../services/desktop";
 // 2026-11-21：考官问题交给后台 Kokoro 合成。
@@ -32,8 +35,8 @@ import { formatClock } from "./reading/usePracticeClock";
 import { SpeakingMessages, useSpeakingPlayback } from "./SpeakingMessages";
 // 2026-12-08：发送语音后预取本机评估，弹窗复用同一条请求。
 import { speakingPronunciationQuery } from "./SpeakingPronunciationDialog";
-import { useSpeakingRecorder } from "./useSpeakingRecorder";
-import type { SpeakingAudio } from "./useSpeakingRecorder";
+import { useAudioRecorder } from "../hooks/useAudioRecorder";
+import type { RecordedAudio } from "../hooks/useAudioRecorder";
 
 const sessionsKey = documentsKey("speaking-sessions");
 // 2026-11-29：口语分析独立于会话保存，重新分析只覆盖同一次练习的结果。
@@ -93,6 +96,8 @@ function firstQuestion(content: string) {
 }
 
 export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
+  // 2026-12-09：使用稳定标识连接侧栏和它的展开按钮。
+  const analysisPanelId = useId();
   const enabled = desktopAvailable();
   const cache = useQueryClient();
   const records = useQuery({ queryKey: sessionsKey, queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled });
@@ -415,7 +420,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     void run("正在处理回答…", () => submit(session, input, voiceReview ? "voice" : "text", voiceReview));
   }
 
-  function sendAudio(audio: SpeakingAudio) {
+  function sendAudio(audio: RecordedAudio) {
     if (!session || !isAnswerPhase || replyNeeded || session.runningSince === null) return;
     // 2026-11-21：用松手时间暂停计时，留待试听、编辑和确认，不在这里提交。
     void run("正在转写录音…", async () => {
@@ -444,7 +449,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     });
   }
 
-  const recorder = useSpeakingRecorder(sendAudio, setError);
+  const recorder = useAudioRecorder(sendAudio, setError);
   const finished = session?.phase === "finished";
 
   // 2026-11-21：新练习和恢复中的练习共享自动连接，关麦时清理归属。
@@ -623,16 +628,25 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
         </select>}
         {/* 2026-11-21：自动连接期间只提示状态，取消单独的麦克风按钮。 */}
         {recorder.microphone === "opening" && <span className="muted" role="status">正在连接麦克风…</span>}
-        {/* 2026-11-21：在开始按钮左侧选择下一场使用的考官音色和计时模式。 */}
-        {(!session || finished) && <>
-          {/* 2026-11-29：Part 1 不计时，不再显示计时模式。 */}
-          {topic.part !== 1 && <select aria-label="练习计时模式" value={mode} disabled={Boolean(operation)} onChange={(event) => {
+      </div>
+      {/* 2026-11-21：在开始按钮左侧选择下一场使用的考官音色和计时模式。 */}
+      {/* {(!session || finished) && <> */}
+      {/* 2026-12-09：开练前把计时、音色和开始按钮集中到一个区域。 */}
+      {(!session || finished) && <div className="speaking-setup" role="group" aria-label="开练设置">
+        {/* 2026-11-29：Part 1 不计时，不再显示计时模式。 */}
+        {/* {topic.part !== 1 && <select aria-label="练习计时模式" value={mode} disabled={Boolean(operation)} onChange={(event) => { */}
+        {topic.part !== 1 && <label>计时模式
+          <select aria-label="练习计时模式" value={mode} disabled={Boolean(operation)} onChange={(event) => {
             const next = event.currentTarget.value;
             if (next === "timed" || next === "practice") setMode(next);
           }}>
             <option value="timed">严格计时</option>
             <option value="practice">练习模式</option>
-          </select>}
+          </select>
+          {/* </select>} */}
+        </label>}
+        {/* 2026-12-09：给音色选项加上可见标签，便于在开练前调整。 */}
+        <label>考官音色
           <select aria-label="考官音色" value={nextVoice} disabled={!enabled || voicePreference.isPending || voiceChange.isPending || Boolean(operation)}
             onChange={(event) => {
               const voice = event.currentTarget.value;
@@ -640,20 +654,29 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
             }}>
             {Object.entries(examinerVoices).map(([voice, name]) => <option key={voice} value={voice}>{name}</option>)}
           </select>
-          <button className="button primary" type="button"
-            disabled={!enabled || records.isPending || voicePreference.isPending || voiceChange.isPending || Boolean(records.error || operation)} onClick={begin}>
-            {finished ? "再练一轮" : topic.part === 1 ? "开始练习" : mode === "timed" ? "开始计时" : "开始练习"}
-          </button>
-        </>}
-      </div>
+        </label>
+        <button className="button primary" type="button"
+          disabled={!enabled || records.isPending || voicePreference.isPending || voiceChange.isPending || Boolean(records.error || operation)} onClick={begin}>
+          {finished ? "再练一轮" : topic.part === 1 ? "开始练习" : mode === "timed" ? "开始计时" : "开始练习"}
+        </button>
+        {/* </>} */}
+      </div>}
       {/* 2026-11-29：结束练习右侧是 AI 分析入口，点击后展开右侧分析栏。 */}
-      <div className="speaking-toolbar-end">
-        {session && !finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>}
-        <button className="button secondary speaking-analysis-toggle" type="button" aria-expanded={detail}
-          disabled={!session || !answered}
-          title={!session ? "开始练习后可分析本次对话" : answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
-          onClick={() => session && toggleAnalysis(session)}>AI 分析</button>
-      </div>
+      {/* <div className="speaking-toolbar-end"> */}
+      {/* 2026-12-09：会话开始后才展示结束和分析工具，录音和发送继续留在答复区。 */}
+      {session && <div className="speaking-toolbar-end" role="group" aria-label="会话操作">
+        {/* {session && !finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>} */}
+        {!finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>}
+        {/* <button className="button secondary speaking-analysis-toggle" type="button" aria-expanded={detail} */}
+        <button className="button secondary practice-pane-toggle" type="button" aria-expanded={detail}
+          // disabled={!session || !answered}
+          // title={!session ? "开始练习后可分析本次对话" : answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
+          // onClick={() => session && toggleAnalysis(session)}>AI 分析</button>
+          aria-controls={detail ? analysisPanelId : undefined} disabled={!answered}
+          title={answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
+          onClick={() => toggleAnalysis(session)}>AI 分析</button>
+        {/* </div> */}
+      </div>}
     </header>
     {messageText && <p className="notice danger" role="alert">{messageText}</p>}
     {/* 2026-11-29：题目内容块始终展开，题卡和参考问题不再折叠。 */}
@@ -749,7 +772,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
           {!voiceInput && models.isSuccess && <p className="muted">按住说话使用 DeepSeek 官方连接，当前可输入文字。</p>}
         </form>}
       </div>
-      {session && detail && <aside className="speaking-detail" aria-label="AI 分析">
+      {/* {session && detail && <aside className="speaking-detail" aria-label="AI 分析"> */}
+      {/* 2026-12-09：为分析侧栏提供展开按钮引用的标识。 */}
+      {session && detail && <aside className="speaking-detail" id={analysisPanelId} aria-label="AI 分析">
         <div className="speaking-detail-head">
           <h2>AI 分析</h2>
           <button className="text-button" type="button" onClick={() => setDetail(false)}>收起</button>

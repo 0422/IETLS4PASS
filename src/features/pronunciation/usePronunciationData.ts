@@ -8,9 +8,14 @@ const attemptsKey = ["pronunciation", "attempts"] as const;
 export function usePronunciationSettings() {
   const cache = useQueryClient();
   const query = useQuery({ queryKey: settingsKey, queryFn: pronunciationDesktop.settings, enabled: desktopAvailable() });
+  // 2026-12-10：模型选项共用运行环境状态，回到页面时重新检查。
+  const runtime = useQuery({ queryKey: ["pronunciation", "runtime"], queryFn: pronunciationDesktop.runtimeAvailable,
+    enabled: desktopAvailable(), refetchOnMount: "always" });
   const update = (data: AssessmentSettings) => cache.setQueryData(settingsKey, data);
   const current = query.data?.models.find((model) => model.enabled && model.id === query.data?.selectedId);
-  return { ...query, update, current };
+  // return { ...query, update, current };
+  // 2026-12-10：供大厅、设置页与作答页区分当前评估是否可用。
+  return { ...query, update, current, runtime };
 }
 
 export function usePronunciationAttempts() {

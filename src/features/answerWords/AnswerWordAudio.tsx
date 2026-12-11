@@ -6,7 +6,9 @@ import { desktopAvailable, errorText } from "../../services/desktop";
 import { resourceFile } from "../../services/resourceDirectories";
 import { Pagination } from "../Pagination";
 import { useFitRows } from "../useFitRows";
-import { ANSWER_WORDS_HINT, ANSWER_WORDS_MISSING, useAnswerWordChapters } from "./useAnswerWordBank";
+// import { ANSWER_WORDS_HINT, ANSWER_WORDS_MISSING, useAnswerWordChapters } from "./useAnswerWordBank";
+// 2027-01-11：录音缺失时保留章节清单，并可重试同一条音轨。
+import { ANSWER_WORD_AUDIO_ERROR, ANSWER_WORDS_HINT, ANSWER_WORDS_MISSING, useAnswerWordChapters } from "./useAnswerWordBank";
 
 function clock(seconds: number) {
   const value = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds)) : 0;
@@ -118,7 +120,8 @@ export function AnswerWordAudio() {
           onPlay={({ currentTarget }) => sync(currentTarget)}
           onPause={({ currentTarget }) => sync(currentTarget)}
           onEnded={({ currentTarget }) => sync(currentTarget)}
-          onError={() => setProblem("暂时无法播放这段音频。")} />
+          // onError={() => setProblem("暂时无法播放这段音频。")} />
+          onError={() => setProblem(ANSWER_WORD_AUDIO_ERROR)} />
         <div className="listening-track">
           <button type="button" className="listening-play-toggle" aria-label={track.playing ? "暂停播放" : "播放"}
             title={track.playing ? "暂停播放" : "播放"} onClick={() => choose(index)}>
@@ -143,7 +146,10 @@ export function AnswerWordAudio() {
         </div>
       </div>
     </div>
-    {problem && <p className="notice danger" role="alert">{problem}</p>}
+    {/* {problem && <p className="notice danger" role="alert">{problem}</p>} */}
+    {/* 2027-01-11：用户补齐当前录音后可以直接重载。 */}
+    {problem && <p className="notice danger" role="alert">{problem} <button className="text-button" type="button"
+      onClick={() => { setProblem(""); player.current?.load(); }}>重新加载音频</button></p>}
     <div className="card answer-word-card">
       <div className="answer-word-list" ref={fit.ref}>
         <table className="answer-word-tracks">

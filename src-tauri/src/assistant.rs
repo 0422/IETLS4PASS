@@ -213,10 +213,54 @@ fn recent_turns(db: &Database, session_id: &str) -> Result<Vec<Turn>> {
 }
 
 fn parse_reply(content: &str) -> Result<Reply> {
-    let raw = content.trim();
-    let json = raw.strip_prefix("```json").or_else(|| raw.strip_prefix("```"))
-        .and_then(|rest| rest.strip_suffix("```")).unwrap_or(raw).trim();
-    serde_json::from_str(json).map_err(|_| "助手回复格式无效，请重试。".into())
+    // let raw = content.trim();
+    // let json = raw.strip_prefix("```json").or_else(|| raw.strip_prefix("```"))
+    //     .and_then(|rest| rest.strip_suffix("```")).unwrap_or(raw).trim();
+    // serde_json::from_str(json).map_err(|_| "助手回复格式无效，请重试。".into())
+    // 2026-12-10：兼容模型返回的普通 Markdown 和带额外字段的对话回复，操作只接受严格协议。
+    let raw = content.trim().trim_start_matches('\u{feff}').trim();
+    if raw.is_empty() { return Err("助手未返回有效内容，请重试。".into()); }
+    let fenced = raw.strip_prefix("```").and_then(|rest| rest.strip_suffix("```"));
+    let candidate = fenced.map_or(raw, |body| {
+        if let Some((language, payload)) = body.split_once('\n') {
+            if language.trim().eq_ignore_ascii_case("json") { return payload.trim(); }
+        }
+        body.strip_prefix("json").unwrap_or(body).trim()
+    });
+    if let Ok(reply) = serde_json::from_str::<Reply>(candidate) { return Ok(reply); }
+
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(candidate) {
+        if matches!(value["type"].as_str(), Some("append" | "create" | "list" | "previous_attempt")) {
+            return Err("助手返回的操作格式无效，请重试。".into());
+        }
+        if let Some(text) = value.as_str().or_else(|| value["text"].as_str()).filter(|text| !text.trim().is_empty()) {
+            return Ok(Reply::Reply { text: text.to_owned() });
+        }
+    }
+    Ok(Reply::Reply { text: raw.to_owned() })
+}
+
+// 2026-12-10：覆盖写作 Markdown 回复与备忘录操作之间的解析边界。
+#[cfg(test)]
+mod reply_tests {
+    use super::{parse_reply, Reply};
+
+    #[test]
+    fn accepts_markdown_and_reply_objects_with_extra_fields() {
+        let markdown = "**概述**\n\n按年份比较各收入组。";
+        assert!(matches!(parse_reply(markdown).unwrap(), Reply::Reply { text } if text == markdown));
+        let fenced = "```JSON\n{\"type\":\"reply\",\"text\":\"先写概述。\",\"extra\":true}\n```";
+        assert!(matches!(parse_reply(fenced).unwrap(), Reply::Reply { text } if text == "先写概述。"));
+    }
+
+    #[test]
+    fn parses_note_actions_only_when_the_entire_reply_matches_the_protocol() {
+        let action = r#"{"type":"append","title":"笔记","folder":null,"text":"正文","verbatim":true}"#;
+        assert!(matches!(parse_reply(action).unwrap(), Reply::Append { .. }));
+        let example = format!("下面是示例：\n```json\n{action}\n```");
+        assert!(matches!(parse_reply(&example).unwrap(), Reply::Reply { .. }));
+        assert!(parse_reply(r#"{"type":"append","text":"正文"}"#).is_err());
+    }
 }
 
 // 2026-12-08：追加和新建共用待写正文校验。
@@ -237,6 +281,11 @@ fn validate_text(text: &str, verbatim: bool, user_text: &str, recent: &[Turn],
     Ok(())
 }
 
+// 2026-12-10：授权页面资料时锁定用户看到的模型连接与地址。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageDestination { id: i64, base_url: String, model: String }
+
 #[tauri::command]
 pub async fn send_assistant_message(
     app: AppHandle, db: State<'_, Database>, notes: State<'_, CourseNotes>,
@@ -249,6 +298,8 @@ pub async fn send_assistant_message(
     initial_folder_id: Option<i64>,
     // 2026-12-08：未勾选共享或页面无数据时保持原有对话入口。
     page_context: Option<page_context::PageContext>,
+    // 2026-12-10：页面资料只能送往本轮授权的目的地。
+    page_destination: Option<PageDestination>,
 ) -> Result<Turn> {
     if Uuid::parse_str(&session_id).is_err() || Uuid::parse_str(&request_id).is_err()
         || user_text.trim().is_empty() || user_text.chars().count() > 4000 {
@@ -261,6 +312,12 @@ pub async fn send_assistant_message(
         }
     }
     let recent = recent_turns(db.inner(), &session_id)?;
+    // 2026-12-10：连接、地址或模型变更时要求重新选择本轮页面资料。
+    let profile = crate::store::ai_models::load_text_model(db.inner(), None)?;
+    if page_context.is_some() && !page_destination.as_ref().is_some_and(|destination|
+        destination.id == profile.connection_id && destination.base_url == profile.base_url && destination.model == profile.model) {
+        return Err("页面资料的接收模型已变化，请重新选择本轮要附带的资料。".into());
+    }
     // let mut messages = vec![TextMessage { role: TextRole::System, content: PROMPT.into() }];
     // 2026-12-08：在模型调用前获取本机 Prompt 快照。
     // let prompt = prompts::compose(&app, prompt_files.inner(), [ASSISTANT_PROMPT], &BTreeMap::new())?;
@@ -296,7 +353,9 @@ pub async fn send_assistant_message(
     let content = page_message.as_ref().map_or_else(|| user_text.clone(),
         |page| format!("{page}\n\n用户本轮消息：\n{user_text}"));
     messages.push(TextMessage { role: TextRole::User, content });
-    let completion = llm::generate_text(db.inner(), &messages).await?;
+    // let completion = llm::generate_text(db.inner(), &messages).await?;
+    // 2026-12-10：发送到本轮校验通过的模型连接。
+    let completion = llm::generate_text(&profile, &messages).await?;
     if completion.finish_reason.as_deref() == Some("length") {
         return Err("助手回复达到长度上限，请缩短请求后重试。".into());
     }
@@ -315,7 +374,9 @@ pub async fn send_assistant_message(
             previous = page.previous(db.inner())?;
             let prior_text = serde_json::to_string(&previous).map_err(|error| error.to_string())?;
             message.content = format!("{page_text}\n\n上一条同题作答（资料）：\n{prior_text}\n\n用户本轮消息：\n{user_text}");
-            let completion = llm::generate_text(db.inner(), &messages).await?;
+            // let completion = llm::generate_text(db.inner(), &messages).await?;
+            // 2026-12-10：补充历史请求继续使用本轮确认的接收模型。
+            let completion = llm::generate_text(&profile, &messages).await?;
             if completion.finish_reason.as_deref() == Some("length") {
                 return Err("助手回复达到长度上限，请缩短请求后重试。".into());
             }
@@ -532,6 +593,11 @@ pub fn create_assistant_note(
 // 2026-12-08：检查点同时绑定写入位置和版本，重复提交时复用已记录结果。
 fn write_checkpoint(db: &Database, request_id: &str, note_id: &str, next: Option<AppendCheckpoint>) -> Result<Option<AppendCheckpoint>> {
     let connection = db.lock()?;
+    // 2026-12-10：移机后的备份保留写入状态，原机路径缺失时请先人工核对笔记。
+    let detached: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM assistant_turns
+        WHERE id = ?1 AND target_id IS NOT NULL AND target_path IS NULL)", [request_id], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    if detached { return Err("这条备份消息包含未完成的笔记写入，请先核对笔记后重新发起写入。".into()); }
     if let Some(next) = next {
         connection.execute(
             "UPDATE assistant_turns SET target_id = ?1, target_path = ?2, before_revision = ?3, after_revision = ?4

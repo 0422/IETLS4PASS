@@ -33,7 +33,9 @@ export interface PronunciationCourse {
   symbol: string;
   groups: { title: string; exerciseIds: string[] }[];
 }
-export type ProviderId = "speechace" | "calliphon" | "gop" | "continuous" | "remote" | "local";
+// export type ProviderId = "speechace" | "calliphon" | "gop" | "continuous" | "remote" | "local";
+// 2026-12-10：Pronunciada 与已配置的服务一起出现在模型选择中。
+export type ProviderId = "speechace" | "calliphon" | "gop" | "continuous" | "remote" | "local" | "pronunciada";
 export interface AssessmentModel {
   id: string;
   name: string;
@@ -72,7 +74,11 @@ export interface AssessmentFinding {
   evidence?: AssessmentEvidence[];
   suggestion?: string;
 }
-export interface AssessmentScore { text: string; score: number; interval?: AudioInterval; confidence?: number }
+// export interface AssessmentScore { text: string; score: number; interval?: AudioInterval; confidence?: number }
+// 2026-12-10：本机引擎缺少有效时间区间时仍可展示分数。
+export interface AssessmentScore { text: string; score: number; interval?: AudioInterval | null; confidence?: number }
+// 2026-12-10：单词重音使用匹配概率，保留独立字段供练习结果和历史展示。
+export interface WordStressAssessment { text: string; probability: number; interval?: AudioInterval | null }
 export interface AssessmentResult {
   requestId: string;
   assessedAt: string;
@@ -82,6 +88,8 @@ export interface AssessmentResult {
   words?: AssessmentScore[];
   syllables?: AssessmentScore[];
   phonemes?: AssessmentScore[];
+  // 2026-12-10：只有本机模型返回有效重音数据时才展示。
+  wordStress?: WordStressAssessment[];
   findings: AssessmentFinding[];
   evidence?: AssessmentEvidence[];
 }

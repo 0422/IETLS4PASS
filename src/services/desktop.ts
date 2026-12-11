@@ -45,7 +45,21 @@ export type Collection = "drafts" | "vocabulary" | "settings" | "banks" | "liste
 
 // 2026-11-23：本机的资源目录与可导出的练习记录分别管理。
 // 2026-12-01：9988 答案词与阅读、词汇共用资源目录管理。
-export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writing" | "vocabulary" | "answer-words" | "notes" | "prompts" | "kokoro";
+// export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writing" | "vocabulary" | "answer-words" | "notes" | "prompts" | "kokoro";
+// 2026-12-11：泛听素材使用独立的本机资源目录。
+// export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writing" | "vocabulary" | "answer-words" | "notes" | "prompts" | "kokoro" | "extensive-listening";
+// 2027-01-11：听力和答案词的音频目录各自绑定，题库继续使用原类型。
+export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writing" | "vocabulary" | "answer-words" | "notes" | "prompts" | "kokoro" | "extensive-listening"
+  | "listening-audio" | "answer-words-audio";
+export interface ExtensiveListeningPerson {
+  name: string;
+  files: { path: string; kind: "audio" | "video" | "transcript" }[];
+  // 2026-12-11：保留人物目录下的完整相对层级，包括空文件夹。
+  folders: string[];
+  // 2026-12-11：只有本机人物文件夹存在时才可选择删除素材。
+  hasFolder: boolean;
+}
+export interface ExtensiveListeningCatalog { directory: string; people: ExtensiveListeningPerson[] }
 export interface ResourceDirectory {
   kind: ResourceDirectoryKind;
   path: string;
@@ -76,12 +90,19 @@ export interface BankScan {
   skipped: number;
   // 2026-11-19：识别目录文件清单或内容变化。
   revision: string;
+  // 2026-12-10：写作目录可按文件修订复用现有解析结果。
+  fileRevisions: Record<string, string>;
 }
 
 // 2026-11-21：课程笔记将文件标识与编辑版本分开返回。
 export interface CourseNoteEntry {
   id: string;
   title: string;
+}
+
+// 2026-12-10：Prompt 条目携带左栏树使用的用途文件夹。
+export interface PromptDocumentEntry extends CourseNoteEntry {
+  folder: string;
 }
 
 // 2026-12-07：备忘录返回文档及其父目录，独立列出空文件夹。
@@ -213,15 +234,26 @@ export interface Backup {
   // 2026-12-02：教师报告与模型配置随备份迁移；模型密钥仍只留本机。
   teacher?: unknown;
   models?: unknown;
+  // 2026-12-10：备份可携带助手会话，完整校验使用版本 2。
+  assistant?: unknown;
+  checksumVersion?: number;
+  // 2026-12-10：备份记录题库逻辑标识，恢复后独立关联本机实际目录。
+  bankSources?: Pick<BankFolder, "id" | "kind" | "title">[];
   // 2026-11-19：新备份带校验，保留第一轮文件的兼容性。
   checksum?: string;
 }
 
 // 2026-11-19：恢复预览由 Rust 在同一套存储规则下计算。
 export type RestoreMode = "merge" | "replace";
+// 2026-12-10：桌面备份用文件选择标识或本机回退点编号定位。
+export type BackupLocation = { kind: "file"; id: string } | { kind: "snapshot"; id: number };
 export interface RestorePreview {
   token: string;
   verified: boolean;
+  // 2026-12-10：显示校验覆盖范围及当前和即将恢复的助手会话数。
+  checksumVersion: number | null;
+  incomingAssistantSessions: number | null;
+  existingAssistantSessions: number;
   incomingRecords: number;
   incomingDocuments: number;
   incomingTeacherAttempts: number;
@@ -237,6 +269,8 @@ export interface RestoreResult {
   addedDocuments: number;
   addedTeacherAttempts: number;
   addedModels: number;
+  // 2026-12-10：使用后端实际恢复的助手会话数。
+  addedAssistantSessions: number;
   rollbackId: number | null;
 }
 export interface BackupEntry {
@@ -266,6 +300,8 @@ function call<T>(command: string, args?: InvokeArgs) {
 
 // 2026-12-03：发音页面和设置页通过同一组桌面服务命令读写数据。
 export const pronunciationDesktop = {
+  // 2026-12-10：选择 Pronunciada 时先检查本机运行环境文件。
+  runtimeAvailable: () => call<boolean>("pronunciada_runtime_available"),
   settings: () => call<import("../domain/pronunciation").AssessmentSettings>("pronunciation_settings"),
   saveModel: (model: import("../domain/pronunciation").AssessmentModel, apiKey: string | null) =>
     call<import("../domain/pronunciation").AssessmentSettings>("save_pronunciation_model", { model, apiKey }),
@@ -277,7 +313,9 @@ export const pronunciationDesktop = {
   saveAttempt: (input: { id: string; exerciseId: string; answer?: number; correct?: boolean; recording?: string }) =>
     call<import("../domain/pronunciation").PronunciationAttempt>("save_pronunciation_attempt", { input }),
   readAudio: (id: string) => call<ArrayBuffer>("read_pronunciation_audio", { id }),
-  assess: (request: { requestId: string; attemptId: string; reference: string; locale: string; ruleIds: string[];
+  // assess: (request: { requestId: string; attemptId: string; reference: string; locale: string; ruleIds: string[];
+  // 2026-12-10：提交时携带选中的模型，后端可检测保存录音期间发生的切换。
+  assess: (request: { requestId: string; attemptId: string; modelId?: string; reference: string; locale: string; ruleIds: string[];
     required: readonly import("../domain/pronunciation").Capability[] }) =>
     call<import("../domain/pronunciation").PronunciationAttempt>("assess_pronunciation", { request }),
   cancel: (id: string) => call<void>("cancel_pronunciation_assessment", { id }),
@@ -305,6 +343,9 @@ export const desktop = {
     call<PracticeRecord>("commit_listening_section", { draftId, record, expected }),
   saveRecord: (record: PracticeRecord, draftId: string | null = null, writer?: WriterRevision, review?: ReviewPlanChange) =>
     call<PracticeRecord>("save_record", { record, draftId, writer: writer ?? null, review: review ?? null }),
+  // 2026-12-10：作文交卷和匹配草稿的删除一起提交。
+  submitWriting: (submission: import("../domain/writing").WritingSubmission, draftIds: string[]) =>
+    call<void>("commit_writing_submission", { submission, draftIds }),
   // 2026-11-19：通过 SQLite 持有阅读草稿写入权，归档和提交时失效。
   openReading: (id: string, writerId: string, seed: PracticeDraft) =>
     call<{ draft: PracticeDraft; recovered: boolean }>("open_reading_draft", { id, writerId, seed }),
@@ -322,6 +363,13 @@ export const desktop = {
   // 2026-11-19：支持预览、覆盖与本地回退点管理。
   previewRestore: (backup: Backup, mode: RestoreMode) => call<RestorePreview>("preview_workspace_restore", { backup, mode }),
   applyRestore: (backup: Backup, mode: RestoreMode, token: string) => call<RestoreResult>("apply_workspace_restore", { backup, mode, token }),
+  // 2026-12-10：大备份在桌面进程内读取或写入，前端只接收预览和操作结果。
+  chooseBackupFile: () => call<string | null>("choose_workspace_backup_file"),
+  previewBackupLocation: (location: BackupLocation, mode: RestoreMode) =>
+    call<RestorePreview>("preview_workspace_backup_location", { location, mode }),
+  applyBackupLocation: (location: BackupLocation, mode: RestoreMode, token: string) =>
+    call<RestoreResult>("apply_workspace_backup_location", { location, mode, token }),
+  exportBackupFile: (id?: number) => call<boolean>("export_workspace_backup_file", { id: id ?? null }),
   backups: () => call<BackupEntry[]>("list_workspace_backups"),
   createBackup: () => call<number>("create_workspace_backup"),
   readBackup: (id: number) => call<Backup>("read_workspace_backup", { id }),
@@ -339,6 +387,13 @@ export const desktop = {
   testAiModel: (id: number) => call<AiModelTest>("test_ai_model", { id }),
   // 2026-11-22：传递文档标识和变量，避免在业务中保存提示词正文。
   generateText: (request: LlmPromptRequest) => call<LlmCompletion>("generate_llm_text", { request }),
+  // 2026-12-10：Task 1 批改返回实际题图方式与 Prompt 版本，供报告校验和追溯。
+  gradeWritingTask1: (request: ReturnType<typeof import("../domain/writingAnalysis").writingTask1Request>) =>
+    call<LlmCompletion & { evidence: import("../domain/writingTask1V2").WritingVisualEvidence;
+      promptRevisions: Record<string, string>; configuredModel: string }>("grade_writing_task1", { request }),
+  // 2026-12-10：原提交和报告版本检查在同一次写入事务中完成。
+  saveWritingTask1Analysis: (value: import("../domain/writing").WritingAnalysis, expectedCreatedAt: string | null) =>
+    call<void>("save_writing_task1_analysis", { document: { collection: "writing-analyses", id: value.id, value }, expectedCreatedAt }),
   // 2026-12-08：助手只通过本机会话和受限追加接口访问备忘录。
   listAssistantSessions: () => call<AssistantSession[]>("list_assistant_sessions"),
   listAssistantTurns: (sessionId: string) => call<AssistantTurn[]>("list_assistant_turns", { sessionId }),
@@ -351,9 +406,13 @@ export const desktop = {
   // sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null) =>
   //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId }),
   // 2026-12-08：当前页面的结构化快照随单轮助手请求提交。
+  // sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null,
+  //   pageContext?: import("./assistantContext").AssistantPageContext) =>
+  //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext }),
+  // 2026-12-10：本轮页面资料随用户确认的模型目的地一起提交。
   sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null,
-    pageContext?: import("./assistantContext").AssistantPageContext) =>
-    call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext }),
+    pageContext?: import("./assistantContext").AssistantPageContext, pageDestination?: Pick<AiModelConnection, "id" | "baseUrl" | "model">) =>
+    call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext, pageDestination }),
   listAssistantFolders: () => call<AssistantFolder[]>("list_assistant_folders"),
   manageAssistantHistory: (action: AssistantHistoryAction) => call<void>("manage_assistant_history", { action }),
   applyAssistantAppend: (sessionId: string, requestId: string, noteId: string) =>
@@ -398,7 +457,9 @@ export const desktop = {
     call<string>("rename_course_note_folder", { folder, name }),
   deleteCourseNoteFolder: (folder: string) => call<void>("delete_course_note_folder", { folder }),
   // 2026-11-22：Prompt 文档和课程笔记共享 Markdown 读写结果格式。
-  listPrompts: () => call<CourseNoteEntry[]>("list_prompt_documents"),
+  // listPrompts: () => call<CourseNoteEntry[]>("list_prompt_documents"),
+  // 2026-12-10：设置页使用后端实际返回的 Prompt 文件夹结构。
+  listPrompts: () => call<PromptDocumentEntry[]>("list_prompt_documents"),
   readPrompt: (id: string) => call<CourseNote>("read_prompt_document", { id }),
   savePrompt: (id: string, content: string, expectedRevision: string) =>
     call<CourseNote>("save_prompt_document", { id, content, expectedRevision }),
@@ -407,7 +468,19 @@ export const desktop = {
   resourceDirectories: () => call<ResourceDirectory[]>("list_resource_directories"),
   chooseResourceDirectory: (kind: ResourceDirectoryKind) => call<ResourceDirectory | null>("choose_resource_directory", { kind }),
   resetResourceDirectory: (kind: ResourceDirectoryKind) => call<ResourceDirectory>("reset_resource_directory", { kind }),
+  // 2026-12-11：只获取素材索引，音视频和原文按需读取。
+  // extensiveListeningPeople: () => call<ExtensiveListeningPerson[]>("list_extensive_listening"),
+  // 2026-12-11：卡片管理随目录列表加载，提交时核对用户看到的素材目录。
+  extensiveListeningPeople: () => call<ExtensiveListeningCatalog>("list_extensive_listening"),
+  // addExtensiveListeningPerson: (name: string, expectedDirectory: string) =>
+  //   call<void>("add_extensive_listening_person", { name, expectedDirectory }),
+  // 2026-12-11：界面只通过目录扫描发现新卡片。
+  removeExtensiveListeningPerson: (name: string, expectedDirectory: string, removeFiles: boolean) =>
+    call<string | null>("remove_extensive_listening_person", { name, expectedDirectory, removeFiles }),
   bankFolders: () => call<BankFolder[]>("list_bank_folders"),
+  // 2026-12-10：备份恢复后由用户选择原题库所在的新目录。
+  unboundBackupBanks: () => call<Pick<BankFolder, "id" | "kind" | "title">[]>("list_unbound_backup_banks"),
+  reconnectBackupBank: (id: string) => call<BankFolder | null>("reconnect_backup_bank", { id }),
   scanBank: (id: string) => call<BankScan>("scan_bank_folder", { id }),
   bankText: (id: string, relative: string) => call<string>("read_bank_text", { id, relative }),
   bankMedia: (id: string, relative: string) => call<ArrayBuffer>("read_bank_media", { id, relative }),

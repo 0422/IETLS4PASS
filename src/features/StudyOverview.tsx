@@ -1,18 +1,22 @@
 // 2026-11-23：总览展示四科已提交次数、学习活动和题库完成进度。
 import { useQuery } from "@tanstack/react-query";
 // 2026-11-27：学习成就随总览展示，并从旧链接读取展开状态。
-import { BookOpen, CheckCheck, CircleCheck, Headphones, Layers, Mic, NotebookPen, Tags } from "lucide-react";
+// import { BookOpen, CheckCheck, CircleCheck, Headphones, Layers, Mic, NotebookPen, Tags } from "lucide-react";
+// 2026-12-09：每科保留一个图标，9988 答案词用分组标题区分统计口径。
+import { BookOpen, Headphones, Mic, NotebookPen } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { listeningRows, type ListeningDocument } from "../domain/listening";
 import { mergeSpeakingTopics, speakingTopicId } from "../domain/speaking";
 // 2026-11-29：总览复用口语和写作的正式提交条件。
 import { isSubmittedSpeakingSession } from "../domain/speakingPractice";
 import type { SpeakingSession } from "../domain/speakingPractice";
-import { writingQuestionKey } from "../domain/writing";
+// import { writingQuestionKey } from "../domain/writing";
 import { MAIN_BANK, importedEntries, readingRecordsFor, useBankIndex, useCustomBanks, useSelectedReadingBank } from "../services/banks";
 import { desktop, desktopAvailable, documentsKey, errorText, recordsKey } from "../services/desktop";
 import { useFolderBankSync } from "../services/folderBanks";
-import { useWritingCatalog, useWritingSubmissions } from "../services/writingBank";
+// import { useWritingCatalog, useWritingSubmissions } from "../services/writingBank";
+// 2026-12-10：写作进度沿用按题库区分同号题的索引。
+import { indexWritingQuestions, useWritingCatalog, useWritingSubmissions } from "../services/writingBank";
 import { useSpeakingCatalog } from "./SpeakingBank";
 // 2026-11-23：总览继续提供四科提交日期，活动卡独立处理日期范围和排版。
 import { LearningActivity } from "./LearningActivity";
@@ -68,9 +72,16 @@ export function Overview() {
   // 2026-11-23：口语按话题、写作按 Task 和题号，阅读按当前题库的可作答篇目统计。
   const speakingItems = mergeSpeakingTopics((speakingCatalog.data ?? []).map((folder) => folder.topics));
   const completedSpeaking = new Set(speaking.map((session) => session.topicId));
-  const writingItems = new Set((writingCatalog.data ?? []).flatMap((folder) => folder.questions)
-    .map((question) => writingQuestionKey(question.task, question.id)));
-  const completedWriting = new Set(writing.map((record) => writingQuestionKey(record.task, record.questionId)));
+  // const writingItems = new Set((writingCatalog.data ?? []).flatMap((folder) => folder.questions)
+  //   .map((question) => writingQuestionKey(question.task, question.id)));
+  // const completedWriting = new Set(writing.map((record) => writingQuestionKey(record.task, record.questionId)));
+  // 2026-12-10：总览只统计能对应到当前题库的作文进度。
+  const writingIndex = indexWritingQuestions(writingCatalog.data ?? []);
+  const writingItems = new Set(writingIndex.questions.keys());
+  const completedWriting = new Set(writing.flatMap((record) => {
+    const key = writingIndex.recordKey(record);
+    return key ? [key] : [];
+  }));
   const readingEntries = readingBank ? importedEntries(readingBank.value) : readingIndex.data?.entries ?? [];
   const readingPdfs = new Set(readingBank?.value.catalog?.entries.filter((entry) => entry.kind === "pdf").map((entry) => entry.examId));
   const readingItems = new Set(readingEntries.filter((entry) => !readingPdfs.has(entry.examId)).map((entry) => entry.examId));
@@ -78,11 +89,24 @@ export function Overview() {
 
   const recordsError = history.error || speakingSessions.error || writingSubmissions.error;
   // 2026-12-02：单元/专项覆盖进度与答对词数，分母来自资料包的 summary.json。
+  /*
   const answerWordMetrics = [
     { label: "答案词单元进度", icon: Layers, count: answerWords.progress.unitsPracticed, total: answerWords.progress.units },
     { label: "答案词专项进度", icon: Tags, count: answerWords.progress.categoriesPracticed, total: answerWords.progress.categories },
     { label: "答案词单元答对", icon: CheckCheck, count: answerWords.progress.unitWordsCorrect, total: answerWords.progress.unitWords },
     { label: "答案词专项答对", icon: CircleCheck, count: answerWords.progress.categoryWordsCorrect, total: answerWords.progress.categoryWords },
+  ];
+  */
+  // 2026-12-09：将 9988 的练习覆盖和答对词数分组，保留原有的四项数据。
+  const answerWordMetrics = [
+    { label: "练习覆盖", items: [
+      { label: "单元", count: answerWords.progress.unitsPracticed, total: answerWords.progress.units },
+      { label: "专项", count: answerWords.progress.categoriesPracticed, total: answerWords.progress.categories },
+    ] },
+    { label: "答对词数", items: [
+      { label: "单元", count: answerWords.progress.unitWordsCorrect, total: answerWords.progress.unitWords },
+      { label: "专项", count: answerWords.progress.categoryWordsCorrect, total: answerWords.progress.categoryWords },
+    ] },
   ];
   // 2026-11-27：提交次数和题库进度共用单行卡片，进度只展示完成数和总数。
   const progress = [
@@ -103,6 +127,7 @@ export function Overview() {
   return <div className="study-overview">
     {recordsError && <p className="notice danger" role="alert">{errorText(recordsError)}</p>}
     {/* 2026-11-27：两排指标都在学习活动前面，标题和数值保持同一行。 */}
+    {/*
     <div className="metrics" role="group" aria-label="各科提交次数">
       {progress.map(({ label, icon: Icon, count }) => <div className="metric" key={label}>
         <Icon size={18} aria-hidden="true" /><span>{label}提交</span><strong>{count ?? "—"}{count !== null && <small> 次</small>}</strong>
@@ -124,6 +149,38 @@ export function Overview() {
           : <strong>{total ? `${count}/${total}` : "—"}</strong>}
       </div>)}
     </div>
+    */}
+    {/* 2026-12-09：每科一张卡片，突出题库覆盖进度并保留累计提交次数。 */}
+    <div className="overview-subjects" role="group" aria-label="各科练习进度">
+      {progress.map(({ label, icon: Icon, count, completed, total, pendingCount, pending, error }) => (
+        <section className="card overview-subject" key={label}>
+          <h2><Icon size={18} aria-hidden="true" />{label}</h2>
+          <div className="overview-subject-progress">
+            {error ? <span className="muted" role="status" title={errorText(error)}>读取失败</span>
+              : pending || pendingCount ? <span className="muted" role="status">读取中…</span>
+              : total > 0 ? <>
+                <div className="overview-subject-count"><span className="muted">已练习</span><strong>{completed} / {total}</strong></div>
+                <progress value={completed} max={total} aria-label={`${label}题库练习进度`} />
+              </> : <span className="muted">暂无可练习题目</span>}
+          </div>
+          <p className="overview-submissions">累计提交 <b>{count === null ? "—" : `${count} 次`}</b></p>
+        </section>
+      ))}
+    </div>
+    {/* 2026-12-09：将 9988 的四项指标放进同一区块，便于并排查看覆盖和正确答案。 */}
+    <section className="card overview-answer-words" aria-labelledby="overview-answer-words-title">
+      <h2 id="overview-answer-words-title">9988 答案词</h2>
+      {answerWords.error ? <p className="muted" role="status" title={errorText(answerWords.error)}>读取失败</p>
+        : answerWords.loading ? <p className="muted" role="status">读取中…</p>
+        : <div className="overview-answer-word-groups">
+          {answerWordMetrics.map(({ label, items }) => <section key={label}>
+            <h3>{label}</h3>
+            <dl>{items.map(({ label: itemLabel, count, total }) => <div key={itemLabel}>
+              <dt>{itemLabel}</dt><dd>{total ? `${count} / ${total}` : "—"}</dd>
+            </div>)}</dl>
+          </section>)}
+        </div>}
+    </section>
     <LearningActivity submittedDates={[
       ...records.map((record) => record.submittedAt),
       ...speaking.map((record) => record.updatedAt),

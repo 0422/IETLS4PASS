@@ -1,13 +1,18 @@
 // 2026-12-02：写作学习诊断按筛选范围汇总多次单次分析，报告独立保存。
-import type { WritingTask } from "./writing";
+// import type { WritingTask } from "./writing";
+// 2026-12-10：新版单篇报告使用已验证的结构化分数，旧报告继续解析 Markdown。
+import type { WritingAnalysis, WritingTask } from "./writing";
 
 export type WritingDiagnosisMode = "overall" | "by_question_type" | "by_topic";
 export type WritingDimension = "TA" | "TR" | "CC" | "LR" | "GRA";
 
 export interface WritingAnalysisScores {
   // 2026-12-02：单次分析里的四项与总分都是展示用估分，解析不到时留空。
-  overall?: number;
-  dimensions: Partial<Record<WritingDimension, number>>;
+  // overall?: number;
+  // dimensions: Partial<Record<WritingDimension, number>>;
+  // 2026-12-10：null 表示明确不可用于评分统计，旧字段缺失继续允许。
+  overall?: number | null;
+  dimensions: Partial<Record<WritingDimension, number | null>>;
 }
 
 // 2026-12-02：汇总请求把每篇单次分析压缩成一条记录，program 统计单独给出。
@@ -20,6 +25,12 @@ export interface WritingDiagnosisRecord {
   analysisAt: string;
   scores: WritingAnalysisScores;
   analysisReport: string;
+  // 2026-12-10：诊断知道 TA 缺失及证据异常的原因。
+  validation?: {
+    visualEvidence: NonNullable<WritingAnalysis["task1V2"]>["evidence"]["kind"];
+    invalidQuotes: number;
+    invalidDimensions: WritingDimension[];
+  };
 }
 
 // 2026-12-02：汇总报告按 Task、模式和分类分别保存，重新汇总保留历史版本。
@@ -95,17 +106,30 @@ export function writingAnalysisScores(content: string): WritingAnalysisScores {
   return { overall: overall ?? fallback, dimensions: found };
 }
 
+// 2026-12-10：缺失 TA 和引用异常不会回退到由其余分项计算的总分。
+export function writingReportScores(report: WritingAnalysis): WritingAnalysisScores {
+  const verified = report.task1V2;
+  if (!verified) return writingAnalysisScores(report.content);
+  const scores: WritingAnalysisScores["dimensions"] = { ...verified.scores };
+  for (const name of verified.invalidDimensions) scores[name] = null;
+  return { overall: verified.invalidDimensions.length ? null : verified.overall, dimensions: scores };
+}
+
 function average(values: number[]) {
   return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 100) / 100 : null;
 }
 
 // 2026-12-02：程序统计只使用能解析到的估分，缺失评分不按零分计算。
 export function writingDiagnosisStatistics(records: WritingDiagnosisRecord[]) {
-  const overall = records.map((record) => record.scores.overall).filter((value): value is number => value !== undefined);
+  // const overall = records.map((record) => record.scores.overall).filter((value): value is number => value !== undefined);
+  // 2026-12-10：保留有效的 0 分，但不让空分进入统计分母。
+  const overall = records.map((record) => record.scores.overall).filter((value): value is number => typeof value === "number");
   const averageScores: Partial<Record<WritingDimension, number>> = {};
   for (const dimension of dimensions) {
     const values = records.map((record) => record.scores.dimensions[dimension])
-      .filter((value): value is number => value !== undefined);
+      // .filter((value): value is number => value !== undefined);
+      // 2026-12-10：无法评估或未经验证的分项按缺失处理。
+      .filter((value): value is number => typeof value === "number");
     const value = average(values);
     if (value !== null) averageScores[dimension] = value;
   }
@@ -135,6 +159,8 @@ export function writingDiagnosisPayload(scope: WritingDiagnosisScope, records: W
       analysis_at: record.analysisAt,
       scores: { ...record.scores.dimensions, overall: record.scores.overall ?? null },
       analysis_report: record.analysisReport,
+      // 2026-12-10：只在新版记录附带验证状态，旧 Task 2 请求保持原字段。
+      ...(record.validation && { validation: record.validation }),
     })),
   };
 }

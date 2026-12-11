@@ -235,9 +235,11 @@ export function LearningActivity({ submittedDates }: { submittedDates: string[] 
         <span className="muted">已学习 <b>{learnedDays} 天</b></span>
         <span className="muted">连续学习 <b>{streak} 天</b></span>
         {/* 2026-12-01：学习年度固定，范围选择按钮暂不开放。 */}
-        <button ref={trigger} type="button" className="button secondary" disabled title={`学习活动固定为 ${rangeLabel}`}>
+        {/* <button ref={trigger} type="button" className="button secondary" disabled title={`学习活动固定为 ${rangeLabel}`}>
           <CalendarDays size={15} aria-hidden="true" />{rangeLabel}
-        </button>
+        </button> */}
+        {/* 2026-12-09：以文字标出固定的统计区间，减少对操作按钮的误判。 */}
+        <span className="activity-range-label">{rangeLabel}</span>
       </div>
       {open && <ActivityRangePicker range={range} now={now} earliest={earliest} onCancel={closePicker} onApply={(value) => {
         setNow(new Date());

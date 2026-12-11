@@ -72,7 +72,10 @@ export const answerWordItemKey = (kind: string, code: string) => ["answer-words-
 
 // 目录或文件缺失时页面显示空态，而不是报错。
 export const ANSWER_WORDS_MISSING = "尚未导入 9988 答案词资料。";
-export const ANSWER_WORDS_HINT = "把资料放到 data/answer-words，或用 resource/9988听力答案词/scripts/fetch-9988.mjs 导入。";
+// export const ANSWER_WORDS_HINT = "把资料放到 data/answer-words，或用 resource/9988听力答案词/scripts/fetch-9988.mjs 导入。";
+// 2027-01-11：题目清单和音轨可以分别放到设置页给出的默认位置，或各自绑定。
+export const ANSWER_WORDS_HINT = "请在设置 → 资源目录配置 9988 答案词资料。音频可单独配置。";
+export const ANSWER_WORD_AUDIO_ERROR = "无法播放这段音频。请检查设置中的 9988 答案词音频目录。";
 
 async function json<T>(url: string): Promise<T> {
   const response = await fetch(url);

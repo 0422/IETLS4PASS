@@ -23,7 +23,9 @@ let work = Promise.resolve();
 // 2026-11-23：模型文件根据系统设置读取，WASM 运行库继续走同源地址。
 async function asset(file: string, modelBase: string) {
   const response = await fetch(new URL(file, modelBase));
-  if (!response.ok) throw new Error(`读取 Kokoro 资源失败：${file}（HTTP ${response.status}）`);
+  // if (!response.ok) throw new Error(`读取 Kokoro 资源失败：${file}（HTTP ${response.status}）`);
+  // 2027-01-11：外置模型文件未放齐时，指出缺少的文件及资源目录入口。
+  if (!response.ok) throw new Error(`无法读取 Kokoro 文件 ${file}（HTTP ${response.status}）。请在设置 → 资源目录检查 Kokoro 模型。`);
   return response;
 }
 
@@ -43,7 +45,10 @@ async function load(modelBase: string) {
     throw new Error("Kokoro 模型与分词配置不匹配。");
   }
   // 2026-11-23：推理读取所选目录内的 ONNX 文件。
-  const session = await InferenceSession.create(new URL("onnx/model_quantized.onnx", modelBase).href, {
+  // const session = await InferenceSession.create(new URL("onnx/model_quantized.onnx", modelBase).href, {
+  // 2027-01-11：外置 ONNX 与配置使用同一个读取接口和缺失提示。
+  const graph = await (await asset("onnx/model_quantized.onnx", modelBase)).arrayBuffer();
+  const session = await InferenceSession.create(graph, {
     executionProviders: ["wasm"],
   });
   return { session, vocabulary, boundary, maxTokens: parameters.model_max_length - 2,
