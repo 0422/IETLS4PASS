@@ -36,6 +36,8 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
     // 2026-12-10：模拟工作区启用录音附件的级联清理。
     connection.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     connection.execute_batch(include_str!("../../migrations/013_workspace_audio.sql")).unwrap();
+    // 2026-12-12：合成工作区与真实应用一起初始化会话来源模块表。
+    connection.execute_batch(include_str!("../../migrations/014_assistant_session_modules.sql")).unwrap();
     if teacher {
         connection.execute_batch(include_str!("../../migrations/007_ai_models.sql")).unwrap();
         connection.execute_batch(include_str!("../../migrations/008_llm_profiles.sql")).unwrap();
@@ -57,6 +59,8 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
             super::pronunciation::assess_pronunciation,
             // 2026-12-10：覆盖作文交卷与草稿清理的事务边界。
             super::commit_writing_submission,
+            // 2026-12-13：用合成会话验证手动归入模块的命令。
+            crate::assistant::history::manage_assistant_history,
         ])
         .build(mock_context(noop_assets())).unwrap();
     let webview = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -195,7 +199,18 @@ fn assistant_history_round_trips_without_exporting_credentials() {
             INSERT INTO assistant_turns (id,session_id,user_text,reply) VALUES ('turn-fixture','session-fixture','Question','Answer');
             INSERT INTO pronunciation_credentials VALUES ('model-a','remote','https://example.test','local-ciphertext');").unwrap();
     }
+    // let archived = invoke(&webview, "export_workspace", json!({})).unwrap();
+    // 2026-12-12：旧会话仍导出原有字段形状，旧备份的校验值可以通过验证。
+    let legacy_archive = invoke(&webview, "export_workspace", json!({})).unwrap();
+    assert!(legacy_archive["assistant"]["sessions"][0].get("originModule").is_none());
+    invoke(&webview, "preview_workspace_restore", json!({"backup": legacy_archive, "mode": "replace"})).unwrap();
+    // 2026-12-12：模块信息与原有手动文件夹和日期一并往返备份。
+    {
+        let db = app.state::<Database>();
+        db.lock().unwrap().execute("INSERT INTO assistant_session_modules VALUES ('session-fixture','listening')", []).unwrap();
+    }
     let archived = invoke(&webview, "export_workspace", json!({})).unwrap();
+    assert_eq!(archived["assistant"]["sessions"][0]["originModule"], "listening");
     assert_eq!(archived["checksumVersion"], 2);
     assert_eq!(archived["assistant"]["sessions"][0]["turns"][0]["reply"], "Answer");
     assert!(!archived.to_string().contains("local-ciphertext"));
@@ -211,6 +226,34 @@ fn assistant_history_round_trips_without_exporting_credentials() {
     let db = app.state::<Database>();
     let count: i64 = db.lock().unwrap().query_row("SELECT count(*) FROM pronunciation_credentials", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 1);
+}
+
+// 2026-12-13：旧会话拖进模块后保留原日期和正文，也可重新选择归档模块。
+#[test]
+fn legacy_assistant_session_can_be_assigned_to_a_module() {
+    let (app, webview) = workspace();
+    {
+        let db = app.state::<Database>();
+        db.lock().unwrap().execute_batch("INSERT INTO assistant_sessions VALUES ('legacy-session','Title');
+            INSERT INTO assistant_folders VALUES (1,'Folder');
+            INSERT INTO assistant_session_dates VALUES ('legacy-session','2026-12-10');
+            INSERT INTO assistant_turns (id,session_id,user_text,reply) VALUES ('legacy-turn','legacy-session','Question','Answer');").unwrap();
+    }
+    let move_to_module = |module: &str| invoke(&webview, "manage_assistant_history",
+        json!({"action":{"kind":"moveSessionToModule","sessionId":"legacy-session","module":module}}));
+    move_to_module("listening").unwrap();
+    let backup = invoke(&webview, "export_workspace", json!({})).unwrap();
+    assert_eq!(backup["assistant"]["sessions"][0]["originModule"], "listening");
+    invoke(&webview, "manage_assistant_history",
+        json!({"action":{"kind":"moveSession","sessionId":"legacy-session","folderId":1}})).unwrap();
+    assert!(move_to_module("unclassified").is_err());
+    move_to_module("writing").unwrap();
+    let backup = invoke(&webview, "export_workspace", json!({})).unwrap();
+    let session = &backup["assistant"]["sessions"][0];
+    assert_eq!(session["originModule"], "writing");
+    assert_eq!(session["folderId"], Value::Null);
+    assert_eq!(session["localDay"], "2026-12-10");
+    assert_eq!(session["turns"][0]["reply"], "Answer");
 }
 
 // 2026-12-10：同号异库草稿和交卷后的新草稿都必须保留。

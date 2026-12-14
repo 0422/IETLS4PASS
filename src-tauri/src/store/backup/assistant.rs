@@ -5,6 +5,8 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+// 2026-12-12：会话备份沿用新会话的来源模块校验。
+use crate::assistant::valid_origin_module;
 use super::{has_table, key, message, CommandResult};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -24,6 +26,9 @@ struct Session {
     title: String,
     folder_id: Option<i64>,
     local_day: Option<String>,
+    // 2026-12-12：旧备份省略该字段，重新计算校验值时保持旧格式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_module: Option<String>,
     turns: Vec<Turn>,
 }
 
@@ -65,13 +70,20 @@ pub(super) fn snapshot(connection: &Connection) -> CommandResult<AssistantArchiv
             after_revision: row.get(10).map_err(message)?, applied_label: row.get(11).map_err(message)?,
         });
     }
-    let mut sessions = connection.prepare("SELECT s.id, s.title, f.folder_id, d.local_day FROM assistant_sessions s
+    // let mut sessions = connection.prepare("SELECT s.id, s.title, f.folder_id, d.local_day FROM assistant_sessions s
+    //     LEFT JOIN assistant_session_folders f ON f.session_id = s.id
+    //     LEFT JOIN assistant_session_dates d ON d.session_id = s.id ORDER BY s.id").map_err(message)?;
+    // 2026-12-12：导出会话时同时保留手动文件夹、归档日期和来源模块。
+    let mut sessions = connection.prepare("SELECT s.id, s.title, f.folder_id, d.local_day, m.origin_module FROM assistant_sessions s
         LEFT JOIN assistant_session_folders f ON f.session_id = s.id
-        LEFT JOIN assistant_session_dates d ON d.session_id = s.id ORDER BY s.id").map_err(message)?;
+        LEFT JOIN assistant_session_dates d ON d.session_id = s.id
+        LEFT JOIN assistant_session_modules m ON m.session_id = s.id ORDER BY s.id").map_err(message)?;
     let sessions = sessions.query_map([], |row| {
         let id: String = row.get(0)?;
         let turns = grouped.remove(&id).unwrap_or_default();
-        Ok(Session { id, title: row.get(1)?, folder_id: row.get(2)?, local_day: row.get(3)?, turns })
+        // Ok(Session { id, title: row.get(1)?, folder_id: row.get(2)?, local_day: row.get(3)?, turns })
+        // 2026-12-12：从会话的归档元数据读取可选模块。
+        Ok(Session { id, title: row.get(1)?, folder_id: row.get(2)?, local_day: row.get(3)?, origin_module: row.get(4)?, turns })
     }).map_err(message)?.collect::<rusqlite::Result<_>>().map_err(message)?;
     Ok(AssistantArchive { folders, sessions })
 }
@@ -92,6 +104,10 @@ pub(super) fn validate(archive: &AssistantArchive) -> CommandResult<()> {
         if !sessions.insert(&session.id) || session.folder_id.is_some_and(|id| !folder_ids.contains(&id))
             || session.local_day.as_ref().is_some_and(|day| day.len() != 10 || !day.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-')) {
             return Err("备份中的助手会话归属无效或重复。".into());
+        }
+        // 2026-12-12：恢复前校验备份中的可选来源模块。
+        if session.origin_module.as_deref().is_some_and(|module| !valid_origin_module(module)) {
+            return Err("备份中的助手会话来源模块无效。".into());
         }
         for turn in &session.turns {
             key(&turn.id)?;
@@ -127,6 +143,11 @@ pub(super) fn restore(connection: &Connection, archive: AssistantArchive) -> Com
         }
         if let Some(day) = session.local_day {
             connection.execute("INSERT INTO assistant_session_dates (session_id, local_day) VALUES (?1, ?2)", params![session.id, day]).map_err(message)?;
+        }
+        // 2026-12-12：恢复新会话时写回模块，查询时即可还原自动目录。
+        if let Some(module) = session.origin_module {
+            connection.execute("INSERT INTO assistant_session_modules (session_id, origin_module) VALUES (?1, ?2)",
+                params![session.id, module]).map_err(message)?;
         }
         for turn in session.turns {
             connection.execute("INSERT INTO assistant_turns (id, session_id, created_at, user_text, reply, append_text, targets_json,

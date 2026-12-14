@@ -44,9 +44,16 @@ async function json<T>(url: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+// 2026-12-13：助手与阅读题库共用内置索引的读取入口。
+export function readBankIndex() {
+  return json<ReadingIndex>(mainMedia("index.json"));
+}
+
 export function useBankIndex() {
   // 2026-11-23：索引与题目读取保持同一个根目录。
-  return useQuery({ queryKey: ["reading-index"], queryFn: () => json<ReadingIndex>(mainMedia("index.json")), staleTime: Infinity });
+  // return useQuery({ queryKey: ["reading-index"], queryFn: () => json<ReadingIndex>(mainMedia("index.json")), staleTime: Infinity });
+  // 2026-12-13：通过共用读取入口取得内置题库索引。
+  return useQuery({ queryKey: ["reading-index"], queryFn: readBankIndex, staleTime: Infinity });
 }
 
 export function useCustomBanks() {

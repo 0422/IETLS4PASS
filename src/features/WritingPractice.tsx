@@ -14,6 +14,9 @@ import { desktopAvailable, errorText } from "../services/desktop";
 // 2026-12-10：列表按题库区分同号题及其草稿。
 import { indexWritingQuestions, useWritingCatalog, useWritingDrafts, useWritingSubmissions } from "../services/writingBank";
 import { WritingExercise } from "./WritingExercise";
+// 2026-12-13：写作列表按系统设置筛选剑雅册号，保留原题号索引供旧记录回看。
+import { isVisibleCambridgeBook } from "../domain/cambridgeBookVisibility";
+import { useShowCambridgeBooks5To9 } from "../services/practiceCatalogSettings";
 
 const tasks = [
   { id: "1", label: "小作文" },
@@ -60,6 +63,8 @@ export function WritingPractice() {
   const questionFile = search.get("question");
   const folderId = search.get("folder");
   const catalog = useWritingCatalog(!questionFile);
+  // 2026-12-13：题库列表与总览读取同一开关。
+  const cambridgeBooks = useShowCambridgeBooks5To9();
   // 2026-12-02：列表按题目判断是否已有批改结果，作为“已作答”的入口标记。
   // const analyses = useWritingAnalyses();
   // const analyzed = useMemo(() => new Set((analyses.data ?? [])
@@ -149,7 +154,11 @@ export function WritingPractice() {
   //   return [{ bankId: id, question }];
   // }));
   // 2026-12-10：不同题库的同号题并列展示。
-  const questions = [...questionIndex.questions.values()].filter(({ question }) => question.task === task.id);
+  // const questions = [...questionIndex.questions.values()].filter(({ question }) => question.task === task.id);
+  // 2026-12-13：先按册数缩小题库，再计算分类的展示条数。
+  if (cambridgeBooks.isLoading) return <p className="muted" role="status">正在读取题库设置…</p>;
+  const questions = [...questionIndex.questions.values()].filter(({ question }) =>
+    question.task === task.id && isVisibleCambridgeBook(question.book || question.title, cambridgeBooks.data ?? true));
   const visible = questions.filter(({ question }) => smallEssay ? question.category === chart.label
     : filters.every(({ key, selected }) => selected.id === "all"
       || (key === "topic" ? question.topics.includes(selected.label) : question.category === selected.label)))
@@ -177,7 +186,9 @@ export function WritingPractice() {
       </div>)}
     </div>
     {/* 2026-11-21：展示当前筛选结果，题面和范文支持独立进入。 */}
-    {catalog.error && <p className="notice danger" role="alert">{errorText(catalog.error)}</p>}
+    {/* {catalog.error && <p className="notice danger" role="alert">{errorText(catalog.error)}</p>} */}
+    {/* 2026-12-13：设置读取失败时在写作列表提示。 */}
+    {(catalog.error || cambridgeBooks.error) && <p className="notice danger" role="alert">{errorText(catalog.error ?? cambridgeBooks.error)}</p>}
     {problems.length > 0 && <details className="notice">
       <summary>{problems.length} 项写作题源读取失败</summary>
       <ul>{problems.map((problem, index) => <li key={index}>{problem}</li>)}</ul>

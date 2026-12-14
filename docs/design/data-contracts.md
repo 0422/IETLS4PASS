@@ -168,7 +168,9 @@ library/banks/answer-words/
 | `words[].tags` | 大类标签（`C1` 货币属性、`C2` 时间/日期/价格类），专项细分码不在此列 |
 | `words[].currency` | 0/1/2/3 对应无、`￡`、`$`、`€`，价格类答案的输入框前缀 |
 
-听写视图按 `interval + extraSeconds` 调度，结束后给 120 秒修改时间；判分用 `accepted` 逐个比对，`currency > 0` 时把符号拼回输入值，`tags` 含 `C2` 的条目允许人工改判为正确。
+<!-- 听写视图按 `interval + extraSeconds` 调度，结束后给 120 秒修改时间；判分用 `accepted` 逐个比对，`currency > 0` 时把符号拼回输入值，`tags` 含 `C2` 的条目允许人工改判为正确。 -->
+<!-- 2026-12-12：记录停用交卷后人工改判的规则，保留历史字段的读取兼容。 -->
+听写视图按 `interval + extraSeconds` 调度，结束后给 120 秒修改时间。交卷时用 `accepted` 逐个比对，`currency > 0` 时按需补全货币符号。错题可查看正确答案和重听。历史记录中的 `selfJudgment` 仍按原记录读取。
 
 每次提交写入 SQLite 的 `answer-word-attempts` 集合（不进四科成绩），结构如下。错词复盘用 `parentId` 指向上一轮，可多轮嵌套。
 

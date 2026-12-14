@@ -16,6 +16,9 @@ import { desktop, desktopAvailable, documentsKey, errorText } from "../services/
 import { folderRefreshInterval } from "../services/folderBanks";
 // 2026-11-21：真题详情复用独立的口语对话页面。
 import { SpeakingPractice } from "./SpeakingPractice";
+// 2026-12-13：只对历年真题应用系统册数开关。
+import { isVisibleCambridgeBook } from "../domain/cambridgeBookVisibility";
+import { useShowCambridgeBooks5To9 } from "../services/practiceCatalogSettings";
 
 interface SpeakingFolder {
   id: string;
@@ -35,9 +38,17 @@ export function useSpeakingCatalog(browsing = true) {
   return useQuery({
     queryKey: speakingCatalogKey, enabled: browsing && desktopAvailable(), retry: false,
     refetchInterval: folderRefreshInterval, refetchOnMount: "always", refetchOnWindowFocus: "always",
-    queryFn: async () => {
+    // queryFn: async () => {
+    // 2026-12-13：与真题资料查询复用口语题库扫描。
+    queryFn: () => readSpeakingCatalog(cache.getQueryData<SpeakingFolder[]>(speakingCatalogKey)),
+  });
+}
+
+// 2026-12-13：将口语题库的读取与页面订阅分开，允许助手按需调用。
+export async function readSpeakingCatalog(cached?: SpeakingFolder[]) {
       const folders = (await desktop.bankFolders()).filter((folder) => folder.kind === "speaking");
-      const previous = new Map<string, SpeakingFolder>(cache.getQueryData<SpeakingFolder[]>(speakingCatalogKey)?.map((folder) => [folder.id, folder]));
+      // const previous = new Map<string, SpeakingFolder>(cache.getQueryData<SpeakingFolder[]>(speakingCatalogKey)?.map((folder) => [folder.id, folder]));
+      const previous = new Map<string, SpeakingFolder>(cached?.map((folder) => [folder.id, folder]));
       return Promise.all(folders.map(async ({ id, title }): Promise<SpeakingFolder> => {
         const prior = previous.get(id);
         try {
@@ -56,8 +67,8 @@ export function useSpeakingCatalog(browsing = true) {
           return { id, revision: "", topics: prior?.topics ?? [], problems: [`${title} · ${errorText(reason)}`] };
         }
       }));
-    },
-  });
+    // },
+  // });
 }
 
 // 2026-12-01：分类筛选只保留按钮，链接不再携带搜索词。
@@ -77,6 +88,7 @@ export function SpeakingBank() {
   // 2026-11-28：以查询参数区分季度新题，原有 Part 和话题链接继续进入历年真题。
   const seasonal = search.get("view") === "seasonal";
   const catalog = useSpeakingCatalog(!seasonal);
+  const cambridgeBooks = useShowCambridgeBooks5To9();
   // 2026-11-29：口语会话用于判断每个话题的练习状态，与总览使用同一份数据。
   const sessions = useQuery({ queryKey: documentsKey("speaking-sessions"),
     queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled: desktopAvailable() });
@@ -103,11 +115,16 @@ export function SpeakingBank() {
     <section className="card empty"><MessagesSquare size={24} aria-hidden="true" /><p>暂无季度口语练习题目。</p></section>
   </>;
 
-  const category = search.get("category") ?? "";
+  // const category = search.get("category") ?? "";
+  // 2026-12-13：旧册被隐藏后，可在剩余分类中继续浏览。
+  const requestedCategory = search.get("category") ?? "";
   const topicId = search.get("topic");
   const folders = catalog.data ?? [];
-  const topics = mergeSpeakingTopics(folders.map((folder) => folder.topics)).filter((topic) => topic.part === part);
+  // const topics = mergeSpeakingTopics(folders.map((folder) => folder.topics)).filter((topic) => topic.part === part);
+  const allTopics = mergeSpeakingTopics(folders.map((folder) => folder.topics)).filter((topic) => topic.part === part);
+  const topics = allTopics.filter((topic) => isVisibleCambridgeBook(topic.book, cambridgeBooks.data ?? true));
   const categories = [...new Set(topics.map((topic) => topic.category))];
+  const category = categories.includes(requestedCategory) ? requestedCategory : "";
   const visible = topics.filter((topic) => !category || topic.category === category);
   const problems = folders.flatMap((folder) => folder.problems);
   const back = speakingLink(part, category);
@@ -120,13 +137,17 @@ export function SpeakingBank() {
   }
 
   if (topicId && !catalog.isLoading && !catalog.error) {
-    const selected = topics.find((topic) => speakingTopicId(topic) === topicId);
+    // const selected = topics.find((topic) => speakingTopicId(topic) === topicId);
+    // 2026-12-13：已保存的旧册练习链接用完整索引定位原来的话题。
+    const selected = allTopics.find((topic) => speakingTopicId(topic) === topicId);
     if (selected) return <SpeakingDetail topic={selected} back={back} />;
     // 2026-11-20：口语练习的返回文字与侧栏名称一致。
     // 2026-11-21：从真题话题返回时指向口语题库。
     return <p className="notice" role="status">找不到这个口语话题。 <Link to={back}>返回口语题库</Link></p>;
   }
 
+  // 2026-12-13：首次进入目录，等册数设置加载后再渲染分类及题目。
+  if (cambridgeBooks.isLoading) return <>{views}<p className="muted" role="status">正在读取题库设置…</p></>;
   return <>
     {views}
     {/* 2026-12-01：分类改成横向按钮，题数贴在按钮行右侧，和听力、写作的筛选交互一致。 */}
@@ -142,7 +163,11 @@ export function SpeakingBank() {
         </div>
       </div>
     </div>}
-    {(catalog.error || sessions.error) && <p className="notice danger" role="alert">{errorText(catalog.error ?? sessions.error)}</p>}
+    {/* {(catalog.error || sessions.error) && <p className="notice danger" role="alert">{errorText(catalog.error ?? sessions.error)}</p>} */}
+    {/* 2026-12-13：设置读取错误沿用口语列表提示。 */}
+    {(catalog.error || sessions.error || cambridgeBooks.error) && <p className="notice danger" role="alert">
+      {errorText(catalog.error ?? sessions.error ?? cambridgeBooks.error)}
+    </p>}
     {problems.length > 0 && <details className="notice"><summary>{problems.length} 项口语题源读取失败</summary>
       <ul>{problems.map((problem, index) => <li key={`${index}:${problem}`}>{problem}</li>)}</ul>
     </details>}

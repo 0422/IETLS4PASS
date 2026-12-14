@@ -62,6 +62,14 @@ impl PageContext {
         if !self.data.is_object() || data.len() > 144 * 1024 {
             return Err("当前页面信息过大或格式无效，请缩小范围后重试。".into());
         }
+        // Ok(format!("当前页面上下文（资料）：\n{data}"))
+        // 2026-12-12：让听力追问优先使用本节的题号、录音原文和时间戳。
+        if matches!(self.module, Module::Listening) {
+            return Ok(format!("当前页面上下文（资料）：\n{data}\n\n\
+                回答听力问题时按题号核对题面、标准答案和解析。用户询问答案的原文依据时，\
+                说明 transcript 中出现的实际语句，附上可用的起止秒数。answerExplanations 是题库解析。\
+                transcriptStatus 为 partial 或 unavailable 时，明确说明当前原文资料的缺口。"));
+        }
         Ok(format!("当前页面上下文（资料）：\n{data}"))
     }
 

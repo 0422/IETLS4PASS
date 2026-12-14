@@ -177,6 +177,8 @@ export function Dictation({ kind, code, speed, mode }: {
       ...word,
       input: values[index] ?? "",
       correct: accepts(word, values[index] ?? ""),
+      // 2026-12-12：复盘历史错词时，本次结果也只采用自动判分。
+      selfJudgment: false,
     }));
     const attempt: AnswerWordAttempt = {
       id: crypto.randomUUID(),
@@ -206,6 +208,7 @@ export function Dictation({ kind, code, speed, mode }: {
     persist(attempt);
   }
 
+  /* 2026-12-12：停用交卷后的人工改判，提交结果以自动判分为准。
   // 时间/日期/价格类答案允许人工改判，改判结果同步写回记录。
   function judge(index: number) {
     const current = record.current;
@@ -222,6 +225,7 @@ export function Dictation({ kind, code, speed, mode }: {
     // 2026-12-04：重新汇总本轮判定，改判时避免重复计数。
     persist(next);
   }
+  */
 
   // 2026-12-04：保存完成后同步列表、结果页和错题页读取的缓存。
   function persist(attempt: AnswerWordAttempt) {
@@ -413,10 +417,12 @@ export function Dictation({ kind, code, speed, mode }: {
               </span>
               {/* {word.tags.includes("C2") && <span className="dictation-key"> */}
               {/* 2026-12-04：保存的结果快照可查看与重听，即时交卷页保留人工改判。 */}
+              {/* 2026-12-12：错题只提供正确答案与重听，移除人工改判入口。
               {!viewing && word.tags.includes("C2") && <span className="dictation-key">
                 <button type="button" className="text-button" disabled={saved === "saving"}
                   onClick={() => judge(index)}>{word.selfJudgment ? "撤销" : "判对"}</button>
               </span>}
+              */}
             </>}
           </div>;
         })}

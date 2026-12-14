@@ -7,6 +7,8 @@ import { Mic } from "lucide-react";
 // import { useEffect, useRef, useState } from "react";
 // 2026-12-09：为分析开关与实际侧栏建立关联。
 import { useEffect, useId, useRef, useState } from "react";
+// 2026-12-12：口语左右布局的分隔条支持指针拖动和键盘调整。
+import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
 import { speakingTopicId } from "../domain/speaking";
 import type { SpeakingTopic } from "../domain/speaking";
 // 2026-11-21：本机合成与考官音色选择使用统一标识。
@@ -26,6 +28,8 @@ import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
 import { assistantText, useAssistantPageContext } from "../services/assistantContext";
 // 2026-11-29：AI 分析的 Markdown 结果在右侧面板中显示。
 import { NoteMarkdown } from "../components/NoteMarkdown";
+// 2026-12-12：口语右栏沿用写作的做题笔记选择器和 Markdown 编辑器。
+import { NoteEditorPanel, NotePicker, PracticeNoteButton, useNoteEditor } from "./notes/NoteEditor";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
 import type { Document } from "../services/desktop";
 // 2026-11-21：考官问题交给后台 Kokoro 合成。
@@ -98,6 +102,8 @@ function firstQuestion(content: string) {
 export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   // 2026-12-09：使用稳定标识连接侧栏和它的展开按钮。
   const analysisPanelId = useId();
+  // 2026-12-12：笔记按钮关联口语右侧的笔记区域。
+  const notePanelId = useId();
   const enabled = desktopAvailable();
   const cache = useQueryClient();
   const records = useQuery({ queryKey: sessionsKey, queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled });
@@ -135,7 +141,18 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const [operation, setOperation] = useState("");
   const [voicing, setVoicing] = useState(false);
   // 2026-11-29：AI 分析面板和结果只在需要时展开或请求。
-  const [detail, setDetail] = useState(false);
+  // const [detail, setDetail] = useState(false);
+  // 2026-12-12：口语分析和笔记共用右栏，笔记草稿随本题页保留。
+  const [rightPane, setRightPane] = useState<"analysis" | "note" | null>(null);
+  const detail = rightPane === "analysis";
+  const noteOpen = rightPane === "note";
+  // 2026-12-12：分析和笔记使用同一栏宽度，收起再打开时沿用所选比例。
+  const [sideWidthPercent, setSideWidthPercent] = useState(30);
+  const splitLayout = useRef<HTMLDivElement>(null);
+  const sidePanel = useRef<HTMLElement>(null);
+  const sideDrag = useRef<{ pointerId: number; startX: number; width: number }>();
+  const [notePickerOpen, setNotePickerOpen] = useState(false);
+  const noteEditor = useNoteEditor();
   const [analysing, setAnalysing] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
   // 2026-11-29：多次练习对比只在本次页面内保存，可重新生成。
@@ -534,7 +551,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       setInput(""); setVoiceDraft(undefined);
       // 2026-11-29：结束后直接给出本轮分析，看完分析可以再练一轮。
       if (canAnalyse && !currentAnalysis && saved.messages.some(({ role }) => role === "user")) {
-        setDetail(true);
+        // setDetail(true);
+        // 2026-12-12：结束后照常生成分析，正打开的笔记继续显示。
+        setRightPane((current) => current === "note" ? current : "analysis");
         void analyse(saved);
       }
     });
@@ -600,10 +619,47 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const canAnalyse = enabled && Boolean(models.data?.some(({ active, hasApiKey }) => active && hasApiKey));
   // 2026-11-29：打开侧栏时还没有分析结果就自动请求一次。
   function toggleAnalysis(value: SpeakingSession) {
-    if (detail) { setDetail(false); return; }
-    setDetail(true);
+    // if (detail) { setDetail(false); return; }
+    // setDetail(true);
+    // 2026-12-12：AI 分析按钮可从笔记切换到分析，也可收起分析栏。
+    if (detail) { setRightPane(null); return; }
+    setRightPane("analysis");
     if (!currentAnalysis && canAnalyse && answered && !analysing) void analyse(value);
   }
+
+  // 2026-12-12：从右栏当前实际宽度开始调整，窗口缩放后按比例重新排布。
+  function changeSideWidth(width: number) {
+    const layoutWidth = splitLayout.current?.clientWidth;
+    if (!layoutWidth) return;
+    setSideWidthPercent(Math.min(100, Math.max(0, width * 100 / layoutWidth)));
+  }
+
+  function startSideResize(event: PointerEvent<HTMLDivElement>) {
+    const panel = sidePanel.current;
+    if (!event.isPrimary || event.button !== 0 || !panel) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sideDrag.current = { pointerId: event.pointerId, startX: event.clientX, width: panel.getBoundingClientRect().width };
+  }
+
+  function moveSideResize(event: PointerEvent<HTMLDivElement>) {
+    const drag = sideDrag.current;
+    if (drag?.pointerId === event.pointerId && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      changeSideWidth(drag.width + drag.startX - event.clientX);
+    }
+  }
+
+  function resizeSideWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    const step = event.shiftKey ? 32 : 8;
+    const delta = event.key === "ArrowLeft" ? step : event.key === "ArrowRight" ? -step : 0;
+    const panel = sidePanel.current;
+    if (!delta || !panel) return;
+    event.preventDefault();
+    changeSideWidth(panel.getBoundingClientRect().width + delta);
+  }
+
+  // 2026-12-12：仅在右栏有内容时分配两列和拖动分隔条。
+  const sideOpen = noteOpen || (detail && Boolean(session));
   return <section className="card speaking-practice" aria-label="口语对话">
     {/* 2026-11-29：状态、练习记录、开始操作和结束/分析按钮同排，空间不足时才换行。 */}
     <header className="speaking-head">
@@ -664,30 +720,52 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       {/* 2026-11-29：结束练习右侧是 AI 分析入口，点击后展开右侧分析栏。 */}
       {/* <div className="speaking-toolbar-end"> */}
       {/* 2026-12-09：会话开始后才展示结束和分析工具，录音和发送继续留在答复区。 */}
-      {session && <div className="speaking-toolbar-end" role="group" aria-label="会话操作">
+      {/* {session && <div className="speaking-toolbar-end" role="group" aria-label="会话操作"> */}
+      {/* 2026-12-12：进入题页即可打开笔记，分析和笔记用听力同款的侧栏按钮组。 */}
+      <div className="speaking-toolbar-end">
         {/* {session && !finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>} */}
-        {!finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>}
+        {/* {!finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>} */}
+        {session && !finished && <button className="button secondary" type="button" onClick={requestEnd}>结束练习</button>}
         {/* <button className="button secondary speaking-analysis-toggle" type="button" aria-expanded={detail} */}
-        <button className="button secondary practice-pane-toggle" type="button" aria-expanded={detail}
-          // disabled={!session || !answered}
-          // title={!session ? "开始练习后可分析本次对话" : answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
-          // onClick={() => session && toggleAnalysis(session)}>AI 分析</button>
+        {/* <button className="button secondary practice-pane-toggle" type="button" aria-expanded={detail}
           aria-controls={detail ? analysisPanelId : undefined} disabled={!answered}
           title={answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
-          onClick={() => toggleAnalysis(session)}>AI 分析</button>
-        {/* </div> */}
-      </div>}
+          onClick={() => toggleAnalysis(session)}>AI 分析</button> */}
+        {/* 2026-12-12：答过一轮即可查看分析，笔记可在开始练习前打开。 */}
+        <div className="practice-pane-actions" role="group" aria-label="侧栏面板">
+          <span className="practice-pane-label" aria-hidden="true">侧栏</span>
+          <button className="button secondary practice-pane-toggle" type="button" aria-expanded={detail}
+            aria-controls={detail ? analysisPanelId : undefined} disabled={!session || !answered}
+            title={answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
+            onClick={() => { if (session) toggleAnalysis(session); }}>AI 分析</button>
+          <PracticeNoteButton open={noteOpen} paneId={notePanelId} saving={noteEditor.save.isPending}
+            onToggle={() => {
+              if (noteOpen) setRightPane(null);
+              else setNotePickerOpen(true);
+            }} />
+        </div>
+      {/* </div>} */}
+      </div>
     </header>
     {messageText && <p className="notice danger" role="alert">{messageText}</p>}
     {/* 2026-11-29：题目内容块始终展开，题卡和参考问题不再折叠。 */}
-    <section className="speaking-questions" aria-label="题目">
+    {/* <section className="speaking-questions" aria-label="题目">
       <h3>题目</h3>
       {topic.cueCard ? <p lang="en">{topic.cueCard}</p> : null}
       {topic.questions.length > 0 && <ol lang="en">{topic.questions.map((question, index) => <li key={index}>{question}</li>)}</ol>}
-    </section>
+    </section> */}
     {/* 2026-11-29：左侧保留原有对话交互，右侧按需展开 AI 分析。 */}
-    <div className="speaking-body">
+    {/* <div className="speaking-body"> */}
+    {/* 2026-12-12：题目和作答位于左栏，侧栏展开时以所选宽度占用右侧。 */}
+    <div className="speaking-body" ref={splitLayout} data-side-open={sideOpen || undefined}
+      style={{ "--speaking-side-width": `${sideWidthPercent}%` } as CSSProperties}>
       <div className="speaking-main">
+        {/* 2026-12-12：题面放在作答上方，右侧面板从题面顶部开始。 */}
+        <section className="speaking-questions" aria-label="题目">
+          <h3>题目</h3>
+          {topic.cueCard ? <p lang="en">{topic.cueCard}</p> : null}
+          {topic.questions.length > 0 && <ol lang="en">{topic.questions.map((question, index) => <li key={index}>{question}</li>)}</ol>}
+        </section>
         <div className="speaking-transcript" ref={transcript} role="log" aria-label="口语练习记录" aria-live="polite">
           {/* 2026-11-21：考官通过右键控制文字，用户语音回答同时显示录音和文字。 */}
           {/* {session && <SpeakingMessages key={session.id} messages={showMessages} finished={finished} hasVoice={hasVoice}
@@ -772,12 +850,23 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
           {!voiceInput && models.isSuccess && <p className="muted">按住说话使用 DeepSeek 官方连接，当前可输入文字。</p>}
         </form>}
       </div>
+      {/* 2026-12-12：分析和笔记共用分隔条，拖动或按方向键即可调整宽度。 */}
+      {sideOpen && <div className="speaking-pane-splitter" role="separator" aria-orientation="vertical" tabIndex={0}
+        aria-label="调整作答区和侧栏宽度" aria-controls={noteOpen ? notePanelId : analysisPanelId}
+        onPointerDown={startSideResize} onPointerMove={moveSideResize} onKeyDown={resizeSideWithKeyboard}
+        onLostPointerCapture={(event) => {
+          if (sideDrag.current?.pointerId === event.pointerId) sideDrag.current = undefined;
+        }} />}
       {/* {session && detail && <aside className="speaking-detail" aria-label="AI 分析"> */}
       {/* 2026-12-09：为分析侧栏提供展开按钮引用的标识。 */}
-      {session && detail && <aside className="speaking-detail" id={analysisPanelId} aria-label="AI 分析">
+      {/* {session && detail && <aside className="speaking-detail" id={analysisPanelId} aria-label="AI 分析"> */}
+      {/* 2026-12-12：读取 AI 分析栏的实际宽度作为拖拽起点。 */}
+      {session && detail && <aside ref={sidePanel} className="speaking-detail" id={analysisPanelId} aria-label="AI 分析">
         <div className="speaking-detail-head">
           <h2>AI 分析</h2>
-          <button className="text-button" type="button" onClick={() => setDetail(false)}>收起</button>
+          {/* <button className="text-button" type="button" onClick={() => setDetail(false)}>收起</button> */}
+          {/* 2026-12-12：收起分析后恢复对话的单栏布局。 */}
+          <button className="text-button" type="button" onClick={() => setRightPane(null)}>收起</button>
         </div>
         {/* 2026-11-29：按每一轮我的回答给出问题、改进方向和示例回答。 */}
         <p className="muted speaking-detail-hint">针对每一轮我的回答给出分析、改进方向和示例回答，只发送本题问答文本。</p>
@@ -810,6 +899,21 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
           {comparison && !comparisonText && <p className="muted">练习记录有更新，可重新对比。</p>}
         </section>}
       </aside>}
+      {/* 2026-12-12：笔记占用口语原有分析侧栏的位置，支持直接编辑原文。 */}
+      {/* {noteOpen && <aside id={notePanelId} className="speaking-detail practice-note-pane" aria-label="做题笔记"> */}
+      {/* 2026-12-12：笔记栏同样使用共享的宽度和拖拽起点。 */}
+      {noteOpen && <aside ref={sidePanel} id={notePanelId} className="speaking-detail practice-note-pane" aria-label="做题笔记">
+        {/* <NoteEditorPanel editor={noteEditor} /> */}
+        {/* 2026-12-13：使用跨练习可复用的口语题目身份关联笔记。 */}
+        <NoteEditorPanel editor={noteEditor} attempt={{ kind: "speaking", topicId: speakingTopicId(topic) }} />
+      </aside>}
     </div>
+    {/* 2026-12-12：选中或新建备忘录中的文档后打开口语笔记侧栏。 */}
+    {notePickerOpen && <NotePicker selectedId={noteEditor.selected?.id} canSwitch={noteEditor.canSwitch}
+      onClose={() => setNotePickerOpen(false)} onSelect={(entry) => {
+        noteEditor.open(entry);
+        setRightPane("note");
+        setNotePickerOpen(false);
+      }} />}
   </section>;
 }

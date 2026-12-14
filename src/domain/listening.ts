@@ -2,6 +2,10 @@
 import type { FolderCatalog, LocalEntry } from "./bankSource";
 // 2026-11-23：听力题面使用原有的文本范围结构记录高亮。
 import type { Answers, PassageHighlight, PracticeRecord, ReadingExam } from "./types";
+// 2026-12-13：题库和助手请求使用同一份听力题型定义。
+// import practiceQuery from "../../shared/contracts/assistant/practice-query.json";
+// 2026-12-13：原生 Node 验证也可以读取题型协议。
+import practiceQuery from "../../shared/contracts/assistant/practice-query.json" with { type: "json" };
 
 // 2026-11-20：统一听力题库的分类顺序，兼容含义对应的旧目录名和场景字段。
 // 2026-11-29：按相近场景分组排列，方便在相邻类别间切换。
@@ -31,10 +35,21 @@ export interface ListeningPaper { title: string; parts: ListeningPart[]; sourceN
 export type ListeningDocument = ListeningPaper | { title: string; catalog: FolderCatalog };
 
 // 2026-11-29：听力目录按原卷顺序汇总题型，简单 JSON 的选项在作答页按单选显示。
-export type ListeningQuestionType = "填空" | "单选" | "多选" | "匹配" | "地图";
+// export type ListeningQuestionType = "填空" | "单选" | "多选" | "匹配" | "地图";
+// 2026-12-13：目录分类、题型列和助手汇总使用相同的五类题型。
+// export const listeningQuestionTypes = ["填空", "单选", "多选", "匹配", "地图"] as const;
+// export type ListeningQuestionType = (typeof listeningQuestionTypes)[number];
+export type ListeningQuestionType = keyof typeof practiceQuery.listeningQuestionTypes;
+export const listeningQuestionTypes = Object.keys(practiceQuery.listeningQuestionTypes) as ListeningQuestionType[];
 
 export function listeningPaperQuestionTypes(part: ListeningPart): ListeningQuestionType[] {
   return [...new Set<ListeningQuestionType>(part.questions.map(({ options }) => options?.length ? "单选" : "填空"))];
+}
+
+// 2026-12-13：用正式题号关联纸卷判分详情和目录题型。
+export function listeningPaperTypesByQuestion(part: ListeningPart): Record<string, ListeningQuestionType> {
+  return Object.fromEntries(part.questions.map(({ options }, index) =>
+    [`q${(part.part - 1) * questionsPerSection + index + 1}`, options?.length ? "单选" : "填空"] as const));
 }
 
 export interface ListeningDraft {
@@ -127,6 +142,19 @@ export interface ListeningRow {
   test?: number;
   potentialPractice: boolean;
   source: { type: "paper"; part: ListeningPart } | { type: "folder"; catalog: FolderCatalog; entry: LocalEntry };
+}
+
+// 2026-12-13：题型视图和原有题型列读取同一个题型摘要。
+export function listeningRowQuestionTypes(row: ListeningRow): readonly ListeningQuestionType[] {
+  return row.source.type === "paper" ? listeningPaperQuestionTypes(row.source.part)
+    : row.source.entry.exportedListening?.questionTypes ?? [];
+}
+
+// 2026-12-13：按小题统计时优先使用明确的题号映射。
+export function listeningRowTypesByQuestion(row?: ListeningRow): Readonly<Record<string, ListeningQuestionType>> {
+  if (!row) return {};
+  return row.source.type === "paper" ? listeningPaperTypesByQuestion(row.source.part)
+    : row.source.entry.exportedListening?.questionTypesById ?? {};
 }
 
 function makeRow(bankId: string, label: string, subtitle: string, section: number, legacyExamId: string | undefined,

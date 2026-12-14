@@ -19,6 +19,11 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 // import type { FormEvent, KeyboardEvent, PointerEvent, ReactNode } from "react";
 // 2026-12-10：通过正文引用读取实际可见高度。
 import type { FormEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject } from "react";
+// 2026-12-12：会话来源取首条消息发送时的路由，适用于没有附带页面的对话。
+import { useLocation } from "react-router-dom";
+// import { assistantSessionModuleForPath, type AssistantSessionModule } from "../domain/assistantSession";
+// 2026-12-12：浮窗按模块显示会话和对应的名称。
+import { assistantSessionModuleForPath, assistantSessionModules, type AssistantSessionModule } from "../domain/assistantSession";
 import {
   // assistantAppendKey, assistantSessionsKey, assistantTurnsKey, courseNoteDraftKey,
   // 2026-12-08：浮窗选择列表与历史页共用缓存及文件夹名称。
@@ -34,16 +39,36 @@ import {
 import type { AssistantTurn, CourseNoteTreeEntry } from "../services/desktop";
 import { NoteMarkdown } from "../components/NoteMarkdown";
 // 2026-12-08：浮窗读取当前页面的结构化数据，并允许临时关闭共享。
-import { readAssistantPageContext, useAssistantPageLabel } from "../services/assistantContext";
+// import { readAssistantPageContext, useAssistantPageLabel } from "../services/assistantContext";
+// 2026-12-12：监听具体题页，切换同模块页面时也能撤回附带资料。
+import { readAssistantPageContext, useAssistantPageProvider } from "../services/assistantContext";
 // 2026-12-10：发送前用明确选取的一次性页面快照授权资料共享。
 import type { AssistantPageContext } from "../services/assistantContext";
 // 2026-12-10：备份和重置不与正在归档的助手对话交错。
 import { trackWorkspaceWrite } from "../services/workspaceWrites";
+// 2026-12-13：真题权限独立于当前题页附件，并随接收模型连接保存。
+// import { createPracticeReader, maxPracticeQueries } from "../services/assistantPractice";
+// 2026-12-13：限制单轮随模型传输的资料量。
+import { boundPracticeResult, createPracticeReader, maxPracticeQueries } from "../services/assistantPractice";
+import type { AiModelConnection } from "../services/desktop";
+// 2026-12-13：助手的文档选择器与备忘录共用相对路径和树分组。
+import { courseNoteAncestors, courseNoteFolderName, courseNoteParent, indexCourseNoteTree } from "../domain/courseNoteTree";
 
 const avatarWidth = 76;
 const avatarHeight = 100;
 const margin = 12;
 const positionKey = "ietls4pass-assistant-position";
+// 2026-12-13：本机记住用户已授权的连接地址和模型。
+const practiceGrantKey = "ietls4pass-assistant-practice-grants";
+const practiceModelKey = ({ id, baseUrl, model }: Pick<AiModelConnection, "id" | "baseUrl" | "model">) =>
+  JSON.stringify([id, baseUrl, model]);
+
+function readPracticeGrants(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(practiceGrantKey) ?? "[]");
+    return Array.isArray(value) ? value.filter((key): key is string => typeof key === "string") : [];
+  } catch { return []; }
+}
 type Position = { x: number; y: number };
 // 2026-12-08：独立保存浮窗的位置和尺寸，常规工作区下至少 320 × 300。
 const panelKey = "ietls4pass-assistant-panel";
@@ -58,7 +83,21 @@ type ResizeCorner = "top-left" | "bottom-right";
 type PanelGesture = { pointerId: number; start: Position; rect: PanelRect; mode: "move" | ResizeCorner };
 type NewSessionRequest = { folderId: number | null };
 // 2026-12-10：页面快照和接收模型一起标记同一次发送与重试。
-type SharedPage = { page: AssistantPageContext; destination: { id: number; name: string; baseUrl: string; model: string } };
+// type SharedPage = { page: AssistantPageContext; destination: { id: number; name: string; baseUrl: string; model: string } };
+// 2026-12-12：把附带权限绑定到选中的页面实例和模型目的地。
+type SharedPage = {
+  page: AssistantPageContext;
+  provider: NonNullable<ReturnType<typeof useAssistantPageProvider>>;
+  destination: { id: number; name: string; baseUrl: string; model: string };
+};
+// 2026-12-12：各模块独立记住会话、草稿和发送结果，AI 会话页可打开任意归档。
+type AssistantViewKey = AssistantSessionModule | "history";
+type AssistantConversationView = { sessionId?: string; newFolderId: number | null; draft: string; pending: string; error: string };
+const emptyConversationView: AssistantConversationView = { newFolderId: null, draft: "", pending: "", error: "" };
+type AssistantMessageRequest = {
+  sessionId: string; text: string; id: string; sharedPage?: SharedPage; page?: AssistantPageContext;
+  originModule?: AssistantSessionModule;
+};
 type AppendRequest = { sessionId: string; turnId: string; noteId: string };
 // 2026-12-08：点选文件和提交新建表单分别携带实际写入目标。
 type WriteTarget = { noteId: string } | { title: string; folder: string | null };
@@ -140,14 +179,20 @@ function AssistantNoteTree({ turn, busy, onWrite }: {
   onWrite?: (target: WriteTarget) => void;
 }) {
   const notes = useQuery({ queryKey: courseNotesKey, queryFn: desktop.listCourseNotes, refetchOnMount: "always" });
+  // const [expanded, setExpanded] = useState(() => new Set(turn.targets.flatMap(({ id }) =>
+  //   id.includes("/") ? [id.split("/")[0]] : [])));
+  // 2026-12-13：待写入的笔记可能在子目录，默认展开其完整路径。
   const [expanded, setExpanded] = useState(() => new Set(turn.targets.flatMap(({ id }) =>
-    id.includes("/") ? [id.split("/")[0]] : [])));
+    courseNoteAncestors(courseNoteParent(id)))));
   const [creating, setCreating] = useState(() => Boolean(turn.newNote && onWrite));
   const [title, setTitle] = useState(turn.newNote?.title ?? "");
   const [folder, setFolder] = useState(turn.newNote?.folder ?? "");
   const folders = notes.data?.folders ?? [];
   const documents = notes.data?.notes ?? [];
-  const destination = folders.find((name) => name.toLowerCase() === folder.toLowerCase()) ?? "";
+  // const destination = folders.find((name) => name.toLowerCase() === folder.toLowerCase()) ?? "";
+  // 2026-12-13：按实际目录匹配模型指定的位置，缺少目标路径时等待用户选定。
+  const destination = folder ? folders.find((name) => name.toLowerCase() === folder.toLowerCase()) : "";
+  const { foldersByParent, notesByFolder } = indexCourseNoteTree(folders, documents);
 
   function renderNote(note: CourseNoteTreeEntry) {
     const label = <><FileText size={15} aria-hidden="true" /><span>{note.title}</span></>;
@@ -165,9 +210,13 @@ function AssistantNoteTree({ turn, busy, onWrite }: {
     {notes.data && <>
       {!folders.length && !documents.length && <p className="muted">暂无文档。</p>}
       <ul className="assistant-note-tree" aria-label="备忘录文档树">
-        {folders.map((name) => {
+        {/* {folders.map((name) => { ... })} */}
+        {/* 2026-12-13：按真正的父子关系浏览文档，根目录和任意子目录使用同一个追加入口。 */}
+        {(foldersByParent.get(null) ?? []).map(function renderFolder(name): ReactNode {
           const open = expanded.has(name);
-          const children = documents.filter((note) => note.folder === name);
+          // const children = documents.filter((note) => note.folder === name);
+          const children = foldersByParent.get(name) ?? [];
+          const entries = notesByFolder.get(name) ?? [];
           return <li key={name} className="note-tree-row">
             <button type="button" className="note-tree-label note-tree-folder" aria-expanded={open} title={name}
               onClick={() => setExpanded((current) => {
@@ -177,20 +226,29 @@ function AssistantNoteTree({ turn, busy, onWrite }: {
                 return next;
               })}>
               {open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
-              <span>{name}</span>
+              {/* <span>{name}</span> */}
+              <span>{courseNoteFolderName(name)}</span>
             </button>
             {open && <ul className="note-tree-children">
-              {children.length ? children.map(renderNote) : <li className="note-tree-empty">空文件夹</li>}
+              {/* {children.length ? children.map(renderNote) : <li className="note-tree-empty">空文件夹</li>} */}
+              {children.map(renderFolder)}
+              {entries.map(renderNote)}
+              {!children.length && !entries.length && <li className="note-tree-empty">空文件夹</li>}
             </ul>}
           </li>;
         })}
-        {documents.filter((note) => note.folder === null).map(renderNote)}
+        {/* {documents.filter((note) => note.folder === null).map(renderNote)} */}
+        {(notesByFolder.get(null) ?? []).map(renderNote)}
       </ul>
       {onWrite && (creating ? <form className="assistant-note-create" onSubmit={(event) => {
         event.preventDefault();
-        if (!busy && title.trim()) onWrite({ title: title.trim(), folder: destination || null });
+        // if (!busy && title.trim()) onWrite({ title: title.trim(), folder: destination || null });
+        // 2026-12-13：子目录不存在时保留选择表单，让用户确认实际位置。
+        if (!busy && destination !== undefined && title.trim()) onWrite({ title: title.trim(), folder: destination || null });
       }}>
-        <select aria-label="保存位置" value={destination} disabled={busy} onChange={(event) => setFolder(event.currentTarget.value)}>
+        {/* <select aria-label="保存位置" value={destination} disabled={busy} onChange={(event) => setFolder(event.currentTarget.value)}> */}
+        <select aria-label="保存位置" value={destination ?? folder} disabled={busy} onChange={(event) => setFolder(event.currentTarget.value)}>
+          {destination === undefined && <option value={folder} disabled>{folder}（请选择已有目录）</option>}
           <option value="">根目录</option>
           {folders.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
@@ -198,7 +256,8 @@ function AssistantNoteTree({ turn, busy, onWrite }: {
           disabled={busy} onChange={(event) => setTitle(event.currentTarget.value)} />
         <div className="table-actions">
           <button className="button secondary" type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button>
-          <button className="button primary" type="submit" disabled={busy || !title.trim()}>创建并写入</button>
+          {/* <button className="button primary" type="submit" disabled={busy || !title.trim()}>创建并写入</button> */}
+          <button className="button primary" type="submit" disabled={busy || destination === undefined || !title.trim()}>创建并写入</button>
         </div>
       </form> : <button type="button" className="button secondary assistant-new-note" disabled={busy}
         onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />新建文档</button>)}
@@ -215,13 +274,18 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   mainContent: RefObject<HTMLElement>;
   newSessionRequest?: NewSessionRequest;
 }) {
+  // 2026-12-12：全局助手随路由更新首条消息可归入的模块。
+  const { pathname } = useLocation();
+  // 2026-12-12：AI 会话页保留全部历史入口，学习页使用所在模块的上下文。
+  const module = assistantSessionModuleForPath(pathname);
+  const viewKey: AssistantViewKey = pathname.replace(/\/+$/, "") === "/assistant-history" ? "history" : module;
   const cache = useQueryClient();
   const heading = useId();
   const panelId = useId();
   // 2026-12-08：历史切换菜单独立控制，不影响当前对话的输入状态。
   const pickerId = useId();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [newFolderId, setNewFolderId] = useState<number | null>(null);
+  // const [newFolderId, setNewFolderId] = useState<number | null>(null);
   const handledNewSession = useRef<NewSessionRequest | undefined>(undefined);
   const sessionDrafts = useRef(new Map<string, string>());
   const historyButton = useRef<HTMLButtonElement>(null);
@@ -240,35 +304,109 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   // 2026-12-10：同一份授权同时锁定资料快照和用户看到的目标模型。
   // const [sharedPage, setSharedPage] = useState<{ page: AssistantPageContext; destination: { id: number; name: string; baseUrl: string; model: string } }>();
   // 2026-12-10：已授权的快照在重试时继续使用。
-  const [sharedPage, setSharedPage] = useState<SharedPage>();
-  const pageLabel = useAssistantPageLabel();
+  // const [sharedPage, setSharedPage] = useState<SharedPage>();
+  // const pageLabel = useAssistantPageLabel();
+  // 2026-12-12：只在仍处于已选择的题页和模型时展示“已附带”。
+  const [selectedPage, setSharedPage] = useState<SharedPage>();
+  const pageProvider = useAssistantPageProvider();
+  const pageLabel = pageProvider?.label;
   // 2026-12-10：附带页面资料前展示当前模型连接。
   const modelConnections = useQuery({ queryKey: ["ai-model-connections"], queryFn: desktop.aiModels, enabled: open });
   const activeConnection = modelConnections.data?.find((connection) => connection.active);
+  // 2026-12-13：可以在任何模块提问，本轮仅向已授权的当前模型提供查询结果。
+  const [practiceGrants, setPracticeGrants] = useState(readPracticeGrants);
+  const grant = activeConnection && practiceModelKey(activeConnection);
+  const practiceDestination = activeConnection && grant && practiceGrants.includes(grant) ? activeConnection : undefined;
+
+  function togglePracticeAccess() {
+    if (!activeConnection || !grant) return;
+    const { name, model } = activeConnection;
+    if (!practiceDestination && !window.confirm(
+      `允许 ${name}（${model}）在你提问时读取四科真题资料？相关题库内容、练习记录和做题笔记会发给此模型。`,
+    )) return;
+    const next = practiceDestination ? practiceGrants.filter((key) => key !== grant) : [...practiceGrants, grant];
+    try { localStorage.setItem(practiceGrantKey, JSON.stringify(next)); } catch { /* 当前打开的应用内仍可使用。 */ }
+    setPracticeGrants(next);
+  }
+  // 2026-12-12：更换题页、连接、地址或模型后须重新附带当前资料。
+  const sharedPage = selectedPage && selectedPage.provider === pageProvider && activeConnection
+    && selectedPage.destination.id === activeConnection.id
+    && selectedPage.destination.baseUrl === activeConnection.baseUrl
+    && selectedPage.destination.model === activeConnection.model ? selectedPage : undefined;
+  useEffect(() => {
+    // if (selectedPage && !sharedPage) setSharedPage(undefined);
+    // 2026-12-12：只在确认切换题页或模型后撤回附件，模型列表加载期间保留选择。
+    if (selectedPage && (selectedPage.provider !== pageProvider || (modelConnections.isSuccess && !sharedPage))) {
+      setSharedPage(undefined);
+    }
+  // }, [selectedPage, sharedPage]);
+  }, [modelConnections.isSuccess, pageProvider, selectedPage, sharedPage]);
+  // 2026-12-12：显示本节实际附带了多少句原文，让使用者能在发送前核对资料范围。
+  const listeningData = sharedPage?.page.module === "listening" ? sharedPage.page.data : undefined;
+  const transcript = listeningData?.transcript;
+  const transcriptCount = Array.isArray(transcript) ? transcript.length : 0;
+  const listeningAttachmentLabel = listeningData && (transcriptCount
+    ? `已附带本节题目和原文 · ${transcriptCount} 句${listeningData.transcriptStatus === "partial" ? "（部分）" : ""}`
+    : "已附带本节题目 · 缺原文");
   const [position, setPosition] = useState(readPosition);
   // 2026-12-08：拖动过的窗口独立保留，不跟随形象重新定位。
   const [panelRect, setPanelRect] = useState(readPanel);
   const panelGesture = useRef<PanelGesture | undefined>(undefined);
-  const [sessionId, setSessionId] = useState("");
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [pending, setPending] = useState("");
-  const [error, setError] = useState("");
+  // const [sessionId, setSessionId] = useState("");
+  // const [draft, setDraft] = useState("");
+  // const [sending, setSending] = useState(false);
+  // const [pending, setPending] = useState("");
+  // const [error, setError] = useState("");
+  // 2026-12-12：切页时从新模块读取状态，异步回复也写回发起时的模块。
+  const [conversationViews, setConversationViews] = useState<Partial<Record<AssistantViewKey, AssistantConversationView>>>({});
+  const view = conversationViews[viewKey] ?? emptyConversationView;
+  // const { newFolderId, draft, pending, error } = view;
+  // 2026-12-13：模块归档更新后，先确认所选会话仍在当前模块，再显示对应草稿。
+  const { newFolderId } = view;
+  const [sendingView, setSendingView] = useState<AssistantViewKey>();
+  const updateView = useCallback((patch: Partial<AssistantConversationView>) => {
+    setConversationViews((current) => ({
+      ...current,
+      [viewKey]: { ...(current[viewKey] ?? emptyConversationView), ...patch },
+    }));
+  }, [viewKey]);
   // const request = useRef<{ sessionId: string; text: string; id: string } | undefined>(undefined);
   // 2026-12-10：区分修改了附带资料的新发送和同一轮重试。
-  const request = useRef<{ sessionId: string; text: string; id: string; sharedPage?: SharedPage }>();
+  // const request = useRef<{ sessionId: string; text: string; id: string; sharedPage?: SharedPage }>();
+  // 2026-12-12：重试时复用同一份听力快照和请求号。
+  // const request = useRef<{ sessionId: string; text: string; id: string; sharedPage?: SharedPage; page?: AssistantPageContext }>();
+  // 2026-12-12：同一首条消息重试时沿用原模块归属。
+  // const request = useRef<{
+  //   sessionId: string; text: string; id: string; sharedPage?: SharedPage; page?: AssistantPageContext;
+  //   originModule?: AssistantSessionModule;
+  // }>();
+  // 2026-12-12：切换模块后保留各自的重试编号和发送快照。
+  const requests = useRef(new Map<AssistantViewKey, AssistantMessageRequest>());
   const inFlight = useRef(false);
   const avatar = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; origin: Position; start: Position; moved: boolean } | undefined>(undefined);
   const dragged = useRef(false);
-  const turns = useQuery({
-    queryKey: assistantTurnsKey(sessionId), queryFn: () => desktop.listAssistantTurns(sessionId), enabled: Boolean(sessionId),
-  });
+  // const turns = useQuery({
+  //   queryKey: assistantTurnsKey(sessionId), queryFn: () => desktop.listAssistantTurns(sessionId), enabled: Boolean(sessionId),
+  // });
   // 2026-12-08：仅在浮窗切换历史时查询会话菜单。
-  const sessions = useQuery({
-    queryKey: assistantSessionsKey, queryFn: desktop.listAssistantSessions, enabled: open && historyOpen,
+  // const sessions = useQuery({
+  //   queryKey: assistantSessionsKey, queryFn: desktop.listAssistantSessions, enabled: open && historyOpen,
+  // });
+  // 2026-12-12：打开浮窗时读取本模块历史，首次访问显示最近的一条。
+  const sessions = useQuery({ queryKey: assistantSessionsKey, queryFn: desktop.listAssistantSessions, enabled: open });
+  const visibleSessions = viewKey === "history" ? sessions.data : sessions.data?.filter((entry) => entry.originModule === module);
+  // const sessionId = view.sessionId ?? (viewKey === "history" ? "" : visibleSessions?.[0]?.id ?? "");
+  // 2026-12-13：已移到其他模块的会话从原模块浮窗中退出。
+  const selectionMoved = viewKey !== "history" && Boolean(sessions.data?.some((entry) =>
+    entry.id === view.sessionId && entry.originModule !== module));
+  const sessionId = (selectionMoved ? undefined : view.sessionId) ?? (viewKey === "history" ? "" : visibleSessions?.[0]?.id ?? "");
+  const { draft, pending, error } = selectionMoved ? emptyConversationView : view;
+  const resolvingSession = viewKey !== "history" && view.sessionId === undefined && sessions.isPending;
+  const turns = useQuery({
+    queryKey: assistantTurnsKey(sessionId), queryFn: () => desktop.listAssistantTurns(sessionId), enabled: open && Boolean(sessionId),
   });
   const folders = useQuery({
     queryKey: assistantFoldersKey, queryFn: desktop.listAssistantFolders, enabled: open && historyOpen,
@@ -282,28 +420,54 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       return desktop.applyAssistantAppend(sessionId, turnId, noteId);
     },
   });
-  const busy = sending || append.isPending;
+  // const busy = sending || append.isPending;
+  // 2026-12-12：保持单轮发送限制，处理中状态随发起模块显示。
+  const busy = Boolean(sendingView) || append.isPending;
+  const busyHere = sendingView === viewKey;
+
+  // 2026-12-12：模块切换后关闭上个模块的会话菜单，并重新选择页面资料。
+  useEffect(() => {
+    setHistoryOpen(false);
+    setSharedPage(undefined);
+  }, [viewKey]);
+
+  // 2026-12-13：切换归档模块后保留旧会话的草稿，避免带到模块内下一条会话。
+  useEffect(() => {
+    if (!selectionMoved || !view.sessionId || busy) return;
+    sessionDrafts.current.set(view.sessionId, view.draft);
+    requests.current.delete(viewKey);
+    setSharedPage(undefined);
+    updateView({ sessionId: undefined, newFolderId: null, draft: "", pending: "", error: "" });
+  }, [busy, selectionMoved, updateView, view.draft, view.sessionId, viewKey]);
 
   // 2026-12-08：普通新建和从历史树新建共用同一会话切换逻辑。
   const startNewSession = useCallback((folderId: number | null) => {
     if (sessionId) sessionDrafts.current.set(sessionId, draft);
-    setSessionId("");
-    setNewFolderId(folderId);
-    setDraft("");
+    // setSessionId("");
+    // setNewFolderId(folderId);
+    // setDraft("");
+    // 2026-12-12：显式新建时只重置当前模块的输入区。
+    updateView({ sessionId: "", newFolderId: folderId, draft: "", error: "" });
     // 2026-12-10：新会话重新取得页面资料的授权。
     setSharedPage(undefined);
-    setError("");
+    // setError("");
     setHistoryOpen(false);
-    request.current = undefined;
+    // request.current = undefined;
+    // 2026-12-12：清除当前模块前一条消息的重试状态。
+    requests.current.delete(viewKey);
     setOpen(true);
     input.current?.focus();
-  }, [draft, sessionId]);
+  // }, [draft, sessionId]);
+  }, [draft, sessionId, updateView, viewKey]);
 
   useEffect(() => {
-    if (!newSessionRequest || busy || newSessionRequest === handledNewSession.current) return;
+    // if (!newSessionRequest || busy || newSessionRequest === handledNewSession.current) return;
+    // 2026-12-12：历史页新建请求只交给历史页的浮窗状态，等待中的请求不会影响其他模块。
+    if (viewKey !== "history" || !newSessionRequest || busy || newSessionRequest === handledNewSession.current) return;
     handledNewSession.current = newSessionRequest;
     startNewSession(newSessionRequest.folderId);
-  }, [busy, newSessionRequest, startNewSession]);
+  // }, [busy, newSessionRequest, startNewSession]);
+  }, [busy, newSessionRequest, startNewSession, viewKey]);
 
   useEffect(() => {
     // function resize() { setPosition((current) => keepOnScreen(current)); }
@@ -332,18 +496,24 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   // 2026-12-08：独立历史页删除当前会话时，保留输入内容并切换到新对话。
   useEffect(() => {
     if (sessionId && !busy && turns.data?.length === 0) {
-      setSessionId("");
+      // setSessionId("");
       // 2026-12-08：被删除的会话切换到根目录的新对话。
-      setNewFolderId(null);
+      // setNewFolderId(null);
+      // 2026-12-12：删除后只清理所属的浮窗状态，保留当前输入。
+      updateView({ sessionId: "", newFolderId: null });
       sessionDrafts.current.delete(sessionId);
-      request.current = undefined;
+      // request.current = undefined;
+      requests.current.delete(viewKey);
     }
-  }, [busy, sessionId, turns.data]);
+  // }, [busy, sessionId, turns.data]);
+  }, [busy, sessionId, turns.data, updateView, viewKey]);
 
   function close() {
     setOpen(false);
     // 2026-12-10：关闭对话框时撤回待发送的页面资料。
-    setSharedPage(undefined);
+    // setSharedPage(undefined);
+    // 2026-12-12：关闭再打开助手时，保留当前题页和会话内已经选中的听力资料。
+    setSharedPage((current) => current?.page.module === "listening" ? current : undefined);
     // 2026-12-08：关闭浮窗时收起历史菜单。
     setHistoryOpen(false);
     // avatar.current?.focus();
@@ -357,11 +527,14 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       // 2026-12-10：切换历史会话时撤回上一会话待发送的资料。
       setSharedPage(undefined);
       if (sessionId) sessionDrafts.current.set(sessionId, draft);
-      setSessionId(id);
-      setNewFolderId(null);
-      setDraft(sessionDrafts.current.get(id) ?? "");
-      setError("");
-      request.current = undefined;
+      // setSessionId(id);
+      // setNewFolderId(null);
+      // setDraft(sessionDrafts.current.get(id) ?? "");
+      // setError("");
+      // request.current = undefined;
+      // 2026-12-12：记住该模块选中的会话，返回模块时恢复选择和草稿。
+      updateView({ sessionId: id, newFolderId: null, draft: sessionDrafts.current.get(id) ?? "", error: "" });
+      requests.current.delete(viewKey);
     }
     setHistoryOpen(false);
     input.current?.focus();
@@ -389,21 +562,37 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || inFlight.current) return;
+    // if (!text || inFlight.current) return;
+    // 2026-12-12：先确定当前模块的会话，再把消息交给对应的对话。
+    if (!text || inFlight.current || resolvingSession) return;
+    // 2026-12-12：已有附件但尚未核对模型连接时保留草稿，避免发出缺少原文的消息。
+    if (selectedPage && !sharedPage) {
+      // setError("暂时无法确认附件的题页或接收模型，请核对附件状态后再发送。");
+      // 2026-12-12：错误提示保留在发起消息的模块。
+      updateView({ error: "暂时无法确认附件的题页或接收模型，请核对附件状态后再发送。" });
+      return;
+    }
     inFlight.current = true;
-    setSending(true);
-    setPending(text);
-    setError("");
-    const previous = request.current;
+    // setSending(true);
+    // setPending(text);
+    // setError("");
+    // const previous = request.current;
+    // 2026-12-12：发送中的消息和重试记录归入当前模块。
+    setSendingView(viewKey);
+    updateView({ pending: text, error: "" });
+    const previous = requests.current.get(viewKey);
     const activeId = sessionId || (previous?.text === text ? previous.sessionId : crypto.randomUUID());
     // const id = previous?.text === text && previous.sessionId === activeId ? previous.id : crypto.randomUUID();
     // request.current = { sessionId: activeId, id, text };
     // 2026-12-10：消费本轮授权，下一轮可以重新选取页面快照。
     // setSharedPage(undefined);
     // 2026-12-10：重试保留已授权的页面资料，只有发送内容和资料相同才沿用旧请求号。
-    const id = previous?.text === text && previous.sessionId === activeId && previous.sharedPage === sharedPage
-      ? previous.id : crypto.randomUUID();
-    request.current = { sessionId: activeId, id, text, sharedPage };
+    // const id = previous?.text === text && previous.sessionId === activeId && previous.sharedPage === sharedPage
+    //   ? previous.id : crypto.randomUUID();
+    // request.current = { sessionId: activeId, id, text, sharedPage };
+    // 2026-12-12：仅相同的消息和附带范围允许按原请求重试。
+    const retry = previous?.text === text && previous.sessionId === activeId && previous.sharedPage === sharedPage ? previous : undefined;
+    const id = retry?.id ?? crypto.randomUUID();
     try {
       // const turn = await desktop.sendAssistantMessage(activeId, id, text);
       // 2026-12-08：续写使用已存在会话，阻止在历史页删除后自动恢复。
@@ -417,26 +606,72 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       // 2026-12-10：只使用用户明确选取并看到来源的页面快照。
       // const turn = await desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId, sharedPage);
       // 2026-12-10：发送前由后端检查当前模型仍与本轮授权一致。
-      const turn = await desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId, sharedPage?.page, sharedPage?.destination);
+      // const turn = await desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId, sharedPage?.page, sharedPage?.destination);
       // 2026-12-10：收到本轮回复后才消费页面授权，发送失败可直接重试。
-      setSharedPage((current) => current === sharedPage ? undefined : current);
+      // setSharedPage((current) => current === sharedPage ? undefined : current);
+      // 2026-12-12：听力追问刷新同一题页的资料，发送失败则重发本轮原快照。
+      const listening = sharedPage?.page.module === "listening";
+      const currentPage = sharedPage && readAssistantPageContext(sharedPage.provider);
+      if (sharedPage && !currentPage) {
+        setSharedPage(undefined);
+        throw new Error("当前题页已切换，请重新附带页面资料。");
+      }
+      const page = retry ? retry.page : listening ? currentPage : sharedPage?.page;
+      // request.current = { sessionId: activeId, id, text, sharedPage, page };
+      // const turn = await desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId, page, sharedPage?.destination);
+      // 2026-12-12：新会话记录当时所在的模块，续聊仅追加消息。
+      // const originModule = sessionId ? undefined : retry?.originModule ?? assistantSessionModuleForPath(pathname);
+      // request.current = { sessionId: activeId, id, text, sharedPage, page, originModule };
+      // 2026-12-12：以发送时的模块创建会话，导航期间同一请求仍有独立记录。
+      const originModule = sessionId ? undefined : retry?.originModule ?? module;
+      requests.current.set(viewKey, { sessionId: activeId, id, text, sharedPage, page, originModule });
+      // const turn = await desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId, page, sharedPage?.destination, originModule);
+      // 2026-12-13：模型提出查询时在本机读资料，最终只保存用户的一条消息和助手的正式回复。
+      const destination = practiceDestination && { id: practiceDestination.id, baseUrl: practiceDestination.baseUrl, model: practiceDestination.model };
+      const results: Record<string, unknown>[] = [];
+      const requestTurn = () => desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId,
+        page, sharedPage?.destination, originModule, destination, results);
+      let turn = await requestTurn();
+      if ("practiceQuery" in turn) {
+        // const readPractice = createPracticeReader();
+        // 2026-12-13：仅在问题明确查询当前题页时读取其快照。
+        const readPractice = createPracticeReader(() => pageProvider && readAssistantPageContext(pageProvider));
+        while ("practiceQuery" in turn && destination && results.length < maxPracticeQueries) {
+          const query = turn.practiceQuery;
+          const result = await readPractice(query).catch((reason: unknown) => ({ query, error: errorText(reason) }));
+          // results.push(result);
+          // 2026-12-13：按资料字段限制单次查询结果体积。
+          results.push(boundPracticeResult(result));
+          turn = await requestTurn();
+        }
+      }
+      if ("practiceQuery" in turn) throw new Error("真题查询没有返回最终回复，请缩小范围重试。");
+      if (!listening) setSharedPage((current) => current === sharedPage ? undefined : current);
       await updateTurn(activeId, turn);
       sessionDrafts.current.delete(sessionId);
-      setSessionId(activeId);
-      setNewFolderId(null);
-      setDraft("");
-      setPending("");
-      request.current = undefined;
+      // setSessionId(activeId);
+      // setNewFolderId(null);
+      // setDraft("");
+      // setPending("");
+      // request.current = undefined;
+      // 2026-12-12：回复完成时只刷新发起模块，其他模块继续显示自己的会话和草稿。
+      updateView({ sessionId: activeId, newFolderId: null, draft: "", pending: "" });
+      requests.current.delete(viewKey);
       // if (!turn.appliedLabel && turn.targets.length === 1) {
       // 2026-12-08：已明确指定唯一文档时继续直接追加。
       if (!turn.appliedLabel && !turn.showTree && turn.targets.length === 1) {
         await apply(activeId, turn, turn.targets[0].id);
       }
     } catch (reason) {
-      setError(errorText(reason));
+      // setError(errorText(reason));
+      // 2026-12-12：切页后的发送错误仍显示在原模块。
+      updateView({ error: errorText(reason) });
     } finally {
-      setPending("");
-      setSending(false);
+      // setPending("");
+      // setSending(false);
+      // 2026-12-12：结束原模块的发送状态。
+      updateView({ pending: "" });
+      setSendingView(undefined);
       inFlight.current = false;
     }
   }
@@ -446,8 +681,11 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   async function chooseTarget(turn: AssistantTurn, target: WriteTarget) {
     if (inFlight.current) return;
     inFlight.current = true;
-    setSending(true);
-    setError("");
+    // setSending(true);
+    // setError("");
+    // 2026-12-12：备忘录写入状态也随发起写入的模块显示。
+    setSendingView(viewKey);
+    updateView({ error: "" });
     try {
       // await apply(sessionId, turn, noteId);
       // 2026-12-08：新建成功后刷新备忘录目录，提交失败则保留表单。
@@ -460,9 +698,13 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
         if (result.targetId) await cache.invalidateQueries({ queryKey: courseNoteKey(result.targetId) });
       }
     } catch (reason) {
-      setError(errorText(reason));
+      // setError(errorText(reason));
+      // 2026-12-12：写入错误返回发起模块的当前对话。
+      updateView({ error: errorText(reason) });
     } finally {
-      setSending(false);
+      // setSending(false);
+      // 2026-12-12：结束本次备忘录写入的处理中状态。
+      setSendingView(undefined);
       inFlight.current = false;
     }
   }
@@ -589,7 +831,9 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       <header className="section-heading assistant-heading assistant-panel-title"
         {...(!docked ? panelPointerHandlers : {})}
         onPointerDown={docked ? undefined : (event) => startPanelGesture(event, "move")}>
-        <h2 id={heading}>AI 助手</h2>
+        {/* <h2 id={heading}>AI 助手</h2> */}
+        {/* 2026-12-12：在浮窗标题上显示当前会话所属的模块。 */}
+        <h2 id={heading}>AI 助手{viewKey !== "history" && ` · ${assistantSessionModules[module]}`}</h2>
         <div className="table-actions">
           {/* 2026-12-08：历史会话切换按钮位于新建和关闭按钮的左侧。 */}
           <button ref={historyButton} className="button secondary" type="button" aria-label="切换历史会话" title="切换历史会话"
@@ -619,9 +863,12 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       {historyOpen && <div id={pickerId} className="assistant-session-picker">
         {sessions.isPending && <p className="muted" role="status">正在读取会话…</p>}
         {sessions.isError && <p className="notice danger" role="alert">{errorText(sessions.error)}</p>}
-        {sessions.data?.length === 0 && <p className="muted">暂无会话。</p>}
+        {/* {sessions.data?.length === 0 && <p className="muted">暂无会话。</p>} */}
+        {/* 2026-12-12：模块内的历史菜单显示本模块会话，AI 会话页显示所有会话。 */}
+        {visibleSessions?.length === 0 && <p className="muted">{viewKey === "history" ? "暂无会话。" : "这个模块还没有会话。"}</p>}
         <ul aria-label="历史会话">
-          {sessions.data?.map((session) => {
+          {/* {sessions.data?.map((session) => { */}
+          {visibleSessions?.map((session) => {
             const folder = folders.data?.find(({ id }) => id === session.folderId)?.name;
             return <li className="note-tree-row" key={session.id}>
               <button type="button" className="note-tree-label" aria-pressed={session.id === sessionId}
@@ -633,9 +880,12 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
           })}
         </ul>
       </div>}
-      <div className="assistant-messages" ref={body} aria-busy={busy}>
+      {/* <div className="assistant-messages" ref={body} aria-busy={busy}> */}
+      {/* 2026-12-12：当前模块单独显示对话加载和处理状态。 */}
+      <div className="assistant-messages" ref={body} aria-busy={busyHere || resolvingSession}>
         {/* 2026-12-08：切换到尚未加载的会话时显示读取状态。 */}
-        {sessionId && turns.isPending && <p className="muted" role="status">正在读取对话…</p>}
+        {/* {sessionId && turns.isPending && <p className="muted" role="status">正在读取对话…</p>} */}
+        {(resolvingSession || (sessionId && turns.isPending)) && <p className="muted" role="status">正在读取对话…</p>}
         {turns.isError && <p className="notice danger" role="alert">{errorText(turns.error)}</p>}
         {/* 2026-12-08：待选位置的请求直接展示当前树，原单目标按钮保留作重试。 */}
         {/* <Transcript turns={turns.data ?? []} actions={(turn) => !turn.appliedLabel && turn.targets.length > 0 && ...} /> */}
@@ -651,7 +901,8 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
               </button>)}
           </div>)} />
         {pending && <p className="assistant-user">{pending}</p>}
-        {busy && <p className="muted" role="status">处理中…</p>}
+        {/* {busy && <p className="muted" role="status">处理中…</p>} */}
+        {busyHere && <p className="muted" role="status">处理中…</p>}
       </div>
       {error && <p className="notice danger assistant-error" role="alert">{error}</p>}
       {/* 2026-12-08：单个标记显示页面来源和本轮共享状态。 */}
@@ -661,37 +912,63 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
         {includePage ? `当前页面 · ${pageLabel}` : "当前页面已关闭"}
       </button>} */}
       {/* 2026-12-10：提示实际资料名称和接收模型，笔记正文或草稿单独确认。 */}
+      {/* 2026-12-13：在输入框上方并列展示真题授权和当前页附件。 */}
+      <div className="assistant-context-actions">
+        <button className="button secondary assistant-context-toggle" type="button"
+          aria-pressed={Boolean(practiceDestination)} disabled={busy || !activeConnection}
+          title={practiceDestination ? `已允许 ${practiceDestination.name} 按需查询四科真题，点击关闭`
+            : "允许当前模型按需查询四科题源、练习历史、复盘笔记和生词"}
+          onClick={togglePracticeAccess}>真题资料{practiceDestination ? " · 已开启" : ""}</button>
       {(pageLabel || sharedPage) && <button className="button secondary assistant-context-toggle" type="button" aria-pressed={Boolean(sharedPage)}
         disabled={busy || (!sharedPage && !activeConnection)} onClick={() => {
           if (sharedPage) { setSharedPage(undefined); return; }
-          const page = readAssistantPageContext();
+          // const page = readAssistantPageContext();
+          // 2026-12-12：选择并绑定当前题页，防止导航后发送上一页资料。
+          if (!pageProvider) return;
+          const page = readAssistantPageContext(pageProvider);
           // if (page?.module === "notes" && !window.confirm(`将「${page.title}」的笔记内容发送给 ${activeConnection?.name}？当前编辑草稿也可能包含在内。`)) return;
           // setSharedPage(page);
           // 2026-12-10：附带资料前记录目的地址，发送时可识别连接切换。
           if (!page || !activeConnection) return;
           const { id, name, baseUrl, model } = activeConnection;
           if (page.module === "notes" && !window.confirm(`将「${page.title}」的笔记内容发送给 ${name}（${model}）？当前编辑草稿也可能包含在内。`)) return;
-          setSharedPage({ page, destination: { id, name, baseUrl, model } });
+          // setSharedPage({ page, destination: { id, name, baseUrl, model } });
+          // 2026-12-12：记住本次选择的题页和目的地。
+          setSharedPage({ page, provider: pageProvider, destination: { id, name, baseUrl, model } });
         // }} title={sharedPage ? `${sharedPage.page.title} → ${sharedPage.destination.name}（${sharedPage.destination.model}），点击移除`
         // 2026-12-10：已附带的写作页有题图时，在提示中说明图表数据范围。
         }} title={sharedPage ? [
           `${sharedPage.page.title} → ${sharedPage.destination.name}（${sharedPage.destination.model}），点击移除`,
+          // 2026-12-12：明确听力资料将在本题页用于后续追问。
+          sharedPage.page.module === "listening" ? "附带当前节的可用题面、答案、解析和听力原文，同一题页的追问继续附带。" : undefined,
           sharedPage.page.module === "writing" ? sharedPage.page.data.chartData : undefined,
         ].filter(Boolean).join("\n")
-          : `附带页面资料到 ${activeConnection?.name ?? "当前模型"}`}>
-        {sharedPage ? `已附带 · ${sharedPage.page.title}` : `附带 · ${pageLabel}`}
+          // : `附带页面资料到 ${activeConnection?.name ?? "当前模型"}`}>
+          // 2026-12-12：在附带前说明听力附件的范围和接收模型。
+          : pageLabel === "听力"
+            ? `附带当前节的可用题面、答案、解析和原文到 ${activeConnection?.name ?? "当前模型"}`
+            : `附带页面资料到 ${activeConnection?.name ?? "当前模型"}`}>
+        {/* {sharedPage ? `已附带 · ${sharedPage.page.title}` : `附带 · ${pageLabel}`} */}
+        {/* 2026-12-12：明确区分可附带、已附带和题库缺原文的状态。 */}
+        {listeningAttachmentLabel ?? (sharedPage ? `已附带 · ${sharedPage.page.title}`
+          : pageLabel === "听力" ? "点击附带本节题目和原文" : `附带 · ${pageLabel}`)}
       </button>}
+      </div>
       {/* <form className="assistant-compose" onSubmit={(event) => void send(event)}> */}
       {/* 2026-12-10：等待助手回复归档及本轮笔记追加完成。 */}
       <form className="assistant-compose" onSubmit={(event) => void trackWorkspaceWrite(send(event))}>
+        {/* <textarea ref={input} aria-label="消息" placeholder="输入消息" value={draft} rows={2} maxLength={4000}
+          readOnly={busy} onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={(event) => { ... }} /> */}
+        {/* 2026-12-12：在当前模块的输入区编辑并保存本地草稿。 */}
         <textarea ref={input} aria-label="消息" placeholder="输入消息" value={draft} rows={2} maxLength={4000}
-          readOnly={busy} onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={(event) => {
+          readOnly={busy || resolvingSession} onChange={(event) => updateView({ draft: event.currentTarget.value })} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             }
           }} />
-        <button className="button primary" type="submit" disabled={busy || !draft.trim()} title="发送" aria-label="发送">
+        {/* <button className="button primary" type="submit" disabled={busy || !draft.trim()} title="发送" aria-label="发送"> */}
+        <button className="button primary" type="submit" disabled={busy || resolvingSession || !draft.trim()} title="发送" aria-label="发送">
           <Send size={16} aria-hidden="true" /></button>
       </form>
       {/* 2026-12-08：右下角调整尺寸，键盘可用方向键操作。 */}

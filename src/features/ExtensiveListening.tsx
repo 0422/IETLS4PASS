@@ -8,10 +8,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // import { ArrowLeft, NotebookPen, Plus, Trash2, UserRound } from "lucide-react";
 // 2026-12-11：人物卡片随素材目录出现，首页只保留卡片删除操作。
-import { ArrowLeft, NotebookPen, Trash2, UserRound } from "lucide-react";
+// import { ArrowLeft, NotebookPen, Trash2, UserRound } from "lucide-react";
+// 2026-12-12：泛听音频沿用听力模块的播放和音量控件样式。
+import { ArrowLeft, NotebookPen, Pause, Play, Trash2, UserRound, Volume2, VolumeX } from "lucide-react";
 // import { useEffect, useId, useRef, useState } from "react";
 // 2026-12-11：素材树随素材清单更新，编辑笔记时复用已计算的层级。
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+// 2026-12-12：从媒体事件读取实际播放进度和控件状态。
+import type { SyntheticEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 // import { extensiveMaterials, type ExtensiveMaterial } from "../domain/extensiveListening";
 // import { extensiveMaterials, extensiveMaterialTree, type ExtensiveFolder, type ExtensiveMaterial } from "../domain/extensiveListening";
@@ -23,9 +27,93 @@ import { extensiveListeningKey, resourceFile } from "../services/resourceDirecto
 import { trackWorkspaceWrite } from "../services/workspaceWrites";
 import { NoteMarkdown } from "../components/NoteMarkdown";
 import { useNoteEditor, NoteEditorPanel, NotePicker } from "./notes/NoteEditor";
+// 2026-12-12：播放器与听力真题使用相同的时间显示格式。
+import { formatClock } from "./reading/usePracticeClock";
 
 const page = "/extensive-listening";
 const initialPeople = ["邹韵", "特朗普", "希拉里", "伊丽莎白二世"];
+
+// 2026-12-12：进度条只读取媒体当前时间，播放缓存仍由本机媒体元素管理。
+function MaterialAudio({ url, onErrorChange }: { url: string; onErrorChange: (hasError: boolean) => void }) {
+  const player = useRef<HTMLAudioElement>(null);
+  const [track, setTrack] = useState({ time: 0, duration: 0, playing: false, volume: 1, muted: false, rate: 1 });
+
+  function updateTrack(audio: HTMLAudioElement) {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+    setTrack({
+      time: audio.currentTime, duration, playing: !audio.paused && !audio.ended,
+      volume: audio.volume, muted: audio.muted, rate: audio.playbackRate,
+    });
+  }
+
+  function syncTrack(event: SyntheticEvent<HTMLAudioElement>) {
+    updateTrack(event.currentTarget);
+  }
+
+  function togglePlayback() {
+    const audio = player.current;
+    if (!audio) return;
+    if (audio.paused) void audio.play().catch(() => onErrorChange(true));
+    else audio.pause();
+  }
+
+  const playbackLabel = track.playing ? "暂停播放" : "播放";
+  const silent = track.muted || track.volume === 0;
+  const volumeLabel = silent ? "恢复声音" : "静音";
+  // 2026-12-12：时长尚未读出时仍显示实际已播放时间，等时长就绪后开放定位。
+  const progress = track.duration ? Math.min(track.time, track.duration) : 0;
+  const timeLabel = `${formatClock(track.time * 1000)} / ${track.duration ? formatClock(track.duration * 1000) : "--:--"}`;
+  return <div className="listening-player extensive-audio-controls" role="group" aria-label="泛听音频控制">
+    <audio ref={player} src={url} preload="metadata"
+      onLoadedMetadata={syncTrack} onDurationChange={syncTrack}
+      onTimeUpdate={syncTrack} onSeeked={syncTrack}
+      onPlay={syncTrack} onPause={syncTrack} onEnded={syncTrack}
+      onVolumeChange={syncTrack} onRateChange={syncTrack}
+      onPlaying={() => onErrorChange(false)} onError={() => onErrorChange(true)} />
+    <div className="listening-track">
+      <button type="button" className="listening-play-toggle" onClick={togglePlayback} aria-label={playbackLabel} title={playbackLabel}>
+        {track.playing ? <Pause size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
+      </button>
+      <input type="range" min={0} max={track.duration || 1} step="any" value={progress} aria-label="播放进度"
+        aria-valuetext={timeLabel}
+        disabled={!track.duration} onChange={(event) => {
+          const audio = player.current;
+          if (!audio) return;
+          audio.currentTime = event.currentTarget.valueAsNumber;
+          updateTrack(audio);
+        }} />
+      <span className="listening-time">{timeLabel}</span>
+    </div>
+    <div className="listening-player-actions">
+      <div className="listening-volume">
+        <button type="button" className="button secondary" aria-label={volumeLabel} title={volumeLabel} onClick={() => {
+          const audio = player.current;
+          if (!audio) return;
+          audio.muted = !silent;
+          if (silent && audio.volume === 0) audio.volume = 1;
+          updateTrack(audio);
+        }}>
+          {silent ? <VolumeX size={16} aria-hidden="true" /> : <Volume2 size={16} aria-hidden="true" />}
+        </button>
+        <input type="range" min={0} max={1} step={0.01} value={silent ? 0 : track.volume} aria-label="音量" onChange={(event) => {
+          const audio = player.current;
+          if (!audio) return;
+          audio.volume = event.currentTarget.valueAsNumber;
+          audio.muted = false;
+          updateTrack(audio);
+        }} />
+      </div>
+      <label>语速 <select value={track.rate} onChange={(event) => {
+        const audio = player.current;
+        if (!audio) return;
+        audio.playbackRate = Number(event.currentTarget.value);
+        updateTrack(audio);
+      }}>
+        {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
+      </select></label>
+    </div>
+  </div>;
+}
 
 function MaterialPlayer({ material }: { material: ExtensiveMaterial }) {
   const [video, setVideo] = useState(Boolean(material.video));
@@ -52,8 +140,11 @@ function MaterialPlayer({ material }: { material: ExtensiveMaterial }) {
         <button type="button" className="button secondary" aria-pressed={video} onClick={() => { setVideo(true); setMediaError(false); }}>视频</button>
       </div>}
     </div>
+    {/* {video ? <video key={url} src={url} controls preload="metadata" onError={() => setMediaError(true)} />
+      : <audio key={url} src={url} controls preload="metadata" onError={() => setMediaError(true)} />} */}
+    {/* 2026-12-12：泛听音频使用实际播放时间驱动的进度条。 */}
     {video ? <video key={url} src={url} controls preload="metadata" onError={() => setMediaError(true)} />
-      : <audio key={url} src={url} controls preload="metadata" onError={() => setMediaError(true)} />}
+      : <MaterialAudio key={url} url={url} onErrorChange={setMediaError} />}
     {mediaError && <p className="notice danger" role="alert">无法播放此素材，请检查文件或编码格式。</p>}
     {material.transcript && <section className="extensive-transcript" aria-label="听力原文">
       <button type="button" className="button secondary" aria-controls={transcriptId} aria-expanded={revealed}

@@ -12,6 +12,10 @@ import {
   assistantFoldersKey, assistantSessionsKey, assistantTurnsKey, desktop, desktopAvailable, errorText,
 } from "../services/desktop";
 import type { AssistantSession, AssistantTurn } from "../services/desktop";
+// 2026-12-12：会话树使用会话归档协议中定义的模块名称和顺序。
+// import { assistantSessionModules } from "../domain/assistantSession";
+// 2026-12-13：预设模块目录也能接收拖放的会话。
+import { assistantSessionModules, type AssistantSessionModule } from "../domain/assistantSession";
 import { Transcript } from "./Assistant";
 // import { NoteTreeMenu } from "./notes/CourseNotes";
 // 2027-01-11：助手会话与笔记依赖同一通用组件。
@@ -20,6 +24,23 @@ import { ListItemMenu } from "../components/ListItemMenu";
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 // 2026-12-08：自建文件夹使用数字 ID，月与日使用各自的 ISO 日期键。
 type FolderKey = number | string;
+// 2026-12-12：来源未知的旧会话使用独立分组，同一天在不同模块有独立折叠状态。
+function archiveModule(session: AssistantSession) {
+  const module = session.originModule;
+  return module && Object.hasOwn(assistantSessionModules, module) ? module : "unclassified";
+}
+
+function archiveFolderKey(module: string, day?: string) {
+  return day ? `module:${module}:${day}` : `module:${module}`;
+}
+
+// 2026-12-13：拖放目标可以是自建文件夹、自动归档入口或预设模块。
+type DropFolder = number | null | AssistantSessionModule;
+
+function isModuleFolder(module: string): module is AssistantSessionModule {
+  return Object.hasOwn(assistantSessionModules, module);
+}
+
 type Drag = {
   pointerId: number;
   x: number;
@@ -42,7 +63,9 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
   // 2026-12-08：非空文件夹与备忘录同样先显示提示。
   const [folderError, setFolderError] = useState("");
   const [moving, setMoving] = useState<AssistantSession>();
-  const [dropFolder, setDropFolder] = useState<number | null>();
+  // const [dropFolder, setDropFolder] = useState<number | null>();
+  // 2026-12-13：拖入预设模块时显示目标行高亮。
+  const [dropFolder, setDropFolder] = useState<DropFolder>();
   const drag = useRef<Drag | undefined>(undefined);
   const suppressClick = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -75,8 +98,20 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
           setExpanded((current) => [...new Set([...current, folderId])]);
         } else {
           const entry = cache.getQueryData<AssistantSession[]>(assistantSessionsKey)?.find(({ id }) => id === action.sessionId);
-          if (entry) setExpanded((current) => [...new Set([...current, entry.createdDay.slice(0, 7), entry.createdDay])]);
+          // if (entry) setExpanded((current) => [...new Set([...current, entry.createdDay.slice(0, 7), entry.createdDay])]);
+          // 2026-12-12：移出手动文件夹后，展开该会话所在模块和创建日期。
+          if (entry) {
+            const module = archiveModule(entry);
+            setExpanded((current) => [...new Set([...current, archiveFolderKey(module), archiveFolderKey(module, entry.createdDay)])]);
+          }
         }
+      }
+      // 2026-12-13：归入模块后展开目标模块和原来的日期，便于确认移动结果。
+      if (action.kind === "moveSessionToModule") {
+        const entry = cache.getQueryData<AssistantSession[]>(assistantSessionsKey)?.find(({ id }) => id === action.sessionId);
+        const keys = [archiveFolderKey(action.module)];
+        if (entry) keys.push(archiveFolderKey(action.module, entry.createdDay));
+        setExpanded((current) => [...new Set([...current, ...keys])]);
       }
       await Promise.all([
         cache.invalidateQueries({ queryKey: assistantSessionsKey }),
@@ -97,6 +132,7 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
   //   byFolder.set(entry.folderId, siblings);
   // }
   // 2026-12-08：没有手动目录的会话按创建日期归档，月份和日期按倒序展示。
+  // 2026-12-12：自动归档按模块和日期分组，已有的手动归属继续优先。
   const archive = new Map<string, Map<string, AssistantSession[]>>();
   const byFolder = new Map<number, AssistantSession[]>();
   for (const entry of entries) {
@@ -107,26 +143,50 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
       continue;
     }
     const day = entry.createdDay;
-    const month = day.slice(0, 7);
-    const days = archive.get(month) ?? new Map<string, AssistantSession[]>();
+    // const month = day.slice(0, 7);
+    // const days = archive.get(month) ?? new Map<string, AssistantSession[]>();
+    // 2026-12-12：每个模块包含各自的日期目录。
+    const module = archiveModule(entry);
+    const days = archive.get(module) ?? new Map<string, AssistantSession[]>();
     const siblings = days.get(day) ?? [];
     siblings.push(entry);
     days.set(day, siblings);
-    archive.set(month, days);
+    // archive.set(month, days);
+    archive.set(module, days);
   }
-  const rootFolderKeys: FolderKey[] = [...directories.map(({ id }) => id), ...archive.keys()];
-  const folderKeys = [...rootFolderKeys];
-  for (const days of archive.values()) folderKeys.push(...days.keys());
+  // const rootFolderKeys: FolderKey[] = [...directories.map(({ id }) => id), ...archive.keys()];
+  // const folderKeys = [...rootFolderKeys];
+  // for (const days of archive.values()) folderKeys.push(...days.keys());
+  // 2026-12-12：只渲染有会话的模块，模块下的日期按从新到旧排列。
+  // const archiveGroups = Object.entries({ ...assistantSessionModules, unclassified: "未分类" }).flatMap(([module, label]) => {
+  //   const days = archive.get(module);
+  //   return days ? [{ module, label, days: [...days].sort(([left], [right]) => right.localeCompare(left)) }] : [];
+  // });
+  // 2026-12-13：预设模块始终显示，「未分类」仅在有旧会话时显示。
+  const archiveGroups = enabled ? Object.entries({ ...assistantSessionModules, unclassified: "未分类" }).flatMap(([module, label]) => {
+    const days = archive.get(module);
+    if (module === "unclassified" && !days) return [];
+    return [{ module, label, days: days ? [...days].sort(([left], [right]) => right.localeCompare(left)) : [] }];
+  }) : [];
+  const rootFolderKeys: FolderKey[] = [...directories.map(({ id }) => id), ...archiveGroups.map(({ module }) => archiveFolderKey(module))];
+  const folderKeys = [...rootFolderKeys, ...archiveGroups.flatMap(({ module, days }) => days.map(([day]) => archiveFolderKey(module, day)))];
   const allCollapsed = rootFolderKeys.every((key) => !expanded.includes(key));
   const toggleLabel = allCollapsed ? "全部展开" : "全部折叠";
   // const error = sessions.error || folders.error || change.error;
   // 2026-12-08：沿用树页顶部错误栏显示文件夹删除条件。
   const error = folderError || sessions.error || folders.error || change.error;
 
-  function findDrop(event: PointerEvent, current: AssistantSession) {
+  // function findDrop(event: PointerEvent, current: AssistantSession) {
+  // 2026-12-13：识别模块根目录，同时保留原有自建文件夹的拖放规则。
+  function findDrop(event: PointerEvent, current: AssistantSession): DropFolder | undefined {
     const value = document.elementFromPoint(event.clientX, event.clientY)
       ?.closest<HTMLElement>("[data-assistant-folder]")?.dataset.assistantFolder;
     if (value === undefined) return undefined;
+    // 2026-12-13：未分类会话及已归档会话都能拖入另一个预设模块。
+    if (value.startsWith("module:")) {
+      const module = value.slice("module:".length);
+      return isModuleFolder(module) && (current.folderId !== null || current.originModule !== module) ? module : undefined;
+    }
     const target = value === "root" ? null : Number(value);
     return target === current.folderId ? undefined : target;
   }
@@ -142,20 +202,35 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
     setExpanded((current) => current.includes(key) ? current.filter((id) => id !== key) : [...current, key]);
   }
 
-  function renderDateFolder(key: string, label: string, children: () => ReactNode) {
+  // function renderDateFolder(key: string, label: string, children: () => ReactNode) {
+  // 2026-12-12：模块和日期目录共用树行布局。
+  // function renderArchiveFolder(key: string, label: string, children: () => ReactNode) {
+  // 2026-12-13：只有模块所在的一级目录接收拖放，日期继续按会话自动分组。
+  function renderArchiveFolder(key: string, label: string, children: () => ReactNode, module?: AssistantSessionModule) {
     const open = expanded.includes(key);
     return <li key={key}>
-      <button type="button" className="note-tree-label note-tree-folder" aria-expanded={open} title={label}
+      {/* <button type="button" className="note-tree-label note-tree-folder" aria-expanded={open} title={label}
         onClick={() => toggleFolder(key)}>
         {open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
         <span>{label}</span>
-      </button>
+      </button> */}
+      {/* 2026-12-13：在模块这一行提供可命中的目标及备忘录同款高亮。 */}
+      <div className="note-tree-row" data-assistant-folder={module ? key : undefined}
+        data-drop-active={module !== undefined && dropFolder === module || undefined}>
+        <button type="button" className="note-tree-label note-tree-folder" aria-expanded={open} title={label}
+          onClick={() => toggleFolder(key)}>
+          {open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
+          <span>{label}</span>
+        </button>
+      </div>
       {open && <ul className="note-tree-children">{children()}</ul>}
     </li>;
   }
 
   function renderSession(item: AssistantSession) {
-    const canDrag = directories.length > 0;
+    // const canDrag = directories.length > 0;
+    // 2026-12-13：即使还没有自建文件夹，会话也能拖入预设模块。
+    const canDrag = enabled;
     return <li key={item.id} className="note-tree-row">
       <button className="note-tree-label note-tree-document" type="button" title={item.title}
         disabled={busy} data-note-draggable={canDrag || undefined}
@@ -180,7 +255,13 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
           const target = active.moved ? findDrop(event, active.session) : undefined;
           suppressClick.current = active.moved;
           endDrag();
-          if (target !== undefined && !busy) change.mutate({ kind: "moveSession", sessionId: item.id, folderId: target });
+          // if (target !== undefined && !busy) change.mutate({ kind: "moveSession", sessionId: item.id, folderId: target });
+          // 2026-12-13：模块归档和移入自建文件夹使用各自的保存命令。
+          if (target !== undefined && !busy) {
+            change.mutate(typeof target === "string"
+              ? { kind: "moveSessionToModule", sessionId: item.id, module: target }
+              : { kind: "moveSession", sessionId: item.id, folderId: target });
+          }
         }}
         onPointerCancel={endDrag} onLostPointerCapture={endDrag}
         onClick={(event) => {
@@ -236,28 +317,42 @@ export function AssistantHistory({ onNewSession }: { onNewSession: (folderId: nu
       </form>}
       {enabled && (sessions.isPending || folders.isPending) && <p className="muted" role="status">正在读取会话…</p>}
       {sessions.data && folders.data && !entries.length && !directories.length && <p className="muted">暂无会话。</p>}
+      {/* {moving && moving.folderId !== null && <div className="note-tree-row assistant-history-root"
+        data-assistant-folder="root" data-note-drop-active={dropFolder === null || undefined}> */}
+      {/* 2026-12-13：自动归档入口沿用会话树通用拖放高亮。 */}
       {moving && moving.folderId !== null && <div className="note-tree-row assistant-history-root"
-        data-assistant-folder="root" data-note-drop-active={dropFolder === null || undefined}>
+        data-assistant-folder="root" data-drop-active={dropFolder === null || undefined}>
         {/* <span className="note-tree-label note-tree-folder">根目录</span> */}
         {/* 2026-12-08：从自建文件夹拖回默认位置时，恢复按日归档。 */}
-        <span className="note-tree-label note-tree-folder">按日期归档</span>
+        {/* <span className="note-tree-label note-tree-folder">按日期归档</span> */}
+        {/* 2026-12-12：拖回自动归档后恢复到原模块和日期。 */}
+        <span className="note-tree-label note-tree-folder">按模块和日期归档</span>
       </div>}
       <ul className="course-notes-items assistant-session-list" aria-label="会话树" onScroll={(event) => {
         event.currentTarget.querySelectorAll<HTMLDetailsElement>("details[open]").forEach((menu) => { menu.open = false; });
       }}>
         {/* 2026-12-08：标题使用两位年月，日期显示不带前导零的实际日号。 */}
-        {[...archive].sort(([left], [right]) => right.localeCompare(left)).map(([month, days]) => {
+        {/* {[...archive].sort(([left], [right]) => right.localeCompare(left)).map(([month, days]) => {
           const monthLabel = month.slice(2, 4) + month.slice(5);
           return renderDateFolder(month, monthLabel, () => {
             return [...days].sort(([left], [right]) => right.localeCompare(left)).map(([day, items]) =>
               renderDateFolder(day, String(Number(day.slice(-2))), () => items.map(renderSession)));
           });
-        })}
+        })} */}
+        {/* 2026-12-12：按模块、日期展开，再显示当日会话。 */}
+        {archiveGroups.map(({ module, label, days }) => renderArchiveFolder(archiveFolderKey(module), label, () => {
+          // 2026-12-13：读取完成后，在展开的空模块内提示暂无会话。
+          if (!days.length && sessions.isSuccess) return <li className="note-tree-empty">暂无会话</li>;
+          return days.map(([day, items]) => renderArchiveFolder(archiveFolderKey(module, day), day, () => items.map(renderSession)));
+        // 2026-12-13：本行只在模块属于预设目录时作为拖放目标。
+        }, isModuleFolder(module) ? module : undefined))}
         {directories.map((folder) => {
           const open = expanded.includes(folder.id);
           const children = byFolder.get(folder.id) ?? [];
           return <li key={folder.id}>
-            <div className="note-tree-row" data-assistant-folder={folder.id} data-note-drop-active={dropFolder === folder.id || undefined}>
+            {/* <div className="note-tree-row" data-assistant-folder={folder.id} data-note-drop-active={dropFolder === folder.id || undefined}> */}
+            {/* 2026-12-13：自建文件夹使用同一拖放高亮标记。 */}
+            <div className="note-tree-row" data-assistant-folder={folder.id} data-drop-active={dropFolder === folder.id || undefined}>
               <button type="button" className="note-tree-label note-tree-folder" aria-expanded={open} title={folder.name}
                 onClick={() => toggleFolder(folder.id)}>
                 {open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}

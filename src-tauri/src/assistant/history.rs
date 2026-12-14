@@ -5,7 +5,9 @@ use tauri::State;
 
 use crate::store::Database;
 
-use super::Result;
+// use super::Result;
+// 2026-12-13：手动归档使用与新会话相同的模块清单。
+use super::{valid_origin_module, Result};
 
 #[derive(Serialize)]
 pub struct Folder {
@@ -21,6 +23,8 @@ pub enum HistoryAction {
     DeleteFolder { folder_id: i64 },
     RenameSession { session_id: String, title: String },
     MoveSession { session_id: String, folder_id: Option<i64> },
+    // 2026-12-13：允许给按日期归档的旧会话指定模块。
+    MoveSessionToModule { session_id: String, module: String },
     DeleteSession { session_id: String },
 }
 
@@ -51,7 +55,9 @@ fn mutation_error(error: Error, constraint_message: &str) -> String {
 
 #[tauri::command]
 pub fn manage_assistant_history(db: State<'_, Database>, action: HistoryAction) -> Result<()> {
-    let connection = db.lock()?;
+    // let connection = db.lock()?;
+    // 2026-12-13：模块归档与移出自建文件夹在同一事务内保存。
+    let mut connection = db.lock()?;
     match action {
         HistoryAction::CreateFolder { name } => {
             connection.execute("INSERT INTO assistant_folders (name) VALUES (?1)", [clean_name(&name)?])
@@ -79,6 +85,19 @@ pub fn manage_assistant_history(db: State<'_, Database>, action: HistoryAction) 
         HistoryAction::MoveSession { session_id, folder_id: None } => {
             connection.execute("DELETE FROM assistant_session_folders WHERE session_id = ?1", [session_id])
                 .map_err(|error| error.to_string())?;
+        }
+        // 2026-12-13：保存用户选定的归档模块，日期和消息继续从原会话读取。
+        HistoryAction::MoveSessionToModule { session_id, module } => {
+            if !valid_origin_module(&module) { return Err("目标模块不存在。".into()); }
+            let transaction = connection.transaction().map_err(|error| error.to_string())?;
+            transaction.execute(
+                "INSERT INTO assistant_session_modules (session_id, origin_module) VALUES (?1, ?2)
+                 ON CONFLICT(session_id) DO UPDATE SET origin_module = excluded.origin_module",
+                params![session_id, module],
+            ).map_err(|error| mutation_error(error, "会话已不存在。"))?;
+            transaction.execute("DELETE FROM assistant_session_folders WHERE session_id = ?1", [&session_id])
+                .map_err(|error| error.to_string())?;
+            transaction.commit().map_err(|error| error.to_string())?;
         }
         HistoryAction::DeleteSession { session_id } => {
             connection.execute("DELETE FROM assistant_sessions WHERE id = ?1", [session_id])

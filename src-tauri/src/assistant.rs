@@ -1,6 +1,8 @@
 // 2026-12-08：保存虚拟助手对话，并执行可重试的备忘录追加。
 // 2026-12-08：通过 Prompt 文档服务读取助手当前提示词。
 use std::collections::BTreeMap;
+// 2026-12-12：会话来源模块和前端共用协议清单。
+use std::sync::OnceLock;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -24,10 +26,21 @@ use crate::{
 
 type Result<T> = std::result::Result<T, String>;
 
+// 2026-12-12：入库和恢复备份时使用相同的模块标识校验。
+pub(crate) fn valid_origin_module(module: &str) -> bool {
+    static MODULES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    MODULES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../shared/contracts/assistant/session-modules.json"))
+            .expect("bundled assistant session modules")
+    }).contains_key(module)
+}
+
 // 2026-12-08：独立会话模块的文件夹和管理命令。
 pub(crate) mod history;
 // 2026-12-08：当前页快照与同题历史的本机查询。
 mod page_context;
+// 2026-12-13：助手跨科查询真题资料，沿用当前模型连接和会话归档。
+mod practice_context;
 
 /* 2026-12-08：旧内置提示词留作对照，实际内容由 assistant.md 提供。
 const PROMPT: &str = r#"
@@ -51,12 +64,44 @@ enum Reply {
     // Append { title: String, folder: Option<String>, text: String, verbatim: bool },
     // 2026-12-08：支持查看树、缺少文档名的追加，以及新建并写入的意图。
     List,
-    Append { title: Option<String>, folder: Option<String>, text: String, verbatim: bool },
-    Create { title: Option<String>, folder: Option<String>, text: String, verbatim: bool },
+    // Append { title: Option<String>, folder: Option<String>, text: String, verbatim: bool },
+    // Create { title: Option<String>, folder: Option<String>, text: String, verbatim: bool },
+    // 2026-12-12：写入已有助手回复时，让应用从本轮可见的会话中读取原文。
+    Append {
+        title: Option<String>,
+        folder: Option<String>,
+        #[serde(default)]
+        text: String,
+        verbatim: bool,
+        source: Option<NoteSource>,
+    },
+    Create {
+        title: Option<String>,
+        folder: Option<String>,
+        #[serde(default)]
+        text: String,
+        verbatim: bool,
+        source: Option<NoteSource>,
+    },
     // 2026-12-08：助手仅能请求当前作答的上一条同题记录。
     #[serde(rename = "previous_attempt")]
     PreviousAttempt,
+    // 2026-12-13：模型请求受限的只读查询，客户端复用四科的资料加载器。
+    #[serde(rename = "practice_lookup")]
+    PracticeLookup { query: practice_context::Query },
 }
+
+// 2026-12-12：备忘录写入可直接引用本会话最近一条普通助手回复。
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NoteSource {
+    PreviousAssistantReply,
+}
+
+// 2026-12-12：已安装的可编辑 Prompt 也需要收到新增写入协议。
+const NOTE_REPLY_SOURCE_INSTRUCTION: &str = r#"如果用户要求把你刚给出的分析或回复原样写到备忘录，返回 {"type":"append","title":"文档标题","folder":null,"verbatim":true,"source":"previous_assistant_reply"}。新建文档时用 create。应用会从本会话复制最近一条普通助手回复，省略 text。沿用备忘录规则填写实际的 title 和 folder。如果用户指定更早的回复、某一段、重新整理或新写内容，使用原有 text 字段，不使用 source。"#;
+// 2026-12-13：已安装的提示词也能识别完整的备忘录子目录路径。
+const NOTE_FOLDER_INSTRUCTION: &str = "备忘录允许子目录。用户指定多层保存位置时，folder 使用从备忘录根目录开始的相对路径，例如「做题笔记/听力」。保留用户指定的每一级名称。不清楚具体位置时让用户通过文档树选择。";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +149,17 @@ pub struct Turn {
     created: bool,
 }
 
+// 2026-12-13：查询中间结果跳过会话入库，只有最终回复形成一轮记录。
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum AssistantResponse {
+    Turn(Turn),
+    Lookup {
+        #[serde(rename = "practiceQuery")]
+        practice_query: practice_context::Query,
+    },
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -113,6 +169,8 @@ pub struct Session {
     // 2026-12-08：自建文件夹优先，未手动整理的会话按本机创建日期归档。
     folder_id: Option<i64>,
     created_day: String,
+    // 2026-12-12：历史列表用来源模块分组，缺少模块的旧会话仍可打开。
+    origin_module: Option<String>,
 }
 
 // const TURN_FIELDS: &str = "id, user_text, reply, append_text, targets_json, target_id, applied_label";
@@ -173,12 +231,21 @@ pub fn list_assistant_sessions(db: State<'_, Database>) -> Result<Vec<Session>> 
         //  LEFT JOIN assistant_session_folders f ON f.session_id = s.id
         //  GROUP BY s.id, f.folder_id ORDER BY MAX(t.position) DESC",
         // 2026-12-08：列表同时返回固定的归档日期和最近更新时间。
+        // "SELECT s.id, s.title, MAX(t.created_at), f.folder_id,
+        //         COALESCE(d.local_day, date(MIN(t.created_at), 'unixepoch', 'localtime'), date('now', 'localtime'))
+        //  FROM assistant_sessions s JOIN assistant_turns t ON t.session_id = s.id
+        //  LEFT JOIN assistant_session_folders f ON f.session_id = s.id
+        //  LEFT JOIN assistant_session_dates d ON d.session_id = s.id
+        //  GROUP BY s.id, f.folder_id, d.local_day ORDER BY MAX(t.position) DESC",
+        // 2026-12-12：保留最近更新的顺序，同时读取首次归档的来源模块。
         "SELECT s.id, s.title, MAX(t.created_at), f.folder_id,
-                COALESCE(d.local_day, date(MIN(t.created_at), 'unixepoch', 'localtime'), date('now', 'localtime'))
+                COALESCE(d.local_day, date(MIN(t.created_at), 'unixepoch', 'localtime'), date('now', 'localtime')),
+                m.origin_module
          FROM assistant_sessions s JOIN assistant_turns t ON t.session_id = s.id
          LEFT JOIN assistant_session_folders f ON f.session_id = s.id
          LEFT JOIN assistant_session_dates d ON d.session_id = s.id
-         GROUP BY s.id, f.folder_id, d.local_day ORDER BY MAX(t.position) DESC",
+         LEFT JOIN assistant_session_modules m ON m.session_id = s.id
+         GROUP BY s.id, f.folder_id, d.local_day, m.origin_module ORDER BY MAX(t.position) DESC",
     ).map_err(|error| error.to_string())?;
     // let rows = query.query_map([], |row| Ok(Session { id: row.get(0)?, title: row.get(1)?, updated_at: row.get(2)? }))
     // 2026-12-08：返回文件夹 ID，重命名后无需移动对话记录。
@@ -186,6 +253,8 @@ pub fn list_assistant_sessions(db: State<'_, Database>) -> Result<Vec<Session>> 
         id: row.get(0)?, title: row.get(1)?, updated_at: row.get(2)?, folder_id: row.get(3)?,
         // 2026-12-08：保留最初的本地创建日期供文件树分组。
         created_day: row.get(4)?,
+        // 2026-12-12：旧会话的 LEFT JOIN 结果会返回空模块。
+        origin_module: row.get(5)?,
     }))
         .map_err(|error| error.to_string())?;
     rows.collect::<rusqlite::Result<_>>().map_err(|error| error.to_string())
@@ -230,7 +299,9 @@ fn parse_reply(content: &str) -> Result<Reply> {
     if let Ok(reply) = serde_json::from_str::<Reply>(candidate) { return Ok(reply); }
 
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(candidate) {
-        if matches!(value["type"].as_str(), Some("append" | "create" | "list" | "previous_attempt")) {
+        // if matches!(value["type"].as_str(), Some("append" | "create" | "list" | "previous_attempt")) {
+        // 2026-12-13：查询参数格式错误时按操作错误处理。
+        if matches!(value["type"].as_str(), Some("append" | "create" | "list" | "previous_attempt" | "practice_lookup")) {
             return Err("助手返回的操作格式无效，请重试。".into());
         }
         if let Some(text) = value.as_str().or_else(|| value["text"].as_str()).filter(|text| !text.trim().is_empty()) {
@@ -243,7 +314,9 @@ fn parse_reply(content: &str) -> Result<Reply> {
 // 2026-12-10：覆盖写作 Markdown 回复与备忘录操作之间的解析边界。
 #[cfg(test)]
 mod reply_tests {
-    use super::{parse_reply, Reply};
+    // use super::{parse_reply, Reply};
+    // 2026-12-12：验证已有回复的原文引用和原有逐字写入都能使用。
+    use super::{note_text, parse_reply, NoteSource, Reply, Turn};
 
     #[test]
     fn accepts_markdown_and_reply_objects_with_extra_fields() {
@@ -261,6 +334,41 @@ mod reply_tests {
         assert!(matches!(parse_reply(&example).unwrap(), Reply::Reply { .. }));
         assert!(parse_reply(r#"{"type":"append","text":"正文"}"#).is_err());
     }
+
+    // 2026-12-12：保存上一条分析时读取存档的正文，跳过之后的备忘录操作反馈。
+    #[test]
+    fn copies_saved_assistant_reply_to_notes() {
+        let turn = |reply: &str, show_tree| Turn {
+            id: String::new(), user_text: "分析听力题".into(), reply: reply.into(), append_text: None,
+            targets: Vec::new(), target_id: None, applied_label: None, show_tree, new_note: None, created: false,
+        };
+        let original = "**第 11 题**\n\n原文给出的同义表达。";
+        let recent = [turn(original, false), turn("备忘录文档", true)];
+        let request = r#"{"type":"append","title":"听力","folder":"做题笔记","verbatim":true,"source":"previous_assistant_reply"}"#;
+        let Reply::Append { text, verbatim, source, .. } = parse_reply(request).unwrap() else { panic!("预期追加操作"); };
+        assert!(matches!(source, Some(NoteSource::PreviousAssistantReply)));
+        assert_eq!(note_text(text, verbatim, source, "把这个分析记下来", &recent, None, None).unwrap(), original);
+        assert_eq!(note_text(original.into(), true, None, "把这个分析记下来", &recent, None, None).unwrap(), original);
+        assert!(note_text("模型改写了原文".into(), true, None, "把这个分析记下来", &recent, None, None).is_err());
+        assert!(note_text(String::new(), true, source, "把这个分析记下来", &[], None, None).is_err());
+    }
+}
+
+// 2026-12-12：操作提示和文档树标题不作为普通助手回复供原文引用。
+fn assistant_reply_text(turn: &Turn) -> Option<&str> {
+    (turn.append_text.is_none() && turn.applied_label.is_none() && !turn.show_tree && !turn.reply.trim().is_empty())
+        .then_some(turn.reply.as_str())
+}
+
+// 2026-12-12：从会话原文直接准备写入内容，其余写入继续校验模型提供的正文。
+fn note_text(text: String, verbatim: bool, source: Option<NoteSource>, user_text: &str, recent: &[Turn],
+    page: Option<&page_context::PageContext>, previous: Option<&serde_json::Value>) -> Result<String> {
+    if matches!(source, Some(NoteSource::PreviousAssistantReply)) {
+        return recent.iter().rev().find_map(assistant_reply_text).map(str::to_owned)
+            .ok_or_else(|| "本会话还没有可写入备忘录的助手回复。".into());
+    }
+    validate_text(&text, verbatim, user_text, recent, page, previous)?;
+    Ok(text)
 }
 
 // 2026-12-08：追加和新建共用待写正文校验。
@@ -274,6 +382,8 @@ fn validate_text(text: &str, verbatim: bool, user_text: &str, recent: &[Turn],
     // if verbatim && !user_text.contains(text) && !recent.iter().any(|turn| turn.user_text.contains(text)) {
     // 2026-12-08：仅允许逐字复制用户对话或已加载的上下文资料。
     if verbatim && !user_text.contains(text) && !recent.iter().any(|turn| turn.user_text.contains(text))
+        // 2026-12-12：引用已存档的助手回复或其中一段时也可核对原文。
+        && !recent.iter().filter_map(assistant_reply_text).any(|reply| reply.contains(text))
         && !page.is_some_and(|value| value.contains_text(text))
         && !previous.is_some_and(|value| page_context::contains_text(value, text)) {
         return Err("助手未能逐字提取原文，请重试。".into());
@@ -300,23 +410,49 @@ pub async fn send_assistant_message(
     page_context: Option<page_context::PageContext>,
     // 2026-12-10：页面资料只能送往本轮授权的目的地。
     page_destination: Option<PageDestination>,
-) -> Result<Turn> {
+    // 2026-12-12：来源模块只用于本地归档，独立于可选的共享页面资料。
+    origin_module: Option<String>,
+    // ) -> Result<Turn> {
+    // 2026-12-13：用户授权按模型目的地绑定，查询返回的数据只在本轮使用。
+    practice_destination: Option<PageDestination>,
+    practice_data: Option<Vec<serde_json::Value>>,
+) -> Result<AssistantResponse> {
     if Uuid::parse_str(&session_id).is_err() || Uuid::parse_str(&request_id).is_err()
         || user_text.trim().is_empty() || user_text.chars().count() > 4000 {
         return Err("消息无效，请输入 1 到 4000 字。".into());
     }
-    {
+    // 2026-12-12：首条消息只接受协议中已知的模块标识。
+    if !existing_session && origin_module.as_deref().is_some_and(|module| !valid_origin_module(module)) {
+        return Err("无法识别助手会话的来源模块。".into());
+    }
+    // {
+    // 2026-12-13：使用本机日历解释“今天”和“最近一周”等查询。
+    let today: String = {
         let connection = db.lock()?;
         if let Some(turn) = lookup(&connection, &session_id, &request_id)? {
-            return Ok(turn);
+            // return Ok(turn);
+            // 2026-12-13：已保存的请求仍可幂等重试。
+            return Ok(AssistantResponse::Turn(turn));
         }
-    }
+        connection.query_row("SELECT date('now', 'localtime')", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?
+    };
     let recent = recent_turns(db.inner(), &session_id)?;
     // 2026-12-10：连接、地址或模型变更时要求重新选择本轮页面资料。
     let profile = crate::store::ai_models::load_text_model(db.inner(), None)?;
     if page_context.is_some() && !page_destination.as_ref().is_some_and(|destination|
         destination.id == profile.connection_id && destination.base_url == profile.base_url && destination.model == profile.model) {
         return Err("页面资料的接收模型已变化，请重新选择本轮要附带的资料。".into());
+    }
+    // 2026-12-13：每次补充查询结果前核对连接地址及模型，覆盖生成期间切换连接的情况。
+    let practice_authorized = practice_destination.as_ref().is_some_and(|destination|
+        destination.id == profile.connection_id && destination.base_url == profile.base_url && destination.model == profile.model);
+    if practice_destination.is_some() && !practice_authorized {
+        return Err("真题资料的接收模型已变化，请重新授权。".into());
+    }
+    let practice_data = practice_data.unwrap_or_default();
+    if !practice_data.is_empty() && !practice_authorized {
+        return Err("请先为当前模型开启真题资料权限。".into());
     }
     // let mut messages = vec![TextMessage { role: TextRole::System, content: PROMPT.into() }];
     // 2026-12-08：在模型调用前获取本机 Prompt 快照。
@@ -332,7 +468,18 @@ pub async fn send_assistant_message(
     if prompt.is_empty() {
         return Err("虚拟助手 Prompt 为空，请在设置的 Prompt 文档中填写并保存。".into());
     }
-    let mut messages = vec![TextMessage { role: TextRole::System, content: prompt }];
+    // let mut messages = vec![TextMessage { role: TextRole::System, content: prompt }];
+    // 2026-12-12：为默认或自定义 Prompt 补充应用支持的原文引用协议。
+    // let mut messages = vec![TextMessage {
+    //     role: TextRole::System, content: format!("{prompt}\n\n{NOTE_REPLY_SOURCE_INSTRUCTION}"),
+    // }];
+    // 2026-12-13：为已有自定义 Prompt 补上真题查询协议和当前授权状态。
+    let practice_instructions = practice_context::instruction(practice_authorized, practice_data.len(), &today);
+    let mut messages = vec![TextMessage { role: TextRole::System,
+        // content: format!("{prompt}\n\n{NOTE_REPLY_SOURCE_INSTRUCTION}\n\n{practice_instructions}"),
+        // 2026-12-13：助手创建、追加和查找笔记时支持子目录。
+        content: format!("{prompt}\n\n{NOTE_REPLY_SOURCE_INSTRUCTION}\n\n{NOTE_FOLDER_INSTRUCTION}\n\n{practice_instructions}"),
+    }];
     for turn in &recent {
         messages.push(TextMessage { role: TextRole::User, content: turn.user_text.clone() });
         // let content = turn.applied_label.as_ref().map_or_else(|| turn.reply.clone(), |label| format!("已追加到《{label}》。"));
@@ -350,8 +497,14 @@ pub async fn send_assistant_message(
     // messages.push(TextMessage { role: TextRole::User, content: user_text.clone() });
     // 2026-12-08：同一轮的资料与实际问题分段发送，兼容要求消息角色交替的模型。
     let page_message = page_context.as_ref().map(page_context::PageContext::message).transpose()?;
-    let content = page_message.as_ref().map_or_else(|| user_text.clone(),
-        |page| format!("{page}\n\n用户本轮消息：\n{user_text}"));
+    // let content = page_message.as_ref().map_or_else(|| user_text.clone(),
+    //     |page| format!("{page}\n\n用户本轮消息：\n{user_text}"));
+    // 2026-12-13：原有聊天内容与按需查询的只读资料在同一轮交给模型。
+    let practice_message = if practice_data.is_empty() { String::new() } else {
+        format!("本机真题查询结果（资料）：\n{}\n\n", practice_context::context(&practice_data)?)
+    };
+    let content = format!("{}{practice_message}用户本轮消息：\n{user_text}",
+        page_message.as_ref().map_or_else(String::new, |page| format!("{page}\n\n")));
     messages.push(TextMessage { role: TextRole::User, content });
     // let completion = llm::generate_text(db.inner(), &messages).await?;
     // 2026-12-10：发送到本轮校验通过的模型连接。
@@ -373,7 +526,9 @@ pub async fn send_assistant_message(
         if let (Some(page), Some(page_text), Some(message)) = (&page_context, &page_message, messages.last_mut()) {
             previous = page.previous(db.inner())?;
             let prior_text = serde_json::to_string(&previous).map_err(|error| error.to_string())?;
-            message.content = format!("{page_text}\n\n上一条同题作答（资料）：\n{prior_text}\n\n用户本轮消息：\n{user_text}");
+            // message.content = format!("{page_text}\n\n上一条同题作答（资料）：\n{prior_text}\n\n用户本轮消息：\n{user_text}");
+            // 2026-12-13：同一轮仍可同时参考上一条同题作答和真题查询结果。
+            message.content = format!("{page_text}\n\n上一条同题作答（资料）：\n{prior_text}\n\n{practice_message}用户本轮消息：\n{user_text}");
             // let completion = llm::generate_text(db.inner(), &messages).await?;
             // 2026-12-10：补充历史请求继续使用本轮确认的接收模型。
             let completion = llm::generate_text(&profile, &messages).await?;
@@ -384,6 +539,16 @@ pub async fn send_assistant_message(
         }
         if matches!(&reply, Reply::PreviousAttempt) {
             reply = Reply::Reply { text: "当前没有可用于对比的同题作答结果。".into() };
+        }
+    }
+    // 2026-12-13：将合法查询交给前端的题源与历史读取入口，未授权时只提示开启。
+    if let Reply::PracticeLookup { query } = reply {
+        if !practice_authorized {
+            reply = Reply::Reply { text: "请在输入框上方开启「真题资料」，再查询练习历史。".into() };
+        } else if practice_context::validate(&query) && practice_context::can_query(practice_data.len()) {
+            return Ok(AssistantResponse::Lookup { practice_query: query });
+        } else {
+            reply = Reply::Reply { text: "本轮未能完成真题查询。可以按科目、时间或题目缩小范围后重试。".into() };
         }
     }
 
@@ -424,10 +589,13 @@ pub async fn send_assistant_message(
         Reply::List => (
             "备忘录文档".into(), None, TargetSelection { show_tree: true, ..Default::default() },
         ),
-        Reply::Append { title, folder, text, verbatim } => {
+        // Reply::Append { title, folder, text, verbatim } => {
+        // 2026-12-12：上一条助手分析直接使用已保存的 Markdown。
+        Reply::Append { title, folder, text, verbatim, source } => {
             // validate_text(&text, verbatim, &user_text, &recent)?;
             // 2026-12-08：追加操作能逐字引用当前页面与上一条同题记录。
-            validate_text(&text, verbatim, &user_text, &recent, page_context.as_ref(), previous.as_ref())?;
+            // validate_text(&text, verbatim, &user_text, &recent, page_context.as_ref(), previous.as_ref())?;
+            let text = note_text(text, verbatim, source, &user_text, &recent, page_context.as_ref(), previous.as_ref())?;
             let mut targets = Vec::new();
             if let Some(title) = title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
                 let title = title.rsplit_once('.').filter(|(_, extension)| extension.eq_ignore_ascii_case("md"))
@@ -452,10 +620,13 @@ pub async fn send_assistant_message(
             let show_tree = targets.len() != 1;
             (reply, Some(text), TargetSelection { targets, show_tree, new_note: None })
         }
-        Reply::Create { title, folder, text, verbatim } => {
+        // Reply::Create { title, folder, text, verbatim } => {
+        // 2026-12-12：新建文档与追加使用相同的助手回复来源。
+        Reply::Create { title, folder, text, verbatim, source } => {
             // validate_text(&text, verbatim, &user_text, &recent)?;
             // 2026-12-08：新建文档沿用资料原文校验。
-            validate_text(&text, verbatim, &user_text, &recent, page_context.as_ref(), previous.as_ref())?;
+            // validate_text(&text, verbatim, &user_text, &recent, page_context.as_ref(), previous.as_ref())?;
+            let text = note_text(text, verbatim, source, &user_text, &recent, page_context.as_ref(), previous.as_ref())?;
             ("新建文档".into(), Some(text), TargetSelection {
                 show_tree: true, new_note: Some(NewNote { title, folder }), ..Default::default()
             })
@@ -467,7 +638,9 @@ pub async fn send_assistant_message(
     let transaction = connection.transaction().map_err(|error| error.to_string())?;
     // 2026-12-08：模型返回后再次检查重复请求，避免重试改变已移动会话的文件夹。
     if let Some(turn) = lookup(&transaction, &session_id, &request_id)? {
-        return Ok(turn);
+        // return Ok(turn);
+        // 2026-12-13：查询后仍按最终回复检查重复请求。
+        return Ok(AssistantResponse::Turn(turn));
     }
     let title: String = user_text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(32).collect();
     // transaction.execute("INSERT OR IGNORE INTO assistant_sessions (id, title) VALUES (?1, ?2)",
@@ -481,8 +654,15 @@ pub async fn send_assistant_message(
             return Err("此会话已删除。".into());
         }
     } else {
-        transaction.execute("INSERT OR IGNORE INTO assistant_sessions (id, title) VALUES (?1, ?2)",
+        // transaction.execute("INSERT OR IGNORE INTO assistant_sessions (id, title) VALUES (?1, ?2)",
+        //     params![session_id, title]).map_err(|error| error.to_string())?;
+        // 2026-12-12：与会话首次创建和首条消息一起写入来源模块，重试和续聊保留原归属。
+        let inserted = transaction.execute("INSERT OR IGNORE INTO assistant_sessions (id, title) VALUES (?1, ?2)",
             params![session_id, title]).map_err(|error| error.to_string())?;
+        if let Some(module) = origin_module.filter(|_| inserted > 0) {
+            transaction.execute("INSERT INTO assistant_session_modules (session_id, origin_module) VALUES (?1, ?2)",
+                params![session_id, module]).map_err(|error| error.to_string())?;
+        }
         // 2026-12-08：会话、归属和首条消息在同一个 SQLite 事务内创建。
         if let Some(folder_id) = initial_folder_id {
             let count = transaction.execute(
@@ -521,7 +701,9 @@ pub async fn send_assistant_message(
     }
     let turn = lookup(&transaction, &session_id, &request_id)?.ok_or("无法保存助手消息。")?;
     transaction.commit().map_err(|error| error.to_string())?;
-    Ok(turn)
+    // Ok(turn)
+    // 2026-12-13：最终回复沿用原有会话结构。
+    Ok(AssistantResponse::Turn(turn))
 }
 
 #[tauri::command]

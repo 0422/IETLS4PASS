@@ -92,9 +92,17 @@ export function useWritingCatalog(browsing: boolean) {
     refetchOnMount: "always",
     refetchOnWindowFocus: browsing,
     refetchInterval: browsing ? folderRefreshInterval : false,
-    queryFn: async (): Promise<WritingFolder[]> => {
+    // queryFn: async (): Promise<WritingFolder[]> => {
+    // 2026-12-13：写作页面与助手共用题库解析。
+    queryFn: () => readWritingCatalog(cache.getQueryData<WritingFolder[]>(writingCatalogKey)),
+  });
+}
+
+// 2026-12-13：复用现有增量扫描，支持按需读取完整写作题库。
+export async function readWritingCatalog(cached?: WritingFolder[]): Promise<WritingFolder[]> {
       const folders = (await desktop.bankFolders()).filter((folder) => folder.kind === "writing");
-      const previous = new Map(cache.getQueryData<WritingFolder[]>(writingCatalogKey)?.map((folder) => [folder.id, folder]));
+      // const previous = new Map(cache.getQueryData<WritingFolder[]>(writingCatalogKey)?.map((folder) => [folder.id, folder]));
+      const previous = new Map(cached?.map((folder) => [folder.id, folder]));
       return Promise.all(folders.map(async ({ id, title }): Promise<WritingFolder> => {
         const prior = previous.get(id);
         try {
@@ -138,6 +146,6 @@ export function useWritingCatalog(browsing: boolean) {
           return { id, revision: "", files: prior?.files ?? [], questions: prior?.questions ?? [], problems: [`${title} · ${errorText(reason)}`] };
         }
       }));
-    },
-  });
+    // },
+  // });
 }

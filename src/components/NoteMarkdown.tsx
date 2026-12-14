@@ -1,6 +1,8 @@
 // 2026-11-21：以 React 元素预览课程笔记的常见 Markdown 结构。
 import { createElement } from "react";
 import type { ReactNode } from "react";
+// 2026-12-13：真题关联随 Markdown 文件保存，阅读视图展示正文。
+import { readPracticeNote } from "../domain/practiceNote";
 
 function inline(text: string): ReactNode[] {
   const tokens: ReactNode[] = [];
@@ -45,7 +47,9 @@ function reportHeadings(headings: MarkdownHeading[]) {
 // export function NoteMarkdown({ content }: { content: string }) {
 // 2026-12-11：按调用方要求折叠报告，直接复用已渲染的 Markdown 节点。
 export function NoteMarkdown({ content, foldSections = false }: { content: string; foldSections?: boolean }) {
-  const lines = content.split(/\r?\n/);
+  // const lines = content.split(/\r?\n/);
+  // 2026-12-13：识别笔记首部的题目关联信息。
+  const lines = readPracticeNote(content).text.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   const headings: MarkdownHeading[] = [];
   for (let row = 0; row < lines.length;) {

@@ -181,21 +181,32 @@ pub(super) fn valid_folder_name(name: &str) -> bool {
 }
 
 // 2026-12-07：验证目录本身及其实际位置，拒绝符号链接和重解析到别处的目录。
-fn existing_folder(root: &Path, name: &str) -> CommandResult<PathBuf> {
+// fn existing_folder(root: &Path, name: &str) -> CommandResult<PathBuf> {
+// 2026-12-13：嵌套路径逐段做原有的目录边界校验。
+fn existing_folder_segment(parent: &Path, name: &str) -> CommandResult<PathBuf> {
     if !valid_folder_name(name) {
         return Err("文件夹名称无效。".into());
     }
-    let path = root.join(name);
+    // let path = root.join(name);
+    let path = parent.join(name);
     if !fs::symlink_metadata(&path).map_err(message)?.file_type().is_dir()
         || fs::canonicalize(&path).map_err(message)? != path {
-        return Err("目标不是备忘录下的一级文件夹。".into());
+        // return Err("目标不是备忘录下的一级文件夹。".into());
+        return Err("目标不是备忘录下的普通文件夹。".into());
     }
     Ok(path)
 }
 
+// 2026-12-13：相对路径只接受经验证的逐级目录，兼容旧一级文件夹 ID。
+fn existing_folder(root: &Path, folder: &str) -> CommandResult<PathBuf> {
+    folder.split('/').try_fold(root.to_owned(), |parent, name| existing_folder_segment(&parent, name))
+}
+
 // 2026-12-07：由后端拆分文档 ID，分别校验文件夹和 Markdown 文件名。
 fn note_location<'a>(root: &Path, id: &'a str) -> CommandResult<(PathBuf, Option<&'a str>, &'a str)> {
-    match id.split_once('/') {
+    // match id.split_once('/') {
+    // 2026-12-13：保留整条父目录路径，根层和一级文档 ID 规则不变。
+    match id.rsplit_once('/') {
         Some((folder, file)) => Ok((existing_folder(root, folder)?, Some(folder), file)),
         None => Ok((root.to_owned(), None, id)),
     }
@@ -220,12 +231,22 @@ fn collect_notes(entries: fs::ReadDir, root: &Path, folder: Option<&str>, index:
             if let Some(title) = note_title(&name) {
                 index.notes.push(note_entry(&name, title, folder));
             }
-        } else if kind.is_dir() && folder.is_none() {
-            if let Ok(path) = existing_folder(root, &name) {
-                if let Ok(children) = fs::read_dir(path) {
-                    collect_notes(children, root, Some(&name), index)?;
+        // } else if kind.is_dir() && folder.is_none() {
+        //     if let Ok(path) = existing_folder(root, &name) {
+        //         if let Ok(children) = fs::read_dir(path) {
+        //             collect_notes(children, root, Some(&name), index)?;
+        //         }
+        //         index.folders.push(name);
+        //     }
+        // }
+        // 2026-12-13：遍历普通子目录，用完整的相对路径记录文件夹及其中的文档。
+        } else if kind.is_dir() {
+            if let Ok(path) = existing_folder_segment(root, &name) {
+                let relative = folder.map_or_else(|| name.clone(), |parent| format!("{parent}/{name}"));
+                if let Ok(children) = fs::read_dir(&path) {
+                    collect_notes(children, &path, Some(&relative), index)?;
                 }
-                index.folders.push(name);
+                index.folders.push(relative);
             }
         }
     }
@@ -539,16 +560,26 @@ fn move_note_file(path: &Path, target: &Path) -> std::io::Result<()> {
 
 // 2026-12-07：文件夹新增、重命名和删除都只操作备忘录根目录的直接子项。
 #[tauri::command]
-pub fn create_course_note_folder(app: AppHandle, notes: State<'_, CourseNotes>, name: String) -> CommandResult<String> {
+// pub fn create_course_note_folder(app: AppHandle, notes: State<'_, CourseNotes>, name: String) -> CommandResult<String> {
+// 2026-12-13：文件夹可以建在根层或已存在的父文件夹下。
+pub fn create_course_note_folder(app: AppHandle, notes: State<'_, CourseNotes>, name: String, parent: Option<String>) -> CommandResult<String> {
     let _lock = notes.lock()?;
     let name = name.trim();
     if !valid_folder_name(name) {
         return Err("请输入有效的文件夹名称。".into());
     }
-    fs::create_dir(directory(&app, true)?.join(name)).map_err(|error| {
+    // fs::create_dir(directory(&app, true)?.join(name)).map_err(|error| {
+    let root = directory(&app, parent.is_none())?;
+    let destination = match parent.as_deref() {
+        Some(folder) => existing_folder(&root, folder)?,
+        None => root,
+    };
+    fs::create_dir(destination.join(name)).map_err(|error| {
         if error.kind() == ErrorKind::AlreadyExists { "此位置已有同名项目。".into() } else { message(error) }
     })?;
-    Ok(name.to_owned())
+    // Ok(name.to_owned())
+    // 2026-12-13：返回给目录树的标识包含现有父目录。
+    Ok(parent.map_or_else(|| name.to_owned(), |folder| format!("{folder}/{name}")))
 }
 
 // 2026-12-07：重命名整个一级目录，目录内的文档随之保留。
@@ -561,17 +592,24 @@ pub fn rename_course_note_folder(app: AppHandle, notes: State<'_, CourseNotes>, 
     if !valid_folder_name(name) {
         return Err("请输入有效的文件夹名称。".into());
     }
-    if name == folder {
+    // if name == folder {
+    // 2026-12-13：改名保留文件夹的父目录，并返回子树的新路径前缀。
+    let (parent, previous_name) = folder.rsplit_once('/').map_or((None, folder.as_str()), |(parent, leaf)| (Some(parent), leaf));
+    if name == previous_name {
         return Ok(folder);
     }
-    let target = root.join(name);
+    // let target = root.join(name);
+    let target = path.parent().ok_or("找不到目标的父文件夹。")?.join(name);
     match fs::symlink_metadata(&target) {
         Ok(_) => return Err("此位置已有同名项目。".into()),
         Err(error) if error.kind() == ErrorKind::NotFound => {},
         Err(error) => return Err(message(error)),
     }
-    fs::rename(path, target).map_err(message)?;
-    Ok(name.to_owned())
+    // fs::rename(path, target).map_err(message)?;
+    // Ok(name.to_owned())
+    // 2026-12-13：使用与文档移动相同的同名保护。
+    move_note_file(&path, &target).map_err(message)?;
+    Ok(parent.map_or_else(|| name.to_owned(), |folder| format!("{folder}/{name}")))
 }
 
 // 2026-12-07：只允许删除空目录，由文件系统校验目录是否仍为空。

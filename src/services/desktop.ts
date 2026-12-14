@@ -10,6 +10,8 @@ import type { ReviewPlanChange } from "../domain/readingReview";
 import type { ListeningDraft } from "../domain/listening";
 // 2026-11-21：口语对话使用带版本的本机会话。
 import type { SpeakingSession } from "../domain/speakingPractice";
+// 2026-12-12：前端会话接口使用共享的来源模块标识。
+import type { AssistantSessionModule } from "../domain/assistantSession";
 // 2026-11-19：为本机操作记录可导出的结构化诊断。
 import { reportDiagnostic } from "./diagnostics";
 // 2026-11-28：教师命令独立于四科练习和口语考官接口。
@@ -129,6 +131,8 @@ export interface AssistantSession {
   folderId: number | null;
   // 2026-12-08：会话按首条消息的本机日期归档。
   createdDay: string;
+  // 2026-12-12：新会话携带来源模块，旧会话可缺少此字段。
+  originModule?: AssistantSessionModule | null;
 }
 
 // 2026-12-08：历史模块的两级树与整理命令。
@@ -143,6 +147,8 @@ export type AssistantHistoryAction =
   | { kind: "deleteFolder"; folderId: number }
   | { kind: "renameSession"; sessionId: string; title: string }
   | { kind: "moveSession"; sessionId: string; folderId: number | null }
+  // 2026-12-13：会话可手动归入指定模块，原归档日期继续使用。
+  | { kind: "moveSessionToModule"; sessionId: string; module: AssistantSessionModule }
   | { kind: "deleteSession"; sessionId: string };
 
 export interface AssistantTurn {
@@ -410,9 +416,24 @@ export const desktop = {
   //   pageContext?: import("./assistantContext").AssistantPageContext) =>
   //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext }),
   // 2026-12-10：本轮页面资料随用户确认的模型目的地一起提交。
+  // sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null,
+  //   pageContext?: import("./assistantContext").AssistantPageContext, pageDestination?: Pick<AiModelConnection, "id" | "baseUrl" | "model">) =>
+  //   call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext, pageDestination }),
+  // 2026-12-12：首条消息追加本地归档所需的模块字段。
+  // sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null,
+  //   pageContext?: import("./assistantContext").AssistantPageContext, pageDestination?: Pick<AiModelConnection, "id" | "baseUrl" | "model">,
+  //   originModule?: AssistantSessionModule) => call<AssistantTurn>("send_assistant_message", {
+  //     sessionId, requestId, userText, existingSession, initialFolderId, pageContext, pageDestination, originModule,
+  //   }),
+  // 2026-12-13：同一轮对话允许传回按需查询的真题事实与接收模型。
   sendAssistantMessage: (sessionId: string, requestId: string, userText: string, existingSession: boolean, initialFolderId: number | null,
-    pageContext?: import("./assistantContext").AssistantPageContext, pageDestination?: Pick<AiModelConnection, "id" | "baseUrl" | "model">) =>
-    call<AssistantTurn>("send_assistant_message", { sessionId, requestId, userText, existingSession, initialFolderId, pageContext, pageDestination }),
+    pageContext?: import("./assistantContext").AssistantPageContext, pageDestination?: Pick<AiModelConnection, "id" | "baseUrl" | "model">,
+    originModule?: AssistantSessionModule, practiceDestination?: Pick<AiModelConnection, "id" | "baseUrl" | "model">,
+    practiceData?: Record<string, unknown>[]) =>
+    call<AssistantTurn | { practiceQuery: import("./assistantPractice").PracticeQuery }>("send_assistant_message", {
+      sessionId, requestId, userText, existingSession, initialFolderId, pageContext, pageDestination, originModule,
+      practiceDestination, practiceData,
+    }),
   listAssistantFolders: () => call<AssistantFolder[]>("list_assistant_folders"),
   manageAssistantHistory: (action: AssistantHistoryAction) => call<void>("manage_assistant_history", { action }),
   applyAssistantAppend: (sessionId: string, requestId: string, noteId: string) =>
@@ -452,7 +473,10 @@ export const desktop = {
     call<CourseNoteTreeEntry>("move_course_note", { id, folder }),
   deleteCourseNote: (id: string) => call<void>("delete_course_note", { id }),
   // 2026-12-07：一级文件夹通过桌面接口新增、重命名和删除。
-  createCourseNoteFolder: (name: string) => call<string>("create_course_note_folder", { name }),
+  // createCourseNoteFolder: (name: string) => call<string>("create_course_note_folder", { name }),
+  // 2026-12-13：新建笔记文件夹时可指定备忘录中的父目录。
+  createCourseNoteFolder: (name: string, parent: string | null = null) =>
+    call<string>("create_course_note_folder", { name, parent }),
   renameCourseNoteFolder: ({ folder, name }: { folder: string; name: string }) =>
     call<string>("rename_course_note_folder", { folder, name }),
   deleteCourseNoteFolder: (folder: string) => call<void>("delete_course_note_folder", { folder }),

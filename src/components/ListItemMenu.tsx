@@ -1,5 +1,7 @@
 // 2027-01-11：词汇、笔记与助手共用列表菜单位置和键盘行为。
-import { FilePlus2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+// import { FilePlus2, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+// 2026-12-13：备忘录文件夹菜单增加独立的新建子文件夹操作。
+import { FilePlus2, FolderPlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { MouseEvent } from "react";
 
 export function placeListMenu(menu: HTMLDetailsElement, listSelector: string) {
@@ -18,12 +20,15 @@ export function placeListMenu(menu: HTMLDetailsElement, listSelector: string) {
 }
 
 // 2027-01-11：不同页面提供列表边界和创建动作的显示文字。
-export function ListItemMenu({ title, busy, listSelector, onCreate, createLabel = "在此新建文档", onRename, onDelete }: {
+// export function ListItemMenu({ title, busy, listSelector, onCreate, createLabel = "在此新建文档", onRename, onDelete }: {
+// 2026-12-13：文件夹行同时支持在当前目录创建文档和子目录。
+export function ListItemMenu({ title, busy, listSelector, onCreate, createLabel = "在此新建文档", onCreateFolder, onRename, onDelete }: {
   title: string;
   busy: boolean;
   listSelector: string;
   onCreate?: () => void;
   createLabel?: string;
+  onCreateFolder?: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
@@ -46,6 +51,10 @@ export function ListItemMenu({ title, busy, listSelector, onCreate, createLabel 
         {/* <FilePlus2 size={14} aria-hidden="true" />在此新建文档 */}
         {/* 2026-12-08：会话文件夹菜单显示「在此新建会话」。 */}
         <FilePlus2 size={14} aria-hidden="true" />{createLabel}
+      </button>}
+      {/* 2026-12-13：子目录使用与新建文档不同的菜单入口。 */}
+      {onCreateFolder && <button type="button" disabled={busy} onClick={(event) => run(event, onCreateFolder)}>
+        <FolderPlus size={14} aria-hidden="true" />新建子文件夹
       </button>}
       <button type="button" disabled={busy} onClick={(event) => run(event, onRename)}>
         <Pencil size={14} aria-hidden="true" />重命名

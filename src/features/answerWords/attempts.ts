@@ -48,10 +48,11 @@ export function attemptWrong(attempt: AnswerWordAttempt) {
   return attempt.words.filter((word) => !word.correct && !word.selfJudgment);
 }
 
+// 2026-12-12：保留历史的 selfJudgment 字段，停用新听写的人工改判条件。
 // 时间/日期/价格类答案允许人工改判。
-export function canJudge(word: AnswerWordAnswer) {
-  return !word.correct && word.tags.includes("C2");
-}
+// export function canJudge(word: AnswerWordAnswer) {
+//   return !word.correct && word.tags.includes("C2");
+// }
 
 export function formatSubmittedAt(value: string) {
   const date = new Date(value);

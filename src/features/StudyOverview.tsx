@@ -24,11 +24,16 @@ import { LearningActivity } from "./LearningActivity";
 import { Achievements } from "./Achievements";
 // 2026-12-02：总览展示 9988 答案词的练习进度。
 import { useAnswerWordProgress } from "./answerWords/useAnswerWordProgress";
+// 2026-12-13：三科总览的题库覆盖范围与系统设置和目录列表一致。
+import { isVisibleCambridgeBook } from "../domain/cambridgeBookVisibility";
+import { useShowCambridgeBooks5To9 } from "../services/practiceCatalogSettings";
 
 export function Overview() {
   // 2026-11-27：保留旧成就及统计链接可直接定位的行为。
   const [search] = useSearchParams();
   const enabled = desktopAvailable();
+  const cambridgeBooks = useShowCambridgeBooks5To9();
+  const showBooks5To9 = cambridgeBooks.data ?? true;
   const history = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled });
   const listeningCatalog = useQuery({ queryKey: documentsKey("listening"), queryFn: () => desktop.documents<ListeningDocument>("listening"), enabled });
   const speakingSessions = useQuery({ queryKey: documentsKey("speaking-sessions"), queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled });
@@ -58,7 +63,9 @@ export function Overview() {
   const listeningItems = new Set<string>();
   const completedListening = new Set<string>();
   for (const row of listeningRows(listeningCatalog.data ?? [])) {
-    if (!row.potentialPractice) continue;
+    // if (!row.potentialPractice) continue;
+    // 2026-12-13：听力已完成节数与总节数从同一批可见的可作答题目计算。
+    if (!row.potentialPractice || !isVisibleCambridgeBook(row.book, showBooks5To9)) continue;
     const cambridge = row.book !== undefined;
     const id = cambridge ? row.examId : row.id;
     listeningItems.add(id);
@@ -70,14 +77,20 @@ export function Overview() {
   }
 
   // 2026-11-23：口语按话题、写作按 Task 和题号，阅读按当前题库的可作答篇目统计。
-  const speakingItems = mergeSpeakingTopics((speakingCatalog.data ?? []).map((folder) => folder.topics));
+  // const speakingItems = mergeSpeakingTopics((speakingCatalog.data ?? []).map((folder) => folder.topics));
+  // 2026-12-13：口语先归并原有题目标识，再按目录同样的条件筛选。
+  const allSpeakingItems = mergeSpeakingTopics((speakingCatalog.data ?? []).map((folder) => folder.topics));
+  const speakingItems = allSpeakingItems.filter((topic) => isVisibleCambridgeBook(topic.book, showBooks5To9));
   const completedSpeaking = new Set(speaking.map((session) => session.topicId));
   // const writingItems = new Set((writingCatalog.data ?? []).flatMap((folder) => folder.questions)
   //   .map((question) => writingQuestionKey(question.task, question.id)));
   // const completedWriting = new Set(writing.map((record) => writingQuestionKey(record.task, record.questionId)));
   // 2026-12-10：总览只统计能对应到当前题库的作文进度。
   const writingIndex = indexWritingQuestions(writingCatalog.data ?? []);
-  const writingItems = new Set(writingIndex.questions.keys());
+  // const writingItems = new Set(writingIndex.questions.keys());
+  // 2026-12-13：分子分母只数可见作文。旧作文仍通过完整索引判断题号是否唯一。
+  const writingItems = new Set([...writingIndex.questions]
+    .filter(([, { question }]) => isVisibleCambridgeBook(question.book || question.title, showBooks5To9)).map(([id]) => id));
   const completedWriting = new Set(writing.flatMap((record) => {
     const key = writingIndex.recordKey(record);
     return key ? [key] : [];
@@ -109,15 +122,27 @@ export function Overview() {
     ] },
   ];
   // 2026-11-27：提交次数和题库进度共用单行卡片，进度只展示完成数和总数。
+  // 2026-12-13：累计提交继续用完整历史，只有题库覆盖进度等待册数设置。
   const progress = [
     { label: "听力", icon: Headphones, count: history.data ? listening.length : null, total: listeningItems.size, completed: completedListening.size,
-      pendingCount: history.isLoading, pending: listeningCatalog.isLoading || listeningSync.isLoading, error: history.error || listeningCatalog.error || listeningSync.error || listeningSync.data?.[0] },
+      // pendingCount: history.isLoading, pending: listeningCatalog.isLoading || listeningSync.isLoading, error: history.error || listeningCatalog.error || listeningSync.error || listeningSync.data?.[0] },
+      pendingCount: history.isLoading, pending: cambridgeBooks.isLoading || listeningCatalog.isLoading || listeningSync.isLoading,
+      error: cambridgeBooks.error || history.error || listeningCatalog.error || listeningSync.error || listeningSync.data?.[0] },
     { label: "口语", icon: Mic, count: speakingSessions.data ? speaking.length : null, total: speakingItems.length,
       completed: speakingItems.filter((topic) => completedSpeaking.has(speakingTopicId(topic))).length,
-      pendingCount: speakingSessions.isLoading, pending: speakingCatalog.isLoading, error: speakingSessions.error || speakingCatalog.error || (!speakingItems.length && speakingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
+      // pendingCount: speakingSessions.isLoading, pending: speakingCatalog.isLoading, error: speakingSessions.error || speakingCatalog.error || (!speakingItems.length && speakingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
+      pendingCount: speakingSessions.isLoading, pending: cambridgeBooks.isLoading || speakingCatalog.isLoading,
+      error: cambridgeBooks.error || speakingSessions.error || speakingCatalog.error
+        // || (!speakingItems.length && speakingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
+        // 2026-12-13：判断目录读取失败时使用完整题库，筛选后的空列表仍显示正常的空状态。
+        || (!allSpeakingItems.length && speakingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
     { label: "写作", icon: NotebookPen, count: writingSubmissions.data ? writing.length : null, total: writingItems.size,
       completed: [...writingItems].filter((id) => completedWriting.has(id)).length,
-      pendingCount: writingSubmissions.isLoading, pending: writingCatalog.isLoading, error: writingSubmissions.error || writingCatalog.error || (!writingItems.size && writingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
+      // pendingCount: writingSubmissions.isLoading, pending: writingCatalog.isLoading, error: writingSubmissions.error || writingCatalog.error || (!writingItems.size && writingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
+      pendingCount: writingSubmissions.isLoading, pending: cambridgeBooks.isLoading || writingCatalog.isLoading,
+      error: cambridgeBooks.error || writingSubmissions.error || writingCatalog.error
+        // || (!writingItems.size && writingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
+        || (!writingIndex.questions.size && writingCatalog.data?.flatMap((folder) => folder.problems)[0]) },
     { label: "阅读", icon: BookOpen, count: history.data ? reading.length : null, total: readingItems.size,
       completed: [...readingItems].filter((id) => completedReading.has(id)).length,
       pendingCount: history.isLoading, pending: selectedReadingBank.isLoading || readingBanks.isLoading || (readingBank ? readingSync.isLoading : readingIndex.isLoading),

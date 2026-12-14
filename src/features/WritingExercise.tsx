@@ -6,7 +6,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 // import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
 // 2026-12-10：写作工具栏加入做题笔记入口。
-import { ArrowLeft, Clock3, NotebookPen, Sparkles } from "lucide-react";
+// import { ArrowLeft, Clock3, NotebookPen, Sparkles } from "lucide-react";
+// 2026-12-12：笔记图标由共用的侧栏笔记按钮提供。
+import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 // import { Link } from "react-router-dom";
@@ -30,7 +32,9 @@ import { useFolderMedia } from "../services/folderBanks";
 import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingDraftsKey, writingSubmissionsKey } from "../services/writingBank";
 import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
 // 2026-12-10：右栏笔记直接编辑备忘录中的文件。
-import { useNoteEditor, NoteEditorPanel, NotePicker } from "./notes/NoteEditor";
+// import { useNoteEditor, NoteEditorPanel, NotePicker } from "./notes/NoteEditor";
+// 2026-12-12：写作沿用听力和口语的侧栏笔记按钮。
+import { useNoteEditor, NoteEditorPanel, NotePicker, PracticeNoteButton } from "./notes/NoteEditor";
 // 2026-12-03：写作选区直接进入打字练习收录。
 import { readTypingSelection, TypingCaptureDialog } from "./TypingCapture";
 // 2026-12-03：题面、范文和批改正文支持持久化高亮。
@@ -467,13 +471,16 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         {/* </>} */}
         </div>}
         {/* 2026-12-10：两个右栏入口在工具区内相邻，窄窗口也作为一组换行。 */}
-        <div className="writing-side-pane-actions">
+        {/* <div className="writing-side-pane-actions"> */}
+        {/* 2026-12-12：用听力同款边框统一分组笔记和 AI 分析。 */}
+        <div className="practice-pane-actions" role="group" aria-label="侧栏面板">
+          <span className="practice-pane-label" aria-hidden="true">侧栏</span>
           {/* 2026-12-10：笔记按钮弹出选择窗口，选中或新建后在右栏打开。 */}
           {/* <button type="button" className="button secondary practice-pane-toggle" aria-haspopup="dialog"
             aria-pressed={rightPane === "note"} disabled={!desktopAvailable() || noteEditor.save.isPending}
             onClick={() => setNotePickerOpen(true)}> */}
           {/* 2026-12-11：再次点击已选中的笔记按钮直接收起右栏，保留会话中的笔记草稿。 */}
-          <button type="button" className="button secondary practice-pane-toggle"
+          {/* <button type="button" className="button secondary practice-pane-toggle"
             aria-haspopup={rightPane === "note" ? undefined : "dialog"} aria-pressed={rightPane === "note"}
             aria-controls={rightPane === "note" ? `${paneId}-analysis` : undefined}
             disabled={!desktopAvailable() || (rightPane !== "note" && noteEditor.save.isPending)}
@@ -482,7 +489,13 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
               else setNotePickerOpen(true);
             }}>
             <NotebookPen size={16} aria-hidden="true" />笔记
-          </button>
+          </button> */}
+          {/* 2026-12-12：笔记仍通过原有选择器打开，收起后保留当前草稿。 */}
+          <PracticeNoteButton open={rightPane === "note"} paneId={`${paneId}-analysis`} saving={noteEditor.save.isPending}
+            onToggle={() => {
+              if (rightPane === "note") setRightPane(null);
+              else setNotePickerOpen(true);
+            }} />
           {/* 2026-12-01：AI 分析入口固定在标题行，位于计时操作右侧。 */}
           {/* <button type="button" className="button secondary" aria-expanded={analysisOpen} */}
           <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
@@ -592,7 +605,10 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       </>} */}
       {/* 2026-12-10：保持同一侧栏和分隔条，笔记与 AI 报告按当前选择切换。 */}
       {rightPane && splitter("answer", "analysis")}
-      <aside id={`${paneId}-analysis`} className="paper-column writing-analysis-pane" hidden={!rightPane}
+      {/* <aside id={`${paneId}-analysis`} className="paper-column writing-analysis-pane" hidden={!rightPane} ...> */}
+      {/* 2026-12-14：作文笔记复用听力和口语侧栏向正文传递剩余高度的布局。 */}
+      <aside id={`${paneId}-analysis`} className={`paper-column writing-analysis-pane${rightPane === "note" ? " practice-note-pane" : ""}`}
+        hidden={!rightPane}
         aria-label={rightPane === "note" ? "做题笔记" : "AI 分析"} style={{ flexGrow: weights.analysis }}>
         {analysisMounted && <div hidden={!analysisOpen}>
           <WritingAnalysisPanel question={question} bankId={folderId} files={files} chartSources={content.chartSources}
@@ -602,7 +618,10 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             // 2026-12-11：批改栏与作答区使用同一次最新提交。
             submission={latest} viewing={viewingSubmission} active={analysisOpen} />
         </div>}
-        {rightPane === "note" && <NoteEditorPanel editor={noteEditor} />}
+        {/* {rightPane === "note" && <NoteEditorPanel editor={noteEditor} />} */}
+        {/* 2026-12-13：写作笔记可关联到当前 Task、题号及题库。 */}
+        {rightPane === "note" && <NoteEditorPanel editor={noteEditor}
+          attempt={{ kind: "writing", task: question.task, questionId: question.id, bankId: folderId }} />}
       </aside>
     </div>
     {/* 2026-12-10：打开的是已选目录中的原文件，取消选择时保留当前右栏。 */}

@@ -23,7 +23,10 @@ export type LocalEntry = {
   audioHint?: string;
   // 2026-11-20：精听导出可能只有录音和原文，题面及答案需独立判断。
   // 2026-11-29：旧目录及纯音频资料可以省略题型。
-  exportedListening?: { hasQuestions: boolean; hasAnswers: boolean; questionTypes?: ListeningQuestionType[] };
+  // exportedListening?: { hasQuestions: boolean; hasAnswers: boolean; questionTypes?: ListeningQuestionType[] };
+  // 2026-12-13：题型汇总可按题号关联判分记录，兼容尚未刷新索引的题源。
+  exportedListening?: { hasQuestions: boolean; hasAnswers: boolean; questionTypes?: ListeningQuestionType[];
+    questionTypesById?: Record<string, ListeningQuestionType> };
 };
 
 export interface FolderCatalog {
@@ -196,7 +199,9 @@ export async function discoverListeningExports(files: string[], rootLabel: strin
         scene: listeningScene(parent(file), rootLabel),
         // 2026-11-29：复用导出解析结果，列表不再额外读取单节资料。
         exportedListening: { hasQuestions: Boolean(source.part || source.questionText || source.questionBlocks.length),
-          hasAnswers: source.hasAnswers, questionTypes: source.questionTypes } };
+          // hasAnswers: source.hasAnswers, questionTypes: source.questionTypes } };
+          // 2026-12-13：缓存原来的题型摘要和新增的题号映射。
+          hasAnswers: source.hasAnswers, questionTypes: source.questionTypes, questionTypesById: source.questionTypesById } };
     } catch {
       // 单份资料读错时保留同目录其他可用条目。
       return undefined;

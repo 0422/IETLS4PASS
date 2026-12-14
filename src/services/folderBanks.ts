@@ -30,7 +30,9 @@ interface CatalogDocument { title: string; catalog?: FolderCatalog }
 export const folderRefreshInterval = 30_000;
 const catalogKey = (kind: ExamBankKind) => kind === "reading" ? "banks" : "listening";
 
-export async function importFolder(folder: BankFolder, previous?: FolderCatalog, force = false) {
+// export async function importFolder(folder: BankFolder, previous?: FolderCatalog, force = false) {
+// 2026-12-13：题库页面导入与 AI 助手只读查询共用扫描结果，是否写入由调用入口决定。
+export async function readFolderCatalog(folder: BankFolder, previous?: FolderCatalog, force = false) {
   // 2026-11-20：口语资料提示指向新的侧栏名称。
   // 2026-11-21：本地口语资料的读取入口随口语题库移到真题组。
   if (folder.kind === "speaking") throw new Error("请在口语题库中读取口语资料。");
@@ -43,12 +45,16 @@ export async function importFolder(folder: BankFolder, previous?: FolderCatalog,
   // 2026-11-29：题型规则修正后重建旧索引，更新以输入框呈现的匹配题摘要。
   // const revision = folder.kind === "listening" ? `listening-export-v4:${scan.revision}` : scan.revision;
   // 2027-01-11：重扫一次补齐原清单中的相对音频文件名，题目 ID 保持原算法。
-  const revision = folder.kind === "listening" ? `listening-export-v5:${scan.revision}` : scan.revision;
+  // const revision = folder.kind === "listening" ? `listening-export-v5:${scan.revision}` : scan.revision;
+  // 2026-12-13：旧听力索引刷新一次以补齐按小题题号保存的题型，沿用现有文件与题库标识。
+  const revision = folder.kind === "listening" ? `listening-export-v6:${scan.revision}` : scan.revision;
   // 2026-11-29：版本相同的旧索引也可能缺少题型字段，需重扫一次补齐。空数组表示已识别但没有可用题型。
   const questionTypesReady = folder.kind !== "listening" || previous?.entries.every((entry) =>
     !entry.exportedListening || Array.isArray(entry.exportedListening.questionTypes));
   if (!force && previous && previous.revision === revision && questionTypesReady) {
-    return { count: previous.entries.length, skipped: scan.skipped, changed: false };
+    // return { count: previous.entries.length, skipped: scan.skipped, changed: false };
+    // 2026-12-13：未发生变化时向只读调用者返回原有目录。
+    return { catalog: previous, skipped: scan.skipped, changed: false };
   }
   const { files } = scan;
   let aliases: FolderCatalog["aliases"];
@@ -91,6 +97,7 @@ export async function importFolder(folder: BankFolder, previous?: FolderCatalog,
     entries = [...entries.filter(({ file, audio }) => !claimed.has(file ?? audio)), ...exported];
   }
   // 2026-11-19：允许提前绑定空目录，文件清空时同步移除旧索引。
+  /*
   if (!entries.length) {
     if (previous) await desktop.remove(catalogKey(folder.kind), folder.id);
     return { count: 0, skipped: scan.skipped, changed: Boolean(previous) };
@@ -100,6 +107,22 @@ export async function importFolder(folder: BankFolder, previous?: FolderCatalog,
   if (reading) await desktop.put("banks", folder.id, { title: catalog.title, assets: {}, catalog });
   else await desktop.put("listening", folder.id, { title: catalog.title, catalog });
   return { count: entries.length, skipped: scan.skipped, changed: true };
+  */
+  // 2026-12-13：扫描返回新索引或空目录，读取过程不更新数据库。
+  const catalog: FolderCatalog | undefined = entries.length
+    ? { title: scan.folder.title, folderId: folder.id, entries, files, aliases, revision } : undefined;
+  return { catalog, skipped: scan.skipped, changed: Boolean(catalog || previous) };
+}
+
+// 2026-12-13：保留题库原有的更新方式和结果。
+export async function importFolder(folder: BankFolder, previous?: FolderCatalog, force = false) {
+  const { catalog, skipped, changed } = await readFolderCatalog(folder, previous, force);
+  if (changed) {
+    if (!catalog) await desktop.remove(catalogKey(folder.kind), folder.id);
+    else if (folder.kind === "reading") await desktop.put("banks", folder.id, { title: catalog.title, assets: {}, catalog });
+    else await desktop.put("listening", folder.id, { title: catalog.title, catalog });
+  }
+  return { count: catalog?.entries.length ?? 0, skipped, changed };
 }
 
 // 2026-11-19：题库刷新在页面可见时运行，同版本无需重新解析或更新 SQLite。

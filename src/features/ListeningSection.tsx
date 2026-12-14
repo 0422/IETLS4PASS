@@ -28,6 +28,8 @@ import type { ListeningAnswerPair, ListeningExportBlock, ListeningSentence } fro
 import { answerText, answeredReadingQuestions, answersMatch } from "../domain/scoring";
 // 2026-12-10：交卷结果使用独立的听力判分视图。
 import { ListeningAnswerReview, listeningOutcome, type ListeningScore } from "./ListeningReview";
+// 2026-12-12：听力侧栏复用写作的 Markdown 笔记选择和编辑交互。
+import { NoteEditorPanel, NotePicker, PracticeNoteButton, useNoteEditor } from "./notes/NoteEditor";
 // 2026-11-21：详解及交卷结果使用同一份题目解析。
 // 2026-11-23：听力题面和阅读原文共享文字范围结构。
 import type { AnswerResult, Answers, Explanation, PassageHighlight, PracticeRecord, ReadingExam } from "../domain/types";
@@ -74,10 +76,13 @@ interface SectionContent {
   pairs?: ListeningAnswerPair[];
   // 2026-11-21：记录刷新后读取到的新版解析。
   explanation?: Explanation;
+  // 2026-12-12：即使题面无法完整作答，也保留导出资料里可读的标准答案。
+  answerKey?: Answers;
   sourceHash?: string;
   sourceToken?: string;
 }
 
+/* 2026-12-12：当前节原文随题面附带，无需先打开精听侧栏或定位到某句。
 // 2026-12-08：从实际播放器位置选取当前句和相邻原文。
 function assistantListeningExcerpt(source: SectionContent | undefined, time: number | undefined) {
   if (time === undefined || !source?.transcript) return undefined;
@@ -88,27 +93,75 @@ function assistantListeningExcerpt(source: SectionContent | undefined, time: num
     seconds: start, text: assistantText(text, 700),
   }));
 }
+*/
 
+// function assistantListeningPage(row: ListeningRow, source: SectionContent, phase: string, position: number | undefined,
+//   answers: Answers = {}, record?: PracticeRecord): AssistantPageContext {
+// 2026-12-12：听力快照包含本节题面、标准答案、解析及可定位的逐句原文。
+// function assistantListeningPage(row: ListeningRow, source: SectionContent, phase: string, position: number | undefined,
+//   answers: Answers = {}, record?: PracticeRecord, supplement?: SectionContent): AssistantPageContext {
+// 2026-12-13：保留快照具体字段类型，供真题查询逐句分页。
 function assistantListeningPage(row: ListeningRow, source: SectionContent, phase: string, position: number | undefined,
-  answers: Answers = {}, record?: PracticeRecord): AssistantPageContext {
+  answers: Answers = {}, record?: PracticeRecord, supplement?: SectionContent) {
+  // 2026-12-12：主资料只有音频或 PDF 时，使用已匹配的同节导出题面。
+  const exam = source.exam ?? supplement?.exam;
+  const display = exam?.questionDisplayMap;
+  const part = source.part ?? (source.exam ? undefined : supplement?.part);
+  const explanation = source.explanation ?? supplement?.explanation;
+  // 2026-12-12：同节导出答案只补缺，本页实际用于自动判分的答案优先。
+  const answerKey = { ...supplement?.answerKey, ...supplement?.exam?.answerKey, ...source.answerKey, ...source.exam?.answerKey };
+  const standardAnswers = record?.details?.length ? record.details.map(({ questionId, label, correctAnswer }) => ({
+    id: questionId, question: label, answer: correctAnswer,
+  })) : Object.entries(answerKey).map(([id, answer]) => ({
+    id, question: display?.[id] ?? id.replace(/^q/, ""), answer,
+  }));
+  const data = {
+    phase, section: row.section, positionSeconds: position,
+    // ...assistantPracticeData(source.exam, answers, record, undefined, record ? source.explanation : undefined),
+    // questionText: assistantText(source.questionText, 4000),
+    ...assistantPracticeData(exam, answers, record, undefined, undefined, 2400),
+    // structuredQuestions: source.part?.questions.slice(0, 12).map((question, index) => ({
+    // 2026-12-12：可预览的同节题面也能提供题干、选项和解析。
+    questionText: assistantText(source.questionText || (!source.exam ? supplement?.questionText : undefined), 8000),
+    structuredQuestions: part?.questions.slice(0, 12).map((question, index) => ({
+      number: (row.section - 1) * questionsPerSection + index + 1,
+      // text: assistantText(question.prompt, 550),
+      // options: question.options?.slice(0, 16).map((option) => assistantText(option, 100)),
+      // explanation: record ? assistantText(question.explanation, 300) : undefined,
+      text: assistantText(question.prompt, 1000),
+      options: question.options?.map((option) => assistantText(option, 400)),
+      explanation: assistantText(question.explanation, 1800),
+    })),
+    standardAnswers,
+    answerExplanations: explanation?.questionExplanations?.map((group) => ({
+      section: group.sectionTitle,
+      text: assistantText(group.text, 5500),
+      questions: group.items?.map((item) => ({
+        question: item.questionNumber ?? item.questionId, text: assistantText(item.text, 1800),
+      })),
+    })),
+    sourceIssue: source.problem,
+  };
+  // 2026-12-12：优先保留当前题源原文，在请求大小许可范围内按顺序附带整句和时间戳。
+  const available = source.transcript?.length ? source.transcript : supplement?.transcript ?? [];
+  const transcript: ListeningSentence[] = [];
+  const encoder = new TextEncoder();
+  let remaining = 136 * 1024 - encoder.encode(JSON.stringify(data)).length;
+  for (const sentence of available) {
+    remaining -= encoder.encode(JSON.stringify(sentence)).length + 1;
+    if (remaining < 0) break;
+    transcript.push(sentence);
+  }
+  const transcriptStatus = !available.length ? "unavailable" : transcript.length === available.length ? "complete" : "partial";
   return {
     module: "listening", title: row.title,
     attempt: {
       kind: "listening", bankId: row.bankId, examId: row.examId,
       legacyExamId: row.legacyExamId, recordId: record?.id,
     },
-    data: {
-      phase, section: row.section, positionSeconds: position,
-      ...assistantPracticeData(source.exam, answers, record, undefined, record ? source.explanation : undefined),
-      questionText: assistantText(source.questionText, 4000),
-      structuredQuestions: source.part?.questions.slice(0, 12).map((question, index) => ({
-        number: (row.section - 1) * questionsPerSection + index + 1,
-        text: assistantText(question.prompt, 550),
-        options: question.options?.slice(0, 16).map((option) => assistantText(option, 100)),
-        explanation: record ? assistantText(question.explanation, 300) : undefined,
-      })),
-    },
-  };
+    data: { ...data, transcript, transcriptStatus },
+  // };
+  } satisfies AssistantPageContext;
 }
 
 function jsonSection(row: ListeningRow, part?: ListeningPart): SectionContent {
@@ -277,8 +330,11 @@ async function loadSection(row: ListeningRow, teacherEnabled = false): Promise<S
           ? exportedListeningExam(row, exported.questionBlocks, exported.keys, entry.file, catalog.files, exported.imageFiles) : undefined;
         // return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio,
         // 2027-01-11：导出资料的音频文件名在原目录无音频时仍可匹配外置目录。
+        // return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio, audioHint: exported.audioFile,
+        //   transcript: exported.transcript, questionText: exported.questionText, explanation: exported.explanation };
+        // 2026-12-12：独立保留可用于资料预览和助手引用的答案。
         return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio, audioHint: exported.audioFile,
-          transcript: exported.transcript, questionText: exported.questionText, explanation: exported.explanation };
+          transcript: exported.transcript, questionText: exported.questionText, explanation: exported.explanation, answerKey: exported.keys };
       }
       const source = parseListeningPaper(data, baseName(entry.file));
       // return { ...jsonSection(row, source.parts.find((part) => part.part === row.section)), ...receipt, audio: entry.audio };
@@ -297,21 +353,66 @@ async function loadSection(row: ListeningRow, teacherEnabled = false): Promise<S
   }
 }
 
+// 2026-12-13：题库助手复用作答页的题面、解析和完整逐句原文。
+export async function readAssistantListeningSection(row: ListeningRow, rows: readonly ListeningRow[], record?: PracticeRecord) {
+  const source = await loadSection(row);
+  const needsSupplement = !source.transcript?.length || (!source.explanation
+    && !source.part?.questions.some((question) => question.explanation));
+  const alternate = needsSupplement && row.book !== undefined && row.test !== undefined
+    ? rows.find((candidate) => candidate.id !== row.id && candidate.book === row.book
+      && candidate.test === row.test && candidate.section === row.section
+      && candidate.source.type === "folder" && candidate.source.entry.exportedListening)
+    : undefined;
+  const supplement = alternate ? await loadSection(alternate) : undefined;
+  const data = assistantListeningPage(row, source, record ? "回放" : "题库资料", undefined, record?.answers, record, supplement).data;
+  const transcript = source.transcript?.length ? source.transcript : supplement?.transcript ?? [];
+  return { ...data, transcript, transcriptStatus: transcript.length ? "complete" : "unavailable" };
+}
+
 // 2026-11-27：作答和历史回看共用题源与精听资源。
-export function ListeningSection({ row, draft, mode, back, result, intensiveRow }: {
+// export function ListeningSection({ row, draft, mode, back, result, intensiveRow }: {
+//   row: ListeningRow; draft?: ListeningDraft; mode: string; back: string; result?: PracticeRecord; intensiveRow: ListeningRow;
+// 2026-12-12：在当前题源没有原文时，助手可使用已匹配的同一节原文。
+export function ListeningSection({ row, draft, mode, back, result, intensiveRow, assistantTranscriptRow }: {
   row: ListeningRow; draft?: ListeningDraft; mode: string; back: string; result?: PracticeRecord; intensiveRow: ListeningRow;
+  assistantTranscriptRow?: ListeningRow;
 }) {
   const teacher = useListeningTeacher();
   const teacherEnabled = teacher.data?.enabled === true;
   const query = useQuery({ queryKey: ["listening-asset", row.bankId, row.id, teacherEnabled],
     queryFn: () => loadSection(row, teacherEnabled), enabled: !teacher.isLoading });
+  // 2026-12-12：在题源确定后预读同节原文和解析，附带入口等待资料读取完成。
+  const transcriptRow = query.data && (!query.data.transcript?.length || (!query.data.explanation
+    && !query.data.part?.questions.some((question) => question.explanation))) ? assistantTranscriptRow : undefined;
+  const assistantTranscript = useQuery({ queryKey: ["listening-asset", transcriptRow?.bankId, transcriptRow?.id, teacherEnabled],
+    queryFn: transcriptRow ? () => loadSection(transcriptRow, teacherEnabled) : skipToken });
+  const assistantReady = !assistantTranscript.isLoading;
   // 2026-11-20：从续做页也能重开本节，复用开始答题时替换草稿的流程。
   const [restartRequested, setRestartRequested] = useState(false);
   // 2026-12-10：题源丢失或已更换时，回看仍可展示原始判分，不套用当前题面。
-  if (result && (query.error || (query.data && result.listeningSourceHash && result.listeningSourceHash !== query.data.sourceHash))) {
+  // if (result && (query.error || (query.data && result.listeningSourceHash && result.listeningSourceHash !== query.data.sourceHash))) {
+  // 2026-12-12：题源无法核验时，助手和页面一样只使用交卷存档的判分。
+  // const sourceUnavailable = query.error || (query.data && result?.listeningSourceHash && result.listeningSourceHash !== query.data.sourceHash);
+  // 2026-12-12：回看分别说明资料读取失败、题面版本无法核对和已确认的版本差异。
+  let reviewSourceProblem = query.error ? "原题资料暂不可用。" : undefined;
+  if (!reviewSourceProblem && query.data && result?.listeningSourceHash && result.listeningSourceHash !== query.data.sourceHash) {
+    reviewSourceProblem = query.data.sourceHash ? "当前题库题面与交卷时的版本不同。" : "暂时无法核对当前题库题面与交卷时的版本。";
+  }
+  // useAssistantPageContext(result && sourceUnavailable ? "听力" : undefined, () => result && assistantListeningPage(row,
+  //   { graded: false, problem: "原题资料暂不可用或题源版本与交卷记录不一致。" }, "回放", undefined,
+  //   savedListeningAnswers(result), result));
+  // 2026-12-12：回看页与助手对同一题源使用一致的提示。
+  useAssistantPageContext(result && reviewSourceProblem ? "听力" : undefined, () => result && assistantListeningPage(row,
+    { graded: false, problem: reviewSourceProblem }, "回放", undefined,
+    savedListeningAnswers(result), result));
+  // if (result && sourceUnavailable) {
+  // 2026-12-12：题面暂不可回看时，明确显示交卷记录的作答和得分来源。
+  if (result && reviewSourceProblem) {
     return <section className="listening-section exercise-page">
       <Link className="button secondary back-link" to={back}>返回听力题库</Link>
-      <p className="notice" role="status">{query.error ? "原题资料暂不可用。" : "当前题源与交卷时的版本无法匹配。"}以下为交卷时保存的判分。</p>
+      {/* <p className="notice" role="status">{query.error ? "原题资料暂不可用。" : "当前题源与交卷时的版本无法匹配。"}以下为交卷时保存的判分。</p> */}
+      {/* 2026-12-12：明确题面不可用的原因与仍可回看的交卷信息。 */}
+      <p className="notice" role="status">{reviewSourceProblem}以下作答和得分来自交卷记录。</p>
       <p className="muted">得分 {result.points ?? "—"} / {result.possible ?? "—"}</p>
       <ListeningAnswerReview record={result} />
       <ol>{result.details?.map((detail) => <li key={detail.questionId}>
@@ -322,14 +423,24 @@ export function ListeningSection({ row, draft, mode, back, result, intensiveRow 
   if (query.error) return <p className="notice danger" role="alert">{errorText(query.error)}</p>;
   if (!query.data) return <p className="muted">正在读取听力资料…</p>;
   // 2026-11-29：历史回看独立挂载，读取上次交卷的快照。
-  if (result) return <ListeningResultPage row={row} source={query.data} back={back} record={result} intensiveRow={intensiveRow} />;
+  // if (result) return <ListeningResultPage row={row} source={query.data} back={back} record={result} intensiveRow={intensiveRow} />;
+  // 2026-12-12：回看、资料预览和作答使用同一规则补足原文。
+  const assistantSource = assistantTranscript.data;
+  if (result) return <ListeningResultPage row={row} source={query.data} back={back} record={result} intensiveRow={intensiveRow}
+    assistantReady={assistantReady} assistantSource={assistantSource} />;
   // 2026-11-29：答案和解析只在交卷后展示，不再提供独立的标准答案页面。
   // 2026-11-20：已识别完整答题位的导出表格可先做草稿练习。
   if (!(query.data.graded || query.data.practiceForm) || !query.data.exam) {
-    return <ListeningReference row={row} source={query.data} back={back} />;
+    // return <ListeningReference row={row} source={query.data} back={back} />;
+    // 2026-12-12：仅有资料预览时也可向助手附带本节已有资料。
+    return <ListeningReference row={row} source={query.data} back={back} assistantReady={assistantReady} assistantSource={assistantSource} />;
   }
+  // return <SectionAttempt key={restartRequested ? "restart" : "attempt"} row={row} source={query.data} exam={query.data.exam}
+  //   prior={draft} restart={mode === "restart" || restartRequested} onRestart={() => setRestartRequested(true)} back={back} />;
+  // 2026-12-12：作答时附带当前题面和已读取的原文。
   return <SectionAttempt key={restartRequested ? "restart" : "attempt"} row={row} source={query.data} exam={query.data.exam}
-    prior={draft} restart={mode === "restart" || restartRequested} onRestart={() => setRestartRequested(true)} back={back} />;
+    prior={draft} restart={mode === "restart" || restartRequested} onRestart={() => setRestartRequested(true)} back={back}
+    assistantReady={assistantReady} assistantSource={assistantSource} />;
 }
 
 // 2026-11-21：优先展示新版导出解析，兼容旧 JSON 的逐题说明。
@@ -501,11 +612,18 @@ function useTranscriptHighlights(row: ListeningRow | undefined, source: SectionC
 }
 
 // 2026-11-29：题面无法作答时保留原有资源预览，独立精听页面已合入回看。
-function ListeningReference({ row, source, back }: { row: ListeningRow; source: SectionContent; back: string }) {
+// function ListeningReference({ row, source, back }: { row: ListeningRow; source: SectionContent; back: string }) {
+// 2026-12-12：资料预览支持引用同节原文及解析。
+function ListeningReference({ row, source, back, assistantReady, assistantSource }: {
+  row: ListeningRow; source: SectionContent; back: string; assistantReady: boolean; assistantSource?: SectionContent;
+}) {
   const player = useRef<HTMLAudioElement>(null);
   // 2026-12-08：预览模式也能引用当前阅读到的题面和播放片段。
-  useAssistantPageContext("听力", () =>
-    assistantListeningPage(row, source, "资料预览", player.current?.currentTime));
+  // useAssistantPageContext("听力", () =>
+  //   assistantListeningPage(row, source, "资料预览", player.current?.currentTime));
+  // 2026-12-12：只在已读取当前节可用资料后显示附带入口。
+  useAssistantPageContext(assistantReady ? "听力" : undefined, () =>
+    assistantListeningPage(row, source, "资料预览", player.current?.currentTime, undefined, undefined, assistantSource));
   return <section className="card">
     <Link className="back-link" to={back}>返回听力题库</Link>
     <h2>{row.title}</h2>
@@ -645,29 +763,43 @@ function ListeningIntensivePane({ id, row, source, problem, player, onPlay, anno
 }
 
 // 2026-11-29：答案解析、精听、AI 分析可以同时展开，顺序固定，之间可拖拽改宽。
-type ListeningPane = "explanation" | "intensive" | "ai";
-const listeningPaneOrder: ListeningPane[] = ["explanation", "intensive", "ai"];
+// type ListeningPane = "explanation" | "intensive" | "ai";
+// const listeningPaneOrder: ListeningPane[] = ["explanation", "intensive", "ai"];
+// 2026-12-12：笔记作为独立侧栏，沿用原来的分隔条及显示顺序。
+type ListeningPane = "explanation" | "intensive" | "ai" | "note";
+const listeningPaneOrder: ListeningPane[] = ["explanation", "intensive", "ai", "note"];
 
 // 2026-11-29：交卷后的作答页和回看页传入 AI 分析、解析与精听配置，作答过程中仍只显示题面高亮工具栏。
 // function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, questionAnnotations, children }: {
 // 2026-12-08：题面布局结合真实的精听播放器和当前练习数据。
-function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, questionAnnotations, assistantContext, children }: {
+// function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, questionAnnotations, assistantContext, children }: {
+// 2026-12-12：附带听力资料由当前节控制，精听侧栏的开关只影响播放器展示。
+// function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, questionAnnotations, assistantContext, assistantReady, children }: {
+// 2026-12-13：关联笔记只需题库和题号，无需随播放进度重复构造原文快照。
+function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, questionAnnotations, assistantContext, assistantReady, noteSource, children }: {
   intensive?: { row: ListeningRow; source?: SectionContent; player: RefObject<HTMLAudioElement>;
     mainPlayer: RefObject<HTMLAudioElement>; attemptId: string };
   explanation?: ReturnType<typeof useListeningReviewAnnotations>; ai?: ReactNode;
   score?: ListeningScore; leading?: ReactNode;
   questionAnnotations: ListeningHighlightTarget; children: ReactNode;
   assistantContext: () => AssistantPageContext;
+  assistantReady: boolean;
+  noteSource: Pick<ListeningRow, "bankId" | "examId">;
 }) {
   const [search] = useSearchParams();
   const mark = search.get("mark");
   const [openPanes, setOpenPanes] = useState<Set<ListeningPane>>(() => new Set<ListeningPane>(mark && intensive ? ["intensive"] : []));
+  // 2026-12-12：选择器关闭或笔记侧栏收起后，在本题页保留编辑草稿。
+  const [notePickerOpen, setNotePickerOpen] = useState(false);
+  const noteEditor = useNoteEditor();
   // 2026-11-29：刚新增的原文高亮，用于在句子下方插入说明输入行。
   const [annotating, setAnnotating] = useState<PassageHighlight>();
   // 2026-11-29：题干高亮后弹窗输入说明。
   const [questionNote, setQuestionNote] = useState<PassageHighlight>();
   // 2026-11-29：各列的弹性权重，分隔条拖动时只调整相邻两列。
-  const [weights, setWeights] = useState<Record<string, number>>({ question: 4, explanation: 3, intensive: 3, ai: 3 });
+  // const [weights, setWeights] = useState<Record<string, number>>({ question: 4, explanation: 3, intensive: 3, ai: 3 });
+  // 2026-12-12：笔记和其他听力侧栏使用相同的初始宽度权重。
+  const [weights, setWeights] = useState<Record<string, number>>({ question: 4, explanation: 3, intensive: 3, ai: 3, note: 3 });
   const layout = useRef<HTMLDivElement>(null);
   const drag = useRef<{ left: string; right: string; startX: number; leftWeight: number; rightWeight: number;
     total: number; width: number }>();
@@ -687,6 +819,7 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
       ? () => loadSection(alternateRow, teacherEnabled) : skipToken });
   const content = intensive?.source ?? audio.data;
   const hasTranscript = intensiveOpen && Boolean(content?.transcript?.length);
+  /* 2026-12-12：题页快照直接携带原文，停用仅限精听侧栏的片段共享。
   // 2026-12-08：精听侧栏展开时附带其播放位置附近的原文。
   useAssistantPageContext("听力", () => {
     const page = assistantContext();
@@ -697,6 +830,9 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
       intensive: { title: intensive.row.title, positionSeconds: time, excerpt: assistantListeningExcerpt(content, time) },
     } };
   });
+  */
+  // 2026-12-12：本节题面、答案、解析和原文均由同一个提供者附带。
+  useAssistantPageContext(assistantReady ? "听力" : undefined, assistantContext);
   const transcriptAnnotations = useTranscriptHighlights(hasTranscript ? audioRow : undefined, content, intensive?.attemptId);
   // 2026-11-29：标注链接指向解析时直接打开解析侧栏，原文标注仍打开精听。
   const explanationMark = Boolean(mark) && Boolean(explanationTarget?.highlights.some((item) => item.learning?.id === mark));
@@ -721,10 +857,16 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
   if (transcriptTarget) targets.push(transcriptTarget);
   const explanationOpen = openPanes.has("explanation") && Boolean(explanationTarget && explanation);
   const aiOpen = openPanes.has("ai") && Boolean(ai);
-  const panes = listeningPaneOrder.filter((key) => key === "explanation" ? explanationOpen : key === "intensive" ? intensiveOpen : aiOpen);
+  // const panes = listeningPaneOrder.filter((key) => key === "explanation" ? explanationOpen : key === "intensive" ? intensiveOpen : aiOpen);
+  // 2026-12-12：笔记可在作答和回看中与其他可用侧栏并排打开。
+  const noteOpen = openPanes.has("note");
+  const opened = { explanation: explanationOpen, intensive: intensiveOpen, ai: aiOpen, note: noteOpen };
+  const panes = listeningPaneOrder.filter((key) => opened[key]);
   function togglePane(next: ListeningPane) {
     // 切换侧栏时放弃尚未保存的说明行。
-    setAnnotating(undefined);
+    // setAnnotating(undefined);
+    // 2026-12-12：收起笔记时保留精听栏中正在输入的标注说明。
+    if (next !== "note") setAnnotating(undefined);
     const opening = !openPanes.has(next);
     const updated = new Set(openPanes);
     if (opening) updated.add(next); else updated.delete(next);
@@ -780,8 +922,11 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
       </span>}
       {/* <div className="listening-question-toolbar-actions"> */}
       {/* 2026-12-09：把解析、精听和分析呈现为可独立展开的侧栏操作。 */}
-      {Boolean(explanationTarget || intensive || ai) && <div className="listening-question-toolbar-actions" role="group" aria-label="侧栏面板">
-        <span className="practice-pane-label">侧栏</span>
+      {/* {Boolean(explanationTarget || intensive || ai) && <div className="listening-question-toolbar-actions" role="group" aria-label="侧栏面板"> */}
+      {/* 2026-12-12：作答期间也显示侧栏按钮组，方便随时打开做题笔记。 */}
+      <div className="listening-question-toolbar-actions practice-pane-actions" role="group" aria-label="侧栏面板">
+        {/* <span className="practice-pane-label">侧栏</span> */}
+        <span className="practice-pane-label" aria-hidden="true">侧栏</span>
         {/* {explanationTarget && <button type="button" className="button secondary listening-pane-toggle" */}
         {explanationTarget && <button type="button" className="button secondary practice-pane-toggle"
           aria-expanded={openPanes.has("explanation")} aria-controls={openPanes.has("explanation") ? `${paneId}-explanation` : undefined}
@@ -796,8 +941,15 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
         {ai && <button type="button" className="button secondary practice-pane-toggle"
           aria-expanded={openPanes.has("ai")} aria-controls={openPanes.has("ai") ? `${paneId}-ai` : undefined}
           onClick={() => togglePane("ai")}>AI 分析</button>}
+        {/* 2026-12-12：从做题笔记中选择文档，已展开时可直接收起。 */}
+        <PracticeNoteButton open={noteOpen} paneId={`${paneId}-note`} saving={noteEditor.save.isPending}
+          onToggle={() => {
+            if (noteOpen) togglePane("note");
+            else setNotePickerOpen(true);
+          }} />
         {/* </div> */}
-      </div>}
+      {/* </div>} */}
+      </div>
     </div>
     <div className="listening-question-layout" ref={layout}>
       {/* 2026-11-29：左侧只保留题面和交卷后的正确答案，标注列表移到结果区底部。 */}
@@ -827,12 +979,27 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
             {key === "ai" && ai && <aside id={`${paneId}-ai`} className="card listening-intensive-pane listening-analysis-pane" aria-label="AI 分析">
               {ai}
             </aside>}
+            {/* 2026-12-12：在可调宽度的听力侧栏中编辑和查看同一份 Markdown 笔记。 */}
+            {key === "note" && <aside id={`${paneId}-note`} className="card listening-intensive-pane practice-note-pane" aria-label="做题笔记">
+              {/* <NoteEditorPanel editor={noteEditor} /> */}
+              {/* 2026-12-13：通过实际题源标识关联本节听力。 */}
+              <NoteEditorPanel editor={noteEditor} attempt={{ kind: "listening", bankId: noteSource.bankId, examId: noteSource.examId }} />
+            </aside>}
           </div>
         </Fragment>;
       })}
     </div>
     {questionNote && <ListeningQuestionNoteDialog highlight={questionNote} target={questionAnnotations}
       onClose={() => setQuestionNote(undefined)} />}
+    {/* 2026-12-12：打开已有或新建的做题笔记后，再展开对应侧栏。 */}
+    {/* {notePickerOpen && <NotePicker selectedId={noteEditor.selected?.id} canSwitch={noteEditor.canSwitch} ... />} */}
+    {/* 2026-12-13：首次选听力笔记时优先打开已存在的听力子目录。 */}
+    {notePickerOpen && <NotePicker preferredFolder="做题笔记/听力" selectedId={noteEditor.selected?.id} canSwitch={noteEditor.canSwitch}
+      onClose={() => setNotePickerOpen(false)} onSelect={(entry) => {
+        noteEditor.open(entry);
+        setOpenPanes((current) => new Set(current).add("note"));
+        setNotePickerOpen(false);
+      }} />}
   </>;
 }
 
@@ -1053,8 +1220,11 @@ function useListeningReviewAnnotations(row: ListeningRow, source: SectionContent
 // }
 
 // 2026-11-27：历史回看保留原题面和精听，使用最近一次交卷的答案及判分。
-function ListeningResultPage({ row, source, record, back, intensiveRow }: {
+// function ListeningResultPage({ row, source, record, back, intensiveRow }: {
+// 2026-12-12：历史回看同样提供当前节资料给助手。
+function ListeningResultPage({ row, source, record, back, intensiveRow, assistantReady, assistantSource }: {
   row: ListeningRow; source: SectionContent; record: PracticeRecord; back: string; intensiveRow: ListeningRow;
+  assistantReady: boolean; assistantSource?: SectionContent;
 }) {
   const player = useRef<HTMLAudioElement>(null);
   const intensivePlayer = useRef<HTMLAudioElement>(null);
@@ -1069,15 +1239,25 @@ function ListeningResultPage({ row, source, record, back, intensiveRow }: {
     disabled: saved.disabled || !source.exam || (!source.part && images.loading) };
   return <section className="listening-section exercise-page">
     {/* 2026-12-10：旧记录可继续回看，并明确显示题源版本的可验证状态。 */}
-    {!record.listeningSourceHash && <p className="muted" role="status">这条旧记录缺少交卷题源版本，题面取自当前题库。</p>}
+    {/* {!record.listeningSourceHash && <p className="muted" role="status">这条旧记录缺少交卷题源版本，题面取自当前题库。</p>} */}
+    {/* 2026-12-12：缺少版本指纹时说明显示内容的来源，避免将本次作答称为旧记录。 */}
+    {/* 2026-12-12：题目固定，正常回看时隐藏题面来源说明。
+    {source.exam && !record.listeningSourceHash && <p className="muted" role="status">
+      作答和得分来自交卷记录。题面来自当前题库，暂无法核对交卷时的版本。
+    </p>}
+    */}
     {/* 2026-11-29：返回入口移到高亮工具栏左侧，播放条只保留播放相关控件。 */}
     <ListeningMedia row={row} source={source} player={player} attemptElapsedMs={record.elapsedMs ?? 0}
       preferences={row.id === intensiveRow.id}
       onPlay={() => intensivePlayer.current?.pause()} />
-    <ListeningQuestionLayout intensive={{ row: intensiveRow, source: row.id === intensiveRow.id ? source : undefined,
+    {/* 2026-12-13：关联原作答的听力题源，即使复盘使用另一份音频。 */}
+    <ListeningQuestionLayout noteSource={row} intensive={{ row: intensiveRow, source: row.id === intensiveRow.id ? source : undefined,
       player: intensivePlayer, mainPlayer: player, attemptId: record.id }}
+      // assistantContext={() => assistantListeningPage(row, source, "回放", player.current?.currentTime,
+      //   savedListeningAnswers(record, source.pairs), record)}
+      // 2026-12-12：以历史判分和本节可用题源构造助手资料。
       assistantContext={() => assistantListeningPage(row, source, "回放", player.current?.currentTime,
-        savedListeningAnswers(record, source.pairs), record)}
+        savedListeningAnswers(record, source.pairs), record, assistantSource)} assistantReady={assistantReady}
       explanation={explanations} score={listeningOutcome(record)}
       ai={<ListeningAnalysisPanel record={record} sourceToken={source.sourceToken} embedded />}
       leading={<Link className="button secondary" to={back}>返回听力题库</Link>}
@@ -1098,9 +1278,12 @@ function updateDraftCache(cache: ReturnType<typeof useQueryClient>, id: string, 
 }
 
 // 2026-11-20：续做页收到重开回调后，可重新开始本节。
-function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: {
+// function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: {
+// 2026-12-12：交卷前后的助手快照都使用本节可用原文。
+function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, assistantReady, assistantSource }: {
   row: ListeningRow; source: SectionContent; exam: ReadingExam; prior?: ListeningDraft; restart: boolean; back: string;
   onRestart: () => void;
+  assistantReady: boolean; assistantSource?: SectionContent;
 }) {
   const cache = useQueryClient();
   const navigate = useNavigate();
@@ -1314,9 +1497,15 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back }: 
     {!source.graded && <p className="notice" role="status">本节缺少标准答案，作答可保存为草稿。</p>}
     {/* 2026-11-29：交卷后得分显示在工具栏，标准答案在题面底部，解析和 AI 分析都在右侧栏打开。 */}
     <ListeningQuestionLayout
+      // 2026-12-13：正在作答的笔记可关联当前听力题源。
+      noteSource={row}
       intensive={result ? { row, source, player, mainPlayer: player, attemptId: result.id } : undefined}
+      // assistantContext={() => assistantListeningPage(row, source, result ? "已交卷" : paused ? "暂停作答" : active ? "正在作答" : "准备作答",
+      //   player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result)}
+      // 2026-12-12：保留当前作答阶段和实际答卷，并附带本节原文。
       assistantContext={() => assistantListeningPage(row, source, result ? "已交卷" : paused ? "暂停作答" : active ? "正在作答" : "准备作答",
-        player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result)}
+        player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result, assistantSource)}
+      assistantReady={assistantReady}
       explanation={result ? explanations : undefined}
       ai={result ? <ListeningAnalysisPanel record={result} sourceToken={source.sourceToken} sourceLoading={capturing} embedded /> : undefined}
       score={result ? listeningOutcome(result) : undefined}

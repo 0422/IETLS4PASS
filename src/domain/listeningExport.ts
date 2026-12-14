@@ -1,7 +1,9 @@
 // 2026-11-20：读取精听导出的标题、逐句时间轴和可选题面，保留现有评分格式。
 // 2026-11-21：导出答案校验沿用本节的题量常量。
 // 2026-11-29：题型摘要复用已经匹配到正式题号的导出题组。
-import { cambridgeIdentity, listeningPaperQuestionTypes, parseListeningPaper, questionsPerSection } from "./listening";
+// import { cambridgeIdentity, listeningPaperQuestionTypes, parseListeningPaper, questionsPerSection } from "./listening";
+// 2026-12-13：结构化题源和导出题源统一生成题号与题型的关系。
+import { cambridgeIdentity, listeningPaperTypesByQuestion, parseListeningPaper, questionsPerSection } from "./listening";
 import type { ListeningPart, ListeningQuestionType } from "./listening";
 // 2026-11-20：解析导出中的标准答案及同一题号下的成对填空。
 import { answerText, scoreReading } from "./scoring";
@@ -174,9 +176,12 @@ function questionBlocks(data: Record<string, unknown>, preferred: ReturnType<typ
 }
 
 // 2026-11-29：按正式题号汇总题型，地图依照同组明确的地图或平面图作答说明标记。
-function exportedQuestionTypes(blocks: ListeningExportBlock[], section: number): ListeningQuestionType[] {
+// function exportedQuestionTypes(blocks: ListeningExportBlock[], section: number): ListeningQuestionType[] {
+// 2026-12-13：保留原有题型判断，同时为已判分的小题提供对应题型。
+function exportedQuestionTypesById(blocks: ListeningExportBlock[], section: number) {
   const offset = (section - 1) * questionsPerSection;
-  const firstQuestion = new Map<ListeningQuestionType, number>();
+  // const firstQuestion = new Map<ListeningQuestionType, number>();
+  const types = new Map<number, ListeningQuestionType>();
   let mapInstruction = false;
   // 2026-11-29：部分导出把按选项框匹配字母的题组编码为文本输入。
   let matchingInstruction = false;
@@ -201,10 +206,13 @@ function exportedQuestionTypes(blocks: ListeningExportBlock[], section: number):
     mapInstruction = false;
     matchingInstruction = false;
     if (type && numbers.size) {
-      firstQuestion.set(type, Math.min(firstQuestion.get(type) ?? Infinity, ...numbers));
+      // firstQuestion.set(type, Math.min(firstQuestion.get(type) ?? Infinity, ...numbers));
+      for (const number of numbers) if (!types.has(number)) types.set(number, type);
     }
   }
-  return [...firstQuestion].sort((left, right) => left[1] - right[1]).map(([type]) => type);
+  // return [...firstQuestion].sort((left, right) => left[1] - right[1]).map(([type]) => type);
+  return Object.fromEntries([...types].sort(([left], [right]) => left - right)
+    .map(([number, type]) => [`q${number}`, type]));
 }
 
 export function parseListeningExport(value: unknown, filename: string) {
@@ -261,8 +269,13 @@ export function parseListeningExport(value: unknown, filename: string) {
   const offset = (identity.section - 1) * questionsPerSection;
   const hasAnswers = Boolean(part) || Array.from({ length: questionsPerSection }, (_, index) => `q${offset + index + 1}`).every((id) => Boolean(keys[id]));
   // 2026-11-29：目录显示实际作答题面的题型，兼容结构化单题格式。
-  const questionTypes = part ? listeningPaperQuestionTypes(part) : exportedQuestionTypes(blocks, identity.section);
+  // const questionTypes = part ? listeningPaperQuestionTypes(part) : exportedQuestionTypes(blocks, identity.section);
+  // 2026-12-13：摘要用于筛选试题，题号映射用于核对每种题型的判分。
+  const questionTypesById = part ? listeningPaperTypesByQuestion(part) : exportedQuestionTypesById(blocks, identity.section);
+  const questionTypes = [...new Set(Object.values(questionTypesById))];
   // 2026-11-21：将新版题图映射和解析一并交给练习页。
   return { identity, subtitle, part, questionText, questionBlocks: blocks, keys, hasAnswers, transcript,
-    audioFile: text(listening.audioFile), imageFiles, explanation, questionTypes };
+    // audioFile: text(listening.audioFile), imageFiles, explanation, questionTypes };
+    // 2026-12-13：题库索引可同时存下逐题题型，无需改写交卷记录。
+    audioFile: text(listening.audioFile), imageFiles, explanation, questionTypes, questionTypesById };
 }

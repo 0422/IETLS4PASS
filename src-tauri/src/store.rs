@@ -139,6 +139,8 @@ impl Database {
             ("012_pronunciation_credentials", include_str!("../migrations/012_pronunciation_credentials.sql")),
             // 2026-12-10：新增录音二进制附件存储，兼容已有内联录音。
             ("013_workspace_audio", include_str!("../migrations/013_workspace_audio.sql")),
+            // 2026-12-12：助手会话增加来源模块，沿用工作区独立迁移记录。
+            ("014_assistant_session_modules", include_str!("../migrations/014_assistant_session_modules.sql")),
         ] {
             let applied: bool = migration.query_row("SELECT EXISTS(SELECT 1 FROM workspace_schema_migrations WHERE name = ?1)",
                 [name], |row| row.get(0))?;

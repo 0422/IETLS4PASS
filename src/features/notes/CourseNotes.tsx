@@ -14,7 +14,9 @@ import { ChevronDown, ChevronRight, ChevronsDownUp, FilePlus2, FolderPlus } from
 // 2026-12-08：在编辑器打开时同步登记草稿，供全局助手检查。
 import { useLayoutEffect, useRef, useState } from "react";
 // import type { MouseEvent, PointerEvent } from "react";
-import type { PointerEvent } from "react";
+// import type { PointerEvent } from "react";
+// 2026-12-13：文件夹行递归渲染其子目录。
+import type { PointerEvent, ReactNode } from "react";
 import { desktop, desktopAvailable, errorText } from "../../services/desktop";
 // import type { CourseNote, CourseNoteEntry } from "../services/desktop";
 // 2026-12-07：使用带父目录的文档列表。
@@ -28,13 +30,20 @@ import { ListItemMenu } from "../../components/ListItemMenu";
 // 2026-12-08：会话历史放在备忘录内，并共用文档缓存与草稿登记。
 // import { AssistantHistory } from "./Assistant";
 import { assistantAppendKey, courseNoteDraftKey, courseNoteKey as noteKey, courseNotesKey as notesKey } from "../../services/desktop";
+// 2026-12-13：新建、移动和重命名使用完整相对路径，并保留侧栏在途的笔记保存。
+import { courseNoteAncestors, courseNoteFolderName, indexCourseNoteTree } from "../../domain/courseNoteTree";
+import { flushNote } from "./NoteEditor";
+// 2026-12-14：备忘录和做题侧栏采用同一套关联标记解析，编辑时只显示正文。
+import { readPracticeNote, replacePracticeNoteBody } from "../../domain/practiceNote";
 
 // const notesKey = ["course-notes"] as const;
 // const noteKey = (id: string) => ["course-note", id] as const;
 type Draft = CourseNote & { id: string };
 
 // 2026-12-07：创建表单区分新建文件夹、根层文档和子文档。
-type CreateTarget = { kind: "folder" } | { kind: "note"; folder: string | null };
+// type CreateTarget = { kind: "folder" } | { kind: "note"; folder: string | null };
+// 2026-12-13：文件夹和文档的创建都有明确的父目录。
+type CreateTarget = { kind: "folder" | "note"; folder: string | null };
 
 // 2026-12-07：区分普通点击和达到移动距离的拖拽。
 type NoteDrag = { pointerId: number; x: number; y: number; moved: boolean };
@@ -105,12 +114,14 @@ export function CourseNotes() {
   // 2026-12-07：沿用首篇根层文档作为默认选项，折叠时也保留已打开的子文档。
   const notes = list.data?.notes ?? [];
   const folders = [...(list.data?.folders ?? [])].sort((left, right) => left.localeCompare(right, "zh-CN"));
-  const notesByFolder = new Map<string | null, CourseNoteTreeEntry[]>();
-  for (const entry of [...notes].sort((left, right) => left.title.localeCompare(right.title, "zh-CN"))) {
-    const siblings = notesByFolder.get(entry.folder) ?? [];
-    siblings.push(entry);
-    notesByFolder.set(entry.folder, siblings);
-  }
+  // const notesByFolder = new Map<string | null, CourseNoteTreeEntry[]>();
+  // for (const entry of [...notes].sort((left, right) => left.title.localeCompare(right.title, "zh-CN"))) {
+  //   const siblings = notesByFolder.get(entry.folder) ?? [];
+  //   siblings.push(entry);
+  //   notesByFolder.set(entry.folder, siblings);
+  // }
+  // 2026-12-13：目录树按直接父级分组，同名子文件夹用完整路径区分。
+  const { foldersByParent, notesByFolder } = indexCourseNoteTree(folders, notes);
   const rootNotes = notesByFolder.get(null) ?? [];
   const selected = notes.find((entry) => entry.id === selectedId) ?? rootNotes[0];
   const id = selected?.id ?? "";
@@ -141,6 +152,11 @@ export function CourseNotes() {
     setDraft((current) => current?.id === previous ? { ...current, id: entry.id } : current);
   }
 
+  // 2026-12-13：新建或移动到子文件夹后同时展开其祖先。
+  function revealFolder(folder: string | null) {
+    setExpanded((current) => [...new Set([...current, ...courseNoteAncestors(folder)])]);
+  }
+
   const create = useMutation({
     mutationFn: desktop.createCourseNote,
     onSuccess: async (entry) => {
@@ -152,7 +168,8 @@ export function CourseNotes() {
         notes: [...(index?.notes ?? []).filter((item) => item.id !== entry.id), entry],
       }));
       const folder = entry.folder;
-      if (folder !== null) setExpanded((current) => current.includes(folder) ? current : [...current, folder]);
+      // if (folder !== null) setExpanded((current) => current.includes(folder) ? current : [...current, folder]);
+      revealFolder(folder);
       setSelectedId(entry.id);
       // 2026-12-08：新建文档后返回正文区。
       // setShowHistory(false);
@@ -189,7 +206,12 @@ export function CourseNotes() {
   });
   // 2026-12-02：重命名只改文件名，正文与修订指纹保持不变。
   const rename = useMutation({
-    mutationFn: ({ id: noteId, title: next }: { id: string; title: string }) => desktop.renameCourseNote(noteId, next),
+    // mutationFn: ({ id: noteId, title: next }: { id: string; title: string }) => desktop.renameCourseNote(noteId, next),
+    // 2026-12-13：改变文件路径前先保存侧栏留下的编辑。
+    mutationFn: async ({ id: noteId, title: next }: { id: string; title: string }) => {
+      await flushNote(cache, noteId);
+      return desktop.renameCourseNote(noteId, next);
+    },
     onSuccess: async (entry, { id: previous }) => {
       // cache.setQueryData<CourseNoteEntry[]>(notesKey, (items) => items?.map((item) => item.id === previous ? entry : item));
       // 2026-12-07：重命名后用新路径刷新当前文档，包括自动选中的根层文档。
@@ -209,20 +231,30 @@ export function CourseNotes() {
   });
   // 2026-12-07：移动成功后展开目标文件夹，列表位置即为成功反馈。
   const move = useMutation({
-    mutationFn: desktop.moveCourseNote,
+    // mutationFn: desktop.moveCourseNote,
+    // 2026-12-13：移动到子目录前等正在保存的笔记完成。
+    mutationFn: async (target: Parameters<typeof desktop.moveCourseNote>[0]) => {
+      await flushNote(cache, target.id);
+      return desktop.moveCourseNote(target);
+    },
     onSuccess: async (entry, { id: previous, folder }) => {
       updateNotePath(previous, entry);
-      setExpanded((current) => current.includes(folder) ? current : [...current, folder]);
+      // setExpanded((current) => current.includes(folder) ? current : [...current, folder]);
+      revealFolder(folder);
       await cache.invalidateQueries({ queryKey: notesKey });
     },
   });
   // 2026-12-07：在前端同步文件夹的创建、改名与删除结果。
   const createFolder = useMutation({
-    mutationFn: desktop.createCourseNoteFolder,
+    // mutationFn: desktop.createCourseNoteFolder,
+    // 2026-12-13：创建时把父目录交给本机命令校验。
+    mutationFn: ({ name, parent }: { name: string; parent: string | null }) => desktop.createCourseNoteFolder(name, parent),
     onSuccess: async (folder) => {
       cache.setQueryData<CourseNoteIndex>(notesKey, (index) => ({
         folders: [...new Set([...(index?.folders ?? []), folder])], notes: index?.notes ?? [],
       }));
+      // 2026-12-13：立即显示新创建的子目录。
+      revealFolder(folder);
       setCreating(undefined);
       setTitle("");
       // setNotice("已创建文件夹。");
@@ -230,24 +262,39 @@ export function CourseNotes() {
     },
   });
   const renameFolder = useMutation({
-    mutationFn: desktop.renameCourseNoteFolder,
+    // mutationFn: desktop.renameCourseNoteFolder,
+    // 2026-12-13：改名影响整棵子树，先处理其中尚未完成的自动保存。
+    mutationFn: async (target: Parameters<typeof desktop.renameCourseNoteFolder>[0]) => {
+      const descendants = notes.filter((entry) => entry.id.startsWith(`${target.folder}/`));
+      await Promise.all(descendants.map((entry) => flushNote(cache, entry.id)));
+      return desktop.renameCourseNoteFolder(target);
+    },
     onSuccess: async (name, { folder }) => {
-      const nextId = (previous: string) => previous.startsWith(`${folder}/`) ? `${name}${previous.slice(folder.length)}` : previous;
+      // const nextId = (previous: string) => previous.startsWith(`${folder}/`) ? `${name}${previous.slice(folder.length)}` : previous;
+      // 2026-12-13：同步更新目录内所有后代的选择、展开状态及正文缓存。
+      const nextId = (previous: string) => previous === folder || previous.startsWith(`${folder}/`)
+        ? `${name}${previous.slice(folder.length)}` : previous;
       const index = cache.getQueryData<CourseNoteIndex>(notesKey);
       for (const entry of index?.notes ?? []) {
-        if (entry.folder !== folder) continue;
+        // if (entry.folder !== folder) continue;
+        if (entry.id === nextId(entry.id)) continue;
         const document = cache.getQueryData<CourseNote>(noteKey(entry.id));
         if (document) cache.setQueryData(noteKey(nextId(entry.id)), document);
         cache.removeQueries({ queryKey: noteKey(entry.id), exact: true });
       }
       cache.setQueryData<CourseNoteIndex>(notesKey, (current) => current && ({
-        folders: current.folders.map((entry) => entry === folder ? name : entry),
-        notes: current.notes.map((entry) => entry.folder === folder ? { ...entry, id: nextId(entry.id), folder: name } : entry),
+        // folders: current.folders.map((entry) => entry === folder ? name : entry),
+        // notes: current.notes.map((entry) => entry.folder === folder ? { ...entry, id: nextId(entry.id), folder: name } : entry),
+        folders: current.folders.map(nextId),
+        notes: current.notes.map((entry) => entry.folder && entry.id !== nextId(entry.id)
+          ? { ...entry, id: nextId(entry.id), folder: nextId(entry.folder) } : entry),
       }));
       setSelectedId((current) => current && nextId(current));
       setDraft((current) => current && { ...current, id: nextId(current.id) });
-      setExpanded((current) => current.map((entry) => entry === folder ? name : entry));
-      setCreating((current) => current?.kind === "note" && current.folder === folder ? { ...current, folder: name } : current);
+      // setExpanded((current) => current.map((entry) => entry === folder ? name : entry));
+      // setCreating((current) => current?.kind === "note" && current.folder === folder ? { ...current, folder: name } : current);
+      setExpanded((current) => current.map(nextId));
+      setCreating((current) => current?.folder ? { ...current, folder: nextId(current.folder) } : current);
       // setNotice("已重命名文件夹。");
       await cache.invalidateQueries({ queryKey: notesKey });
     },
@@ -260,7 +307,8 @@ export function CourseNotes() {
         notes: index.notes.filter((entry) => entry.folder !== folder),
       });
       setExpanded((current) => current.filter((entry) => entry !== folder));
-      setCreating((current) => current?.kind === "note" && current.folder === folder ? undefined : current);
+      // setCreating((current) => current?.kind === "note" && current.folder === folder ? undefined : current);
+      setCreating((current) => current?.folder === folder ? undefined : current);
       // setNotice("已删除文件夹。");
       await cache.invalidateQueries({ queryKey: notesKey });
     },
@@ -275,12 +323,15 @@ export function CourseNotes() {
   const error = folderError || list.error || note.error || mutations.find((mutation) => mutation.error)?.error;
   const busy = mutations.some((mutation) => mutation.isPending);
   const currentDraft = draft?.id === id ? draft : undefined;
+  // 2026-12-14：保留文件中的关联头，显示、编辑和附带给助手时使用实际正文。
+  const markdown = readPracticeNote(currentDraft?.content ?? note.data?.content ?? "");
   // 2026-12-08：按发送时的编辑状态提供已打开文档内容。
   useAssistantPageContext(selected ? "备忘录" : undefined, () => selected && ({
     module: "notes", title: selected.title,
     data: {
       folder: selected.folder, draft: Boolean(currentDraft),
-      markdown: assistantText(currentDraft?.content ?? note.data?.content, 14000),
+      // markdown: assistantText(currentDraft?.content ?? note.data?.content, 14000),
+      markdown: assistantText(markdown.text, 14000),
     },
   }));
 
@@ -458,17 +509,24 @@ export function CourseNotes() {
           <button type="button" title="新建文档" aria-label="新建文档" disabled={!enabled || busy}
             onClick={() => beginCreate({ kind: "note", folder: null })}><FilePlus2 size={17} aria-hidden="true" /></button>
           <button type="button" title="新建文件夹" aria-label="新建文件夹" disabled={!enabled || busy}
-            onClick={() => beginCreate({ kind: "folder" })}><FolderPlus size={17} aria-hidden="true" /></button>
+            // onClick={() => beginCreate({ kind: "folder" })}><FolderPlus size={17} aria-hidden="true" /></button>
+            onClick={() => beginCreate({ kind: "folder", folder: null })}><FolderPlus size={17} aria-hidden="true" /></button>
           <button type="button" title="全部折叠" aria-label="全部折叠" disabled={expanded.length === 0}
             onClick={() => setExpanded([])}><ChevronsDownUp size={17} aria-hidden="true" /></button>
         </div>
         {creating && <form className="course-note-create" onSubmit={(event) => {
           event.preventDefault();
-          if (creating.kind === "folder") createFolder.mutate(title);
+          // if (creating.kind === "folder") createFolder.mutate(title);
+          // 2026-12-13：新建子文件夹与新建顶层文件夹沿用同一表单。
+          if (creating.kind === "folder") createFolder.mutate({ name: title, parent: creating.folder });
           else create.mutate({ title, folder: creating.folder });
         }}>
-          <label htmlFor="course-note-title">{creating.kind === "folder" ? "新建文件夹" : creating.folder
-            ? `在「${creating.folder}」新建文档` : "在根层新建文档"}</label>
+          {/* <label htmlFor="course-note-title">{creating.kind === "folder" ? "新建文件夹" : creating.folder
+            ? `在「${creating.folder}」新建文档` : "在根层新建文档"}</label> */}
+          {/* 2026-12-13：创建前清楚显示具体的父目录。 */}
+          <label htmlFor="course-note-title">{creating.folder
+            ? `在「${creating.folder}」新建${creating.kind === "folder" ? "文件夹" : "文档"}`
+            : creating.kind === "folder" ? "新建文件夹" : "在根层新建文档"}</label>
           <input id="course-note-title" placeholder={creating.kind === "folder" ? "文件夹名称" : "文档标题"}
             value={title} required maxLength={120} autoFocus disabled={busy} onChange={(event) => setTitle(event.currentTarget.value)} />
           <div className="table-actions">
@@ -483,9 +541,13 @@ export function CourseNotes() {
         <ul className="course-notes-items" onScroll={(event) => {
           event.currentTarget.querySelectorAll<HTMLDetailsElement>("details[open]").forEach((menu) => { menu.open = false; });
         }}>
-          {folders.map((folder) => {
+          {/* {folders.map((folder) => { ... })} */}
+          {/* 2026-12-13：分层显示文件夹，文件夹行仍可接收从任意已有目录拖来的文档。 */}
+          {(foldersByParent.get(null) ?? []).map(function renderFolder(folder): ReactNode {
             const open = expanded.includes(folder);
             const documents = notesByFolder.get(folder) ?? [];
+            const children = foldersByParent.get(folder) ?? [];
+            const label = courseNoteFolderName(folder);
             return <li key={folder}>
               {/* <div className="note-tree-row"> */}
               {/* 2026-12-07：整个文件夹行是拖放目标，悬停时高亮。 */}
@@ -493,28 +555,38 @@ export function CourseNotes() {
                 <button className="note-tree-label note-tree-folder" type="button" aria-expanded={open} title={folder}
                   onClick={() => setExpanded((current) => open ? current.filter((entry) => entry !== folder) : [...current, folder])}>
                   {open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
-                  <span>{folder}</span>
+                  {/* <span>{folder}</span> */}
+                  <span>{label}</span>
                 </button>
                 <ListItemMenu listSelector=".course-notes-items" title={folder} busy={busy} onCreate={() => beginCreate({ kind: "note", folder })}
+                  onCreateFolder={() => beginCreate({ kind: "folder", folder })}
                   onRename={() => {
-                    const name = window.prompt("重命名文件夹", folder)?.trim();
-                    if (!name || name === folder) return;
+                    // const name = window.prompt("重命名文件夹", folder)?.trim();
+                    // if (!name || name === folder) return;
+                    const name = window.prompt("重命名文件夹", label)?.trim();
+                    if (!name || name === label) return;
                     resetActions();
                     renameFolder.mutate({ folder, name });
                   }}
                   onDelete={() => {
                     resetActions();
-                    if (documents.length > 0) {
+                    // if (documents.length > 0) {
+                    // 2026-12-13：含子目录的文件夹仍属于非空目录。
+                    if (documents.length > 0 || children.length > 0) {
                       // setNotice("文件夹还有文档，只能删除空文件夹。");
                       // 2026-12-07：非空文件夹仍提示删除失败的原因。
-                      setFolderError("文件夹还有文档，只能删除空文件夹。");
+                      // setFolderError("文件夹还有文档，只能删除空文件夹。");
+                      setFolderError("文件夹还有内容，只能删除空文件夹。");
                       return;
                     }
                     if (window.confirm(`删除空文件夹「${folder}」？`)) removeFolder.mutate(folder);
                   }} />
               </div>
               {open && <ul className="note-tree-children">
-                {documents.length > 0 ? documents.map(renderNote) : <li className="note-tree-empty">空文件夹</li>}
+                {/* {documents.length > 0 ? documents.map(renderNote) : <li className="note-tree-empty">空文件夹</li>} */}
+                {children.map(renderFolder)}
+                {documents.map(renderNote)}
+                {!children.length && !documents.length && <li className="note-tree-empty">空文件夹</li>}
               </ul>}
             </li>;
           })}
@@ -547,10 +619,15 @@ export function CourseNotes() {
               }}>编辑</button>}
             </div>
           </header>
-          {currentDraft ? <textarea className="course-note-editor" aria-label="Markdown 笔记正文" value={currentDraft.content} disabled={busy}
-            onChange={(event) => setDraft({ ...currentDraft, content: event.currentTarget.value })} />
+          {/* {currentDraft ? <textarea className="course-note-editor" aria-label="Markdown 笔记正文" value={currentDraft.content} disabled={busy}
+            onChange={(event) => setDraft({ ...currentDraft, content: event.currentTarget.value })} /> : null} */}
+          {/* 2026-12-14：即使全选替换正文，也保留文档原有的题目关联。 */}
+          {currentDraft ? <textarea className="course-note-editor" aria-label="Markdown 笔记正文" value={markdown.text} disabled={busy}
+            onChange={(event) => setDraft({ ...currentDraft, content: replacePracticeNoteBody(markdown.header, event.currentTarget.value) })} />
             : note.isLoading ? <p className="muted" role="status">正在读取正文…</p>
-              : note.data?.content.trim() ? <NoteMarkdown content={note.data.content} />
+              // : note.data?.content.trim() ? <NoteMarkdown content={note.data.content} />
+              // 2026-12-14：仅有关联标记的文档显示空正文提示。
+              : markdown.text.trim() && note.data ? <NoteMarkdown content={note.data.content} />
                 : note.data && <p className="muted">暂无内容。</p>}
         </> : <p className="muted">请选择笔记。</p>}
       </section>

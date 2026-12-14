@@ -7,7 +7,10 @@ import { desktop, desktopAvailable, documentsKey, errorText } from "../services/
 // 2026-11-23：清空工作区前先结束已发起的后台词条删除。
 import { vocabularyRemovals } from "../services/vocabularyRemovals";
 // 2026-12-10：重置前等待各练习页写完，避免过期写入在重置后恢复。
-import { flushWorkspaceWrites } from "../services/workspaceWrites";
+// import { flushWorkspaceWrites } from "../services/workspaceWrites";
+// 2026-12-13：关窗前等待题库展示开关写入。
+import { flushWorkspaceWrites, trackWorkspaceWrite } from "../services/workspaceWrites";
+import { showCambridgeBooks5To9Setting, useShowCambridgeBooks5To9 } from "../services/practiceCatalogSettings";
 import { Backups } from "./Backups";
 import { Diagnostics } from "./Diagnostics";
 // 2026-11-27：在日志页维护本机的考试计划。
@@ -55,6 +58,8 @@ export function SystemSettings() {
   const cache = useQueryClient();
   const settings = useTheme();
   const background = useBackground();
+  // 2026-12-13：没有保存过此设置时继续展示剑雅 5–9。
+  const cambridgeBooks = useShowCambridgeBooks5To9();
   const enabled = desktopAvailable();
   const theme = useMutation({
     mutationFn: (value: Theme) => desktop.put("settings", "theme", value),
@@ -62,6 +67,11 @@ export function SystemSettings() {
   });
   const changeBackground = useMutation({
     mutationFn: (value: Background) => desktop.put("settings", "background", value),
+    onSuccess: () => cache.invalidateQueries({ queryKey: documentsKey("settings") }),
+  });
+  // 2026-12-13：保存开关后同步更新正在订阅该设置的题库与总览。
+  const changeCambridgeBooks = useMutation({
+    mutationFn: (value: boolean) => trackWorkspaceWrite(desktop.put("settings", showCambridgeBooks5To9Setting, value)),
     onSuccess: () => cache.invalidateQueries({ queryKey: documentsKey("settings") }),
   });
 
@@ -84,7 +94,10 @@ export function SystemSettings() {
   });
 
   // 2026-11-21：系统设置的操作结果与日志页分开显示。
-  const error = theme.error || settings.error || background.error || changeBackground.error || reset.error;
+  // const error = theme.error || settings.error || background.error || changeBackground.error || reset.error;
+  // 2026-12-13：开关写入失败沿用系统设置的错误提示。
+  const error = theme.error || settings.error || background.error || changeBackground.error
+    || cambridgeBooks.error || changeCambridgeBooks.error || reset.error;
   return <>
     {/* 2026-11-19：移除设置模块页头，直接显示设置卡片。 */}
     {!enabled && <p className="notice">本机数据备份与恢复在桌面应用中可用。</p>}
@@ -101,6 +114,17 @@ export function SystemSettings() {
         <option value="off">关闭</option><option value="melody">Melody</option>
         <option value="academic">Academic</option><option value="xiaodai">XiaoDai</option>
       </select></label></div>
+    </section>
+    {/* 2026-12-13：从系统设置统一控制三科真题和总览进度范围。 */}
+    <section className="card settings-card">
+      <h2>真题练习</h2>
+      <label className="settings-switch">
+        <input type="checkbox" role="switch" checked={(changeCambridgeBooks.isPending
+          ? changeCambridgeBooks.variables : cambridgeBooks.data) ?? true}
+          disabled={!enabled || cambridgeBooks.isLoading || changeCambridgeBooks.isPending}
+          onChange={(event) => changeCambridgeBooks.mutate(event.currentTarget.checked)} />
+        显示剑雅 5–9 真题
+      </label>
     </section>
     {/* 2026-11-23：目录配置同时管理题库、词表、文档和本地语音模型。 */}
     <ResourceDirectories />

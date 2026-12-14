@@ -41,12 +41,20 @@ export function useAssistantPageContext(label: string | undefined, read: Provide
   }, [label]);
 }
 
-export function useAssistantPageLabel() {
-  return useSyncExternalStore(subscribe, () => active?.label, () => undefined);
+// export function useAssistantPageLabel() {
+//   return useSyncExternalStore(subscribe, () => active?.label, () => undefined);
+// }
+// 2026-12-12：按页面提供者识别附带范围，同为“听力”的不同题页也会更新状态。
+export function useAssistantPageProvider() {
+  return useSyncExternalStore(subscribe, () => active, () => undefined);
 }
 
-export function readAssistantPageContext() {
-  return active?.read();
+// export function readAssistantPageContext() {
+//   return active?.read();
+// }
+// 2026-12-12：发送时只读取仍处于当前页面的已授权资料。
+export function readAssistantPageContext(provider: Provider) {
+  return active === provider ? provider.read() : undefined;
 }
 
 // 2026-12-08：正文保留段落，省略 HTML 标签和媒体内容。
@@ -80,6 +88,8 @@ export function assistantPracticeData(
   result: PracticeRecord | undefined,
   focus?: string,
   explanation?: Explanation | null,
+  // 2026-12-12：听力题组需要容纳完整说明与选项，默认仍沿用既有预览长度。
+  questionTextLimit = 1100,
 ) {
   const groups = [...(exam?.questionGroups ?? [])];
   if (focus) {
@@ -103,7 +113,9 @@ export function assistantPracticeData(
     questions: groups.slice(0, 14).map((group) => ({
       ids: group.questionIds.slice(0, 50),
       numbers: group.questionIds.slice(0, 50).map((id) => display?.[id] ?? id),
-      text: assistantText([plainHtml(group.leadHtml), plainHtml(group.bodyHtml)].filter(Boolean).join("\n"), 1100),
+      // text: assistantText([plainHtml(group.leadHtml), plainHtml(group.bodyHtml)].filter(Boolean).join("\n"), 1100),
+      // 2026-12-12：按当前模块需要保留题组文本。
+      text: assistantText([plainHtml(group.leadHtml), plainHtml(group.bodyHtml)].filter(Boolean).join("\n"), questionTextLimit),
     })),
     answers: Object.entries(answers).slice(0, 50).map(([id, answer]) => ({
       id, question: display?.[id] ?? id, answer: answerPreview(answer),
