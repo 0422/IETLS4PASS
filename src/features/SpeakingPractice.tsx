@@ -22,7 +22,9 @@ import {
 } from "../domain/speakingPractice";
 import type { SpeakingMessage, SpeakingMode, SpeakingSession } from "../domain/speakingPractice";
 // 2026-11-29：AI 分析结果保存为独立文档，供学习诊断和多次练习对比。
-import { speakingAnalysisDocument, speakingCoachRequest, speakingProgressRequest } from "../domain/speakingAnalysis";
+// import { speakingAnalysisDocument, speakingCoachRequest, speakingProgressRequest } from "../domain/speakingAnalysis";
+// 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
+import { speakingAnalysisDocument, speakingCoachRequest } from "../domain/speakingAnalysis";
 import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
 // 2026-12-08：助手读取口语话题、文字作答和同场分析。
 import { assistantText, useAssistantPageContext } from "../services/assistantContext";
@@ -156,9 +158,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const [analysing, setAnalysing] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
   // 2026-11-29：多次练习对比只在本次页面内保存，可重新生成。
-  const [comparing, setComparing] = useState(false);
-  const [compareError, setCompareError] = useState("");
-  const [comparison, setComparison] = useState<{ signature: string; content: string }>();
+//   const [comparing, setComparing] = useState(false);
+//   const [compareError, setCompareError] = useState("");
+//   const [comparison, setComparison] = useState<{ signature: string; content: string }>();
   const [now, setNow] = useState(Date.now);
   const operationLock = useRef(false);
   // 2026-11-29：操作进行中点击结束练习时，等操作收尾后再结束。
@@ -385,12 +387,15 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     setAnalysisError("");
     try {
       // 2026-11-29：带上最近两次历史分析，让模型给出本轮相对上次的改进效果。
-      const previous = attempts
-        .filter((item) => item.sessionId !== value.id && item.startedAt < value.startedAt)
-        .slice(0, 2)
-        .reverse();
-      const reply = await desktop.generateText(speakingCoachRequest(topic, value, previous));
-      if (!mounted.current) return;
+//       const previous = attempts
+//         .filter((item) => item.sessionId !== value.id && item.startedAt < value.startedAt)
+//         .slice(0, 2)
+//         .reverse();
+//       const reply = await desktop.generateText(speakingCoachRequest(topic, value, previous));
+//       if (!mounted.current) return;
+// 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
+      const reply = await desktop.generateText(speakingCoachRequest(topic, value));
+      if (!reply.content.trim() || reply.finishReason === "length") throw new Error("未收到完整的口语分析，请重试。");
       const document = speakingAnalysisDocument(topic, value, reply.content, reply.model);
       // 2026-11-29：分析结果写入独立文档，学习诊断与练习对比读取同一份数据。
       await desktop.put("speaking-analyses", document.id, document);
@@ -403,20 +408,20 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   }
 
   // 2026-11-29：把同一话题多次练习的分析一起交给模型，比较进步与退步。
-  async function compareAttempts(items: SpeakingAnalysis[]) {
-    if (comparing || items.length < 2) return;
-    setComparing(true);
-    setCompareError("");
-    try {
-      const reply = await desktop.generateText(speakingProgressRequest(topic, items));
-      if (!mounted.current) return;
-      setComparison({ signature: items.map(({ createdAt }) => createdAt).join("|"), content: reply.content });
-    } catch (reason) {
-      if (mounted.current) setCompareError(errorText(reason));
-    } finally {
-      if (mounted.current) setComparing(false);
-    }
-  }
+//   async function compareAttempts(items: SpeakingAnalysis[]) {
+//     if (comparing || items.length < 2) return;
+//     setComparing(true);
+//     setCompareError("");
+//     try {
+//       const reply = await desktop.generateText(speakingProgressRequest(topic, items));
+//       if (!mounted.current) return;
+//       setComparison({ signature: items.map(({ createdAt }) => createdAt).join("|"), content: reply.content });
+//     } catch (reason) {
+//       if (mounted.current) setCompareError(errorText(reason));
+//     } finally {
+//       if (mounted.current) setComparing(false);
+//     }
+//   }
 
   // 2026-11-21：发送语音回答时同时保存原录音与校对后的文字。
   async function submit(value: SpeakingSession, body: string, inputType: "text" | "voice", draft?: VoiceDraft) {
@@ -546,16 +551,21 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     recordedAudio.stop();
     previewAudio.current?.pause();
     await run("正在保存练习…", async () => {
-      const saved = await persist(finishSpeaking(value, "manual", Date.now()));
+//       const saved = await persist(finishSpeaking(value, "manual", Date.now()));
+//       if (!mounted.current) return;
+//       setInput(""); setVoiceDraft(undefined);
+//       // 2026-11-29：结束后直接给出本轮分析，看完分析可以再练一轮。
+//       if (canAnalyse && !currentAnalysis && saved.messages.some(({ role }) => role === "user")) {
+//         // setDetail(true);
+//         // 2026-12-12：结束后照常生成分析，正打开的笔记继续显示。
+//         setRightPane((current) => current === "note" ? current : "analysis");
+//         void analyse(saved);
+//       }
+// 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
+      // 2026-12-16：结束练习只保存，点击 AI 分析后再调用模型。
+      await persist(finishSpeaking(value, "manual", Date.now()));
       if (!mounted.current) return;
       setInput(""); setVoiceDraft(undefined);
-      // 2026-11-29：结束后直接给出本轮分析，看完分析可以再练一轮。
-      if (canAnalyse && !currentAnalysis && saved.messages.some(({ role }) => role === "user")) {
-        // setDetail(true);
-        // 2026-12-12：结束后照常生成分析，正打开的笔记继续显示。
-        setRightPane((current) => current === "note" ? current : "analysis");
-        void analyse(saved);
-      }
     });
   }
 
@@ -592,14 +602,19 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const showMessages = session?.messages ?? [];
   const answered = showMessages.some((item) => item.role === "user");
   // 2026-11-29：该话题已保存的分析，按练习开始时间倒序用于回看和对比。
-  const attempts = (analyses.data ?? []).map(({ value }) => value)
-    .filter((item) => item.topicId === speakingTopicId(topic))
-    .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
-  const currentAnalysis = attempts.find((item) => item.sessionId === session?.id);
-  // 2026-11-29：这次练习还没分析时，把最近一次其他尝试的分析作为参考。
-  const previousAnalysis = attempts.find((item) => item.sessionId !== session?.id);
-  // 2026-11-29：这次练习又有了新回答时，提示可以重新分析。
-  const staleAnalysis = Boolean(currentAnalysis && session && currentAnalysis.messages !== session.messages.length);
+//   const attempts = (analyses.data ?? []).map(({ value }) => value)
+//     .filter((item) => item.topicId === speakingTopicId(topic))
+//     .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+//   const currentAnalysis = attempts.find((item) => item.sessionId === session?.id);
+//   // 2026-11-29：这次练习还没分析时，把最近一次其他尝试的分析作为参考。
+//   const previousAnalysis = attempts.find((item) => item.sessionId !== session?.id);
+//   // 2026-11-29：这次练习又有了新回答时，提示可以重新分析。
+//   const staleAnalysis = Boolean(currentAnalysis && session && currentAnalysis.messages !== session.messages.length);
+// 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
+  const savedReport = (analyses.data ?? []).find(({ value }) => value.topicId === speakingTopicId(topic)
+    && value.sessionId === session?.id)?.value;
+  const staleAnalysis = Boolean(savedReport && savedReport.messages !== session?.messages.length);
+  const currentAnalysis = staleAnalysis ? undefined : savedReport;
   // 2026-12-08：口语上下文使用已经取得的文字转写和分析。
   useAssistantPageContext("口语", () => ({
     module: "speaking", title: topic.title,
@@ -614,8 +629,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       analysisNeedsRefresh: staleAnalysis,
     },
   }));
-  const comparisonSignature = attempts.map(({ createdAt }) => createdAt).join("|");
-  const comparisonText = comparison?.signature === comparisonSignature ? comparison : undefined;
+//   const comparisonSignature = attempts.map(({ createdAt }) => createdAt).join("|");
+//   const comparisonText = comparison?.signature === comparisonSignature ? comparison : undefined;
   const canAnalyse = enabled && Boolean(models.data?.some(({ active, hasApiKey }) => active && hasApiKey));
   // 2026-11-29：打开侧栏时还没有分析结果就自动请求一次。
   function toggleAnalysis(value: SpeakingSession) {
@@ -624,7 +639,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     // 2026-12-12：AI 分析按钮可从笔记切换到分析，也可收起分析栏。
     if (detail) { setRightPane(null); return; }
     setRightPane("analysis");
-    if (!currentAnalysis && canAnalyse && answered && !analysing) void analyse(value);
+    // if (!currentAnalysis && canAnalyse && answered && !analysing) void analyse(value);
+    // 2026-12-16：批改记录加载失败时避免自动覆盖已有报告。
+    if (!currentAnalysis && !analyses.isLoading && !analyses.error && canAnalyse && answered && !analysing) void analyse(value);
   }
 
   // 2026-12-12：从右栏当前实际宽度开始调整，窗口缩放后按比例重新排布。
@@ -735,7 +752,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
         <div className="practice-pane-actions" role="group" aria-label="侧栏面板">
           <span className="practice-pane-label" aria-hidden="true">侧栏</span>
           <button className="button secondary practice-pane-toggle" type="button" aria-expanded={detail}
-            aria-controls={detail ? analysisPanelId : undefined} disabled={!session || !answered}
+            // aria-controls={detail ? analysisPanelId : undefined} disabled={!session || !answered}
+            // 2026-12-16：等本次报告加载后再开放分析按钮。
+            aria-controls={detail ? analysisPanelId : undefined} disabled={!session || !answered || analyses.isLoading}
             title={answered ? "按每轮回答给出分析与改进示例" : "至少回答一轮后才能分析"}
             onClick={() => { if (session) toggleAnalysis(session); }}>AI 分析</button>
           <PracticeNoteButton open={noteOpen} paneId={notePanelId} saving={noteEditor.save.isPending}
@@ -869,35 +888,43 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
           <button className="text-button" type="button" onClick={() => setRightPane(null)}>收起</button>
         </div>
         {/* 2026-11-29：按每一轮我的回答给出问题、改进方向和示例回答。 */}
-        <p className="muted speaking-detail-hint">针对每一轮我的回答给出分析、改进方向和示例回答，只发送本题问答文本。</p>
+        {/* <p className="muted speaking-detail-hint">针对每一轮我的回答给出分析、改进方向和示例回答，只发送本题问答文本。</p> */}
+        {/* 2026-12-16：仅根据当前的问答文本估分。 */}
+        <p className="muted speaking-detail-hint">只分析本次问答文本。发音和真实语速无法凭转写判断。</p>
+        {staleAnalysis && <p className="muted">本轮有新内容，请重新分析。</p>}
         {!canAnalyse && <p className="muted">需要在设置中启用带密钥的文本模型连接。</p>}
         {analysisError && <p className="notice danger" role="alert">{analysisError}</p>}
+        {/* 2026-12-16：读取失败时显示原因，不把失败误当作没有报告。 */}
+        {analyses.error && <p className="notice danger" role="alert">{errorText(analyses.error)}</p>}
         {analysing && <p className="muted" role="status">正在请求模型分析本次问答…</p>}
         {currentAnalysis && <>
-          {staleAnalysis && <p className="muted">这次练习有新内容，可重新分析。</p>}
+          {/* {staleAnalysis && <p className="muted">这次练习有新内容，可重新分析。</p>} */}
           <div className="speaking-detail-markdown"><NoteMarkdown content={currentAnalysis.content} /></div>
         </>}
-        {!currentAnalysis && !analysing && answered && <p className="muted">这次练习还没有分析结果。</p>}
-        {!analysing && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button"
+        {/* {!currentAnalysis && !analysing && answered && <p className="muted">这次练习还没有分析结果。</p>} */}
+        {/* {!analysing && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button" */}
+        {/* 2026-12-16：已有新回答时只提示重新分析，避免两个状态重叠。 */}
+        {!savedReport && !analysing && !analyses.error && answered && <p className="muted">这次练习还没有分析结果。</p>}
+        {!analysing && !analyses.error && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button"
           onClick={() => void analyse(session)}>{currentAnalysis ? "重新分析" : "开始分析"}</button>}
         {/* 2026-11-29：看完分析后直接进入下一轮同一话题的练习。 */}
-        {finished && <p className="muted speaking-detail-hint">看完分析后点顶部「再练一轮」继续同一话题，练完可再次分析并对比。</p>}
+        {/* {finished && <p className="muted speaking-detail-hint">看完分析后点顶部「再练一轮」继续同一话题，练完可再次分析并对比。</p>} */}
         {/* 2026-11-29：同一话题的多次练习在这里对照，练完一轮可先参考上一次的分析。 */}
-        {sessions.length > 1 && <section className="speaking-attempts" aria-label="多次练习">
-          <h3>多次练习</h3>
-          <p className="muted">该话题共 {sessions.length} 次练习，其中 {attempts.length} 次有 AI 分析。</p>
-          {!currentAnalysis && previousAnalysis && <details className="speaking-attempt-previous">
-            <summary>参考上次分析</summary>
-            <div className="speaking-detail-markdown"><NoteMarkdown content={previousAnalysis.content} /></div>
-          </details>}
-          {attempts.length > 1 && <button className="button secondary speaking-detail-again" type="button"
-            disabled={comparing || !canAnalyse} onClick={() => void compareAttempts(attempts)}>
-            {comparing ? "正在对比…" : comparisonText ? "重新对比" : "对比多次练习"}
-          </button>}
-          {compareError && <p className="notice danger" role="alert">{compareError}</p>}
-          {comparisonText && <div className="speaking-detail-markdown"><NoteMarkdown content={comparisonText.content} /></div>}
-          {comparison && !comparisonText && <p className="muted">练习记录有更新，可重新对比。</p>}
-        </section>}
+        {/* {sessions.length > 1 && <section className="speaking-attempts" aria-label="多次练习"> */}
+        {/* <h3>多次练习</h3> */}
+        {/* <p className="muted">该话题共 {sessions.length} 次练习，其中 {attempts.length} 次有 AI 分析。</p> */}
+        {/* {!currentAnalysis && previousAnalysis && <details className="speaking-attempt-previous"> */}
+        {/* <summary>参考上次分析</summary> */}
+        {/* <div className="speaking-detail-markdown"><NoteMarkdown content={previousAnalysis.content} /></div> */}
+        {/* </details>} */}
+        {/* {attempts.length > 1 && <button className="button secondary speaking-detail-again" type="button" */}
+        {/* disabled={comparing || !canAnalyse} onClick={() => void compareAttempts(attempts)}> */}
+        {/* {comparing ? "正在对比…" : comparisonText ? "重新对比" : "对比多次练习"} */}
+        {/* </button>} */}
+        {/* {compareError && <p className="notice danger" role="alert">{compareError}</p>} */}
+        {/* {comparisonText && <div className="speaking-detail-markdown"><NoteMarkdown content={comparisonText.content} /></div>} */}
+        {/* {comparison && !comparisonText && <p className="muted">练习记录有更新，可重新对比。</p>} */}
+        {/* </section>} */}
       </aside>}
       {/* 2026-12-12：笔记占用口语原有分析侧栏的位置，支持直接编辑原文。 */}
       {/* {noteOpen && <aside id={notePanelId} className="speaking-detail practice-note-pane" aria-label="做题笔记"> */}

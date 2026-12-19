@@ -9,6 +9,14 @@ interface WritingText {
   text: string;
 }
 
+// 2026-12-17：每篇范文可保存独立的 Markdown 分析，随题源一同读取和编辑。
+export interface WritingExample {
+  html: string;
+  text: string;
+  band?: string;
+  analysis: string;
+}
+
 export interface WritingQuestion {
   id: string;
   file: string;
@@ -23,7 +31,9 @@ export interface WritingQuestion {
   images: { url: string; file: string }[];
   // 2026-12-10：只有通过完整性校验的题库数据才参与评分。
   visual?: WritingStructuredVisual;
-  examples: (WritingText & { band?: string })[];
+  // 2026-12-17：题目讲解保存作答思路和范文讲解，随题目 JSON 维护。
+  explanation: string;
+  examples: WritingExample[];
 }
 
 // 2026-11-23：正式提交存正文和时间，题库与统计共用 Task 和题号标识。
@@ -71,6 +81,56 @@ export interface WritingAnalysis {
   // 2026-12-10：结构化评分和旧报告版本随原分析文档保存，兼容旧数据。
   task1V2?: import("./writingTask1V2").WritingTask1Verification;
   previousVersions?: Omit<WritingAnalysis, "previousVersions">[];
+}
+
+// 2026-12-17：范文分析改为题源中的可编辑字段，旧的提交报告匹配逻辑停止使用。
+/*
+// 2026-12-16：小作文按范文原文匹配批改。调用方已按题库筛选提交，并把最近的提交排在前面。
+export function writingExampleAnalyses(question: WritingQuestion, submissions: readonly WritingSubmission[],
+  analyses: readonly WritingAnalysis[]) {
+  if (question.task !== "1") return [];
+  const reports = new Map<string, WritingAnalysis>();
+  for (const report of analyses) {
+    if (report.task !== question.task || report.questionId !== question.id || !report.content.trim()) continue;
+    const prior = reports.get(report.submissionId);
+    if (!prior || report.createdAt > prior.createdAt) reports.set(report.submissionId, report);
+  }
+  const normalize = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+  return question.examples.map((example) => {
+    const text = normalize(example.text);
+    if (!text) return undefined;
+    const source = submissions.find((item) => item.task === question.task && item.questionId === question.id
+      && reports.has(item.id) && normalize(item.answer) === text);
+    return source && reports.get(source.id);
+  });
+}
+*/
+
+// 2026-12-17：界面只改动题目讲解，其余题源内容和内置范文分析以最新文件为准。
+export function updateWritingExplanationDocument(source: string, content: string) {
+  const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const body = source.slice(bom.length);
+  const trailing = /\r?\n$/.exec(body)?.[0] ?? "";
+  const value: unknown = JSON.parse(body);
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("写作题源格式无效。");
+  let data = value as Record<string, unknown>;
+  if (Object.hasOwn(data, "explanation")) {
+    data.explanation = content;
+  } else {
+    // 2026-12-17：把新增讲解放在原始归档字段之前，方便后续人工维护。
+    const next: Record<string, unknown> = {};
+    let inserted = false;
+    for (const [key, item] of Object.entries(data)) {
+      if (key === "raw" && !inserted) { next.explanation = content; inserted = true; }
+      next[key] = item;
+    }
+    if (!inserted) next.explanation = content;
+    data = next;
+  }
+  const serialized = JSON.stringify(data, null, 1);
+  if (!serialized) throw new Error("无法生成写作题源。");
+  const newline = body.includes("\r\n") ? "\r\n" : "\n";
+  return bom + serialized.replace(/\n/g, newline) + trailing;
 }
 
 // export function writingQuestionKey(task: WritingTask, id: string) {
@@ -134,11 +194,13 @@ export function parseWritingQuestion(value: unknown, file: string): WritingQuest
     const example = object(value);
     const html = text(example.html);
     const content = text(example.text);
-    return html || content ? [{ html, text: content, band: identifier(example.band) || undefined }] : [];
+    // 2026-12-17：读取范文自带的 Markdown 分析，缺失时由编辑面板从空内容开始维护。
+    return html || content ? [{ html, text: content, band: identifier(example.band) || undefined, analysis: text(example.analysis) }] : [];
   });
   // return { id, file, task, title: title || code || id, code, book: Number(book) || 0, test: Number(test) || 0,
   //   category, topics, prompt, images, examples };
   // 2026-12-10：不合格或缺失的结构化数据继续作为无证据处理。
   return { id, file, task, title: title || code || id, code, book: Number(book) || 0, test: Number(test) || 0,
-    category, topics, prompt, images, examples, visual: task === "1" ? parseWritingVisual(body.visual) : undefined };
+    category, topics, prompt, explanation: text(input.explanation), images, examples,
+    visual: task === "1" ? parseWritingVisual(body.visual) : undefined };
 }

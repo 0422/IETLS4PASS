@@ -14,6 +14,9 @@ import { assistantPracticeData, useAssistantPageContext } from "../../services/a
 import { AnswerReview } from "./AnswerReview";
 import { emptyAnnotations, ReadingNotes } from "./ReadingNotes";
 import { ReadingPaper } from "./ReadingPaper";
+// 2026-12-16：已保存的篇目可在题面旁查看单篇分析。
+import { ReadingAnalysisPanel } from "./ReadingAnalysisPanel";
+import { accuracy } from "../../domain/studyDiagnosis";
 // 2026-11-19：回放及背题保留相同的阅读词典入口。
 import { ReadingDictionary } from "./ReadingDictionary";
 import { selectedHighlight } from "./passageHighlights";
@@ -47,6 +50,8 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
 }) {
   const cache = useQueryClient();
   const { exam, explanation } = asset;
+  // 2026-12-16：阅读分析仅由工具栏主动展开。
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const [annotations, setAnnotations] = useState(initial);
   const [active, setActive] = useState("");
   const [error, setError] = useState("");
@@ -98,9 +103,15 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
   return <section className="practice" ref={root}>
     <div className="page-heading"><div><Link className="back-link" to="/library">返回阅读题库</Link>
       <h1>{exam.meta.title}</h1><p>{record ? `作答回放 · ${dateText(record.submittedAt)}` : "背题与解析"}</p>
-    </div></div>
+    </div>
+      {/* 2026-12-16：使用本机逐题判分，点击后展开分析侧栏。 */}
+      {record && <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
+        onClick={() => setAnalysisOpen((open) => !open)} title="使用本篇原文、题目与逐题判分进行分析">AI 分析</button>}
+    </div>
     {(error || feedback.error || saveNotes.error) && <p className="notice danger" role="alert">{error || errorText(feedback.error || saveNotes.error)}</p>}
     {/* 2026-12-09：回放和背题沿用作答页的工具区，题号定位与标注各自成组。 */}
+    {/* 2026-12-16：回放直接展示本机正确率。 */}
+    {record && <p className="muted">{accuracy(record)}</p>}
     <div className="reading-study-tools">
       <nav className="question-navigation" aria-label="题目定位">
         {exam.questionOrder.map((id) => <button key={id} type="button" className={annotations.markedQuestions.includes(id) ? "marked" : ""}
@@ -123,7 +134,11 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
         }}>高亮所选原文</button>
       </div>}
     </div>
+    {/* 2026-12-16：原文和题目保持挂载，展开侧栏时保留定位和标注。 */}
+    <div className={analysisOpen ? "reading-with-analysis" : "reading-analysis-closed"}>
     <ReadingPaper exam={exam} answers={answers} disabled mediaUrl={mediaUrl ?? media} highlights={annotations.highlights} onChange={() => {}} onCoverage={() => {}} />
+      {record && <ReadingAnalysisPanel key={record.id} exam={exam} record={record} open={analysisOpen} />}
+    </div>
     <ReadingDictionary root={root} bankId={bankId} examId={exam.examId} title={exam.meta.title} />
     {record && <ReadingNotes value={annotations} disabled={saveNotes.isPending}
       onNotes={(notes) => editAnnotations((current) => ({ ...current, notes }))}

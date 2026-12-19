@@ -265,6 +265,8 @@ fn validate_document(document: &Document) -> CommandResult<()> {
         "writing-highlights" => super::valid_writing_highlights(value),
         // 2026-12-02：写作诊断的汇总报告随工作区备份迁移。
         "writing-diagnoses" => super::valid_writing_diagnosis(document),
+        // 2026-12-16：沿用保存时的来源数和报告标识校验。
+        "reading-analyses" | "study-summaries" => super::valid_study_report(document),
         // 2026-12-03：备份和恢复校验打字记录中的题目快照和当前进度。
         name if super::typing::is_collection(name) => super::typing::valid_document(document),
         // 2026-11-21：恢复口语录音时校验附件格式。

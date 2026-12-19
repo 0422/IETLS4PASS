@@ -300,6 +300,8 @@ fn collection(value: &str) -> CommandResult<()> {
         "writing-highlights" => Ok(()),
         // 2026-12-02：写作学习诊断的汇总报告按筛选范围保存，并随备份迁移。
         "writing-diagnoses" => Ok(()),
+        // 2026-12-16：阅读报告与跨科汇总沿用本机文档和备份。
+        "reading-analyses" | "study-summaries" => Ok(()),
         // 2026-11-27：保存听力回看批注和精听原文高亮。
         "listening-highlights" => Ok(()),
         // 2026-12-01：9988 听写记录独立于四科成绩，随工作区备份保存。
@@ -363,6 +365,24 @@ fn valid_writing_draft(document: &Document) -> bool {
 }
 
 // 2026-12-01：AI 批改结果按提交标识保存，正文和来源字段必须完整。
+// 2026-12-16：保存和恢复共用报告校验，核对记录键、视图及实际来源数。
+fn valid_study_report(document: &Document) -> bool {
+    let value = &document.value;
+    let present = |field: &str| value[field].as_str().is_some_and(|s| !s.trim().is_empty());
+    if !present("content") || !present("createdAt") { return false; }
+    match document.collection.as_str() {
+        "reading-analyses" => value["recordId"].as_str() == Some(document.id.as_str()),
+        // 2026-12-16：校验直接读取随程序嵌入的五科视图协议，避免与前端维护两份名单。
+        "study-summaries" => serde_json::from_str::<Value>(include_str!("../../shared/contracts/ai-teacher/diagnosis-views.json"))
+            .is_ok_and(|views| views.get(document.id.as_str()).is_some())
+            && value["view"].as_str() == Some(document.id.as_str())
+            && value["sources"].as_array().is_some_and(|items| !items.is_empty()
+                && value["count"].as_u64() == Some(items.len() as u64)
+                && items.iter().all(|id| id.as_str().is_some_and(|s| !s.is_empty()))),
+        _ => false,
+    }
+}
+
 fn valid_writing_analysis(document: &Document) -> bool {
     let value = &document.value;
     value["id"].as_str() == Some(document.id.as_str())
@@ -631,6 +651,10 @@ pub fn delete_records(
         // 2026-11-19：已删除作答的回放批注和失去来源的复习计划一并清理。
         if let Some(record) = reading::stored_record(&transaction, &Value::String(id.clone()))? {
             reading::remove_replay_data(&transaction, &id)?;
+            // 2026-12-16：删除阅读成绩时同步移除对应的分析，防止留下孤立报告。
+            if record["kind"] == "reading" {
+                transaction.execute("DELETE FROM workspace_documents WHERE collection='reading-analyses' AND id=?1", [&id]).map_err(message)?;
+            }
             // 2026-11-27：删除听力成绩时同步清理这次回看的批注。
             if record["kind"] == "listening" {
                 transaction.execute(
@@ -703,6 +727,10 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
     if document.collection == "writing-drafts" && !valid_writing_draft(&document) {
         return Err("写作草稿格式无效".into());
     }
+    // 2026-12-16：拒绝视图和来源不匹配的报告。
+    if matches!(document.collection.as_str(), "reading-analyses" | "study-summaries") && !valid_study_report(&document) {
+        return Err("分析报告格式无效".into());
+    }
     if document.collection == "writing-analyses" && !valid_writing_analysis(&document) {
         return Err("写作批改记录格式无效".into());
     }
@@ -735,7 +763,14 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
         if !exists { reading::write_document(&tx, &document.collection, &document.id, &document.value)?; }
         return tx.commit().map_err(message);
     }
+    // 2026-12-16：模型返回时可能已经删除该次成绩，在同一数据库锁内核对记录。
     let connection = db.lock()?;
+    if document.collection == "reading-analyses" {
+        let record = reading::stored_record(&connection, &Value::String(document.id.clone()))?;
+        if !record.is_some_and(|record| record["kind"] == "reading") {
+            return Err("关联的阅读成绩已不存在。".into());
+        }
+    }
     connection.execute(
         "INSERT INTO workspace_documents (collection, id, document_json)
          SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM practice_records WHERE id = ?4)

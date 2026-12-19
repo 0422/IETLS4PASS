@@ -23,19 +23,22 @@ pub(crate) const ASSISTANT_NOTES_PROMPT: &str = "assistant-notes.md";
 // 2026-12-08：页面上下文使用独立可编辑的 Prompt，保留用户原有助手指令。
 pub(crate) const ASSISTANT_CONTEXT_PROMPT: &str = "assistant-context.md";
 // 2026-12-01：写作批改使用通用文本接口，单独提供可编辑 Prompt 文档。
-pub(crate) const WRITING_COACH: &str = "writing-coach.md";
-// 2026-12-01：写作批改同时发送对应 Task 的评分 Skill 文档，同样按 Prompt 文档管理。
-pub(crate) const WRITING_TASK1_SKILL: &str = "IELTS-Writing-Task1-Skill.md";
-pub(crate) const WRITING_TASK2_SKILL: &str = "IELTS-Writing-Task2-Skill.md";
-// 2026-12-10：Task 1 V2 使用独立可编辑文档，保留现有写作模板。
-pub(crate) const WRITING_TASK1_V2_SKILL: &str = "IELTS-Writing-Task1-Skill-V2.md";
-pub(crate) const WRITING_TASK1_V2_COACH: &str = "writing-coach-task1-v2.md";
-// 2026-11-23：干净克隆可编译，内置模板只在本机对应文档缺失时补齐。
+// pub(crate) const WRITING_COACH: &str = "writing-coach.md";
+// // 2026-12-01：写作批改同时发送对应 Task 的评分 Skill 文档，同样按 Prompt 文档管理。
+// pub(crate) const WRITING_TASK1_SKILL: &str = "IELTS-Writing-Task1-Skill.md";
+// pub(crate) const WRITING_TASK2_SKILL: &str = "IELTS-Writing-Task2-Skill.md";
+// // 2026-12-10：Task 1 V2 使用独立可编辑文档，保留现有写作模板。
+// pub(crate) const WRITING_TASK1_V2_SKILL: &str = "IELTS-Writing-Task1-Skill-V2.md";
+// pub(crate) const WRITING_TASK1_V2_COACH: &str = "writing-coach-task1-v2.md";
+// // 2026-11-23：干净克隆可编译，内置模板只在本机对应文档缺失时补齐。
+// 2026-12-16：每种写作任务只维护一份可编辑规则和输入模板。
+pub(crate) const WRITING_COACH: &str = "writing-task2.md";
+const WRITING_TASK1: &str = "writing-task1.md";
 pub(crate) const TEACHER_SYSTEM: &str = "ai-teacher-system.md";
 pub(crate) const TEACHER_REPAIR: &str = "ai-teacher-repair.md";
 pub(crate) const TEACHER_LISTENING: &str = "ai-teacher-listening.md";
 // 2026-11-29：场景总体分析使用通用文本接口，单独提供 Prompt 文档。
-pub(crate) const SCENE_ANALYSIS_PROMPT: &str = "ai-teacher-scene.md";
+// pub(crate) const SCENE_ANALYSIS_PROMPT: &str = "ai-teacher-scene.md";
 // 2026-11-29：详细听力教学 Prompt 配合协议模板会超过旧 24 KiB，统一上限改为 48 KiB。
 pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
 // 2026-11-29：口语回答分析、多次练习对比与考官文档一起在首次取用前补齐。
@@ -49,7 +52,9 @@ pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
 // 2026-12-08：跟随页面的规则与其他助手模板一起补齐。
 // const CORE_COUNT: usize = 17;
 // 2026-12-10：Task 1 V2 文档在首次读取时一并初始化。
-const CORE_COUNT: usize = 19;
+// const CORE_COUNT: usize = 19;
+// 2026-12-16：最后一份听力文档沿用一次性安装标记。
+const CORE_COUNT: usize = DEFAULTS.len() - 1;
 // 2026-11-28：教师文档沿用原管理页的注册、初始化、编辑与保存。
 // const DEFAULTS: [(&str, &str, &str); 17] = [
 // 2026-12-08：注册虚拟助手的默认 Markdown 模板。
@@ -59,57 +64,87 @@ const CORE_COUNT: usize = 19;
 // 2026-12-08：新增「虚拟助手 · 当前页面」文档。
 // const DEFAULTS: [(&str, &str, &str); 20] = [
 // 2026-12-10：把 V2 请求和 Skill 加入设置的写作文件夹。
-const DEFAULTS: [(&str, &str, &str); 22] = [
-    (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/system.md")),
-    ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking-examiner.md")),
-    ("speaking-coach.md", "雅思口语陪练分析", include_str!("../../default-prompts/speaking-coach.md")),
-    ("speaking-progress.md", "雅思口语多次练习对比", include_str!("../../default-prompts/speaking-progress.md")),
-    // (WRITING_COACH, "雅思写作批改", include_str!("../../default-prompts/writing-coach.md")),
-    // (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
-    // 2026-12-10：设置页标明旧模板的使用范围，保持原文件标识和内容。
-    (WRITING_COACH, "雅思写作批改 · Task 2", include_str!("../../default-prompts/writing-coach.md")),
-    (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1（旧版）", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
-    (WRITING_TASK2_SKILL, "雅思写作评分 Skill · Task 2", include_str!("../../default-prompts/IELTS-Writing-Task2-Skill.md")),
-    // 2026-12-10：这两份文档由 Task 1 批改入口实时读取。
-    (WRITING_TASK1_V2_COACH, "雅思写作批改 · Task 1 V2", include_str!("../../default-prompts/writing-coach-task1-v2.md")),
-    (WRITING_TASK1_V2_SKILL, "雅思写作评分 Skill · Task 1 V2", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill-V2.md")),
-    ("写作Task1-整体汇总分析.md", "写作诊断 · Task 1 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task1-overall.md")),
-    ("写作Task1-题型汇总分析.md", "写作诊断 · Task 1 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task1-type.md")),
-    ("写作Task2-整体汇总分析.md", "写作诊断 · Task 2 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task2-overall.md")),
-    ("写作Task2-题型汇总分析.md", "写作诊断 · Task 2 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task2-type.md")),
-    ("写作Task2-话题汇总分析.md", "写作诊断 · Task 2 话题汇总", include_str!("../../default-prompts/writing-diagnosis-task2-topic.md")),
-    (MODEL_TEST_PROMPT, "AI 模型连接测试", include_str!("../../default-prompts/model-connection-test.md")),
-    (SCENE_ANALYSIS_PROMPT, "雅思听力场景总体分析", include_str!("../../default-prompts/ai-teacher-scene.md")),
-    // 2026-12-08：放在核心文档中，使已有安装自动补齐这一项。
-    (ASSISTANT_PROMPT, "虚拟助手", include_str!("../../default-prompts/assistant.md")),
-    // 2026-12-08：备忘录能力随助手请求一起加载。
-    (ASSISTANT_NOTES_PROMPT, "虚拟助手 · 备忘录操作", include_str!("../../default-prompts/assistant-notes.md")),
-    // 2026-12-08：当前页面规则在共享开启且页面有快照时加载。
-    (ASSISTANT_CONTEXT_PROMPT, "虚拟助手 · 当前页面", include_str!("../../default-prompts/assistant-context.md")),
-    (TEACHER_SYSTEM, "AI 教师公共系统指令", include_str!("../../default-prompts/ai-teacher-system.md")),
-    (TEACHER_REPAIR, "AI 教师结构修复", include_str!("../../default-prompts/ai-teacher-repair.md")),
-    (TEACHER_LISTENING, "雅思听力 AI 教师", include_str!("../../default-prompts/ai-teacher-listening.md")),
-];
+// const DEFAULTS: [(&str, &str, &str); 22] = [
+//     (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/system.md")),
+//     ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking-examiner.md")),
+//     ("speaking-coach.md", "雅思口语陪练分析", include_str!("../../default-prompts/speaking-coach.md")),
+//     ("speaking-progress.md", "雅思口语多次练习对比", include_str!("../../default-prompts/speaking-progress.md")),
+//     // (WRITING_COACH, "雅思写作批改", include_str!("../../default-prompts/writing-coach.md")),
+//     // (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
+//     // 2026-12-10：设置页标明旧模板的使用范围，保持原文件标识和内容。
+//     (WRITING_COACH, "雅思写作批改 · Task 2", include_str!("../../default-prompts/writing-coach.md")),
+//     (WRITING_TASK1_SKILL, "雅思写作评分 Skill · Task 1（旧版）", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill.md")),
+//     (WRITING_TASK2_SKILL, "雅思写作评分 Skill · Task 2", include_str!("../../default-prompts/IELTS-Writing-Task2-Skill.md")),
+//     // 2026-12-10：这两份文档由 Task 1 批改入口实时读取。
+//     (WRITING_TASK1_V2_COACH, "雅思写作批改 · Task 1 V2", include_str!("../../default-prompts/writing-coach-task1-v2.md")),
+//     (WRITING_TASK1_V2_SKILL, "雅思写作评分 Skill · Task 1 V2", include_str!("../../default-prompts/IELTS-Writing-Task1-Skill-V2.md")),
+//     ("写作Task1-整体汇总分析.md", "写作诊断 · Task 1 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task1-overall.md")),
+//     ("写作Task1-题型汇总分析.md", "写作诊断 · Task 1 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task1-type.md")),
+//     ("写作Task2-整体汇总分析.md", "写作诊断 · Task 2 整体汇总", include_str!("../../default-prompts/writing-diagnosis-task2-overall.md")),
+//     ("写作Task2-题型汇总分析.md", "写作诊断 · Task 2 题型汇总", include_str!("../../default-prompts/writing-diagnosis-task2-type.md")),
+//     ("写作Task2-话题汇总分析.md", "写作诊断 · Task 2 话题汇总", include_str!("../../default-prompts/writing-diagnosis-task2-topic.md")),
+//     (MODEL_TEST_PROMPT, "AI 模型连接测试", include_str!("../../default-prompts/model-connection-test.md")),
+//     (SCENE_ANALYSIS_PROMPT, "雅思听力场景总体分析", include_str!("../../default-prompts/ai-teacher-scene.md")),
+//     // 2026-12-08：放在核心文档中，使已有安装自动补齐这一项。
+//     (ASSISTANT_PROMPT, "虚拟助手", include_str!("../../default-prompts/assistant.md")),
+//     // 2026-12-08：备忘录能力随助手请求一起加载。
+//     (ASSISTANT_NOTES_PROMPT, "虚拟助手 · 备忘录操作", include_str!("../../default-prompts/assistant-notes.md")),
+//     // 2026-12-08：当前页面规则在共享开启且页面有快照时加载。
+//     (ASSISTANT_CONTEXT_PROMPT, "虚拟助手 · 当前页面", include_str!("../../default-prompts/assistant-context.md")),
+//     (TEACHER_SYSTEM, "AI 教师公共系统指令", include_str!("../../default-prompts/ai-teacher-system.md")),
+//     (TEACHER_REPAIR, "AI 教师结构修复", include_str!("../../default-prompts/ai-teacher-repair.md")),
+//     (TEACHER_LISTENING, "雅思听力 AI 教师", include_str!("../../default-prompts/ai-teacher-listening.md")),
+// ];
 
-// 2026-12-10：内置文档按模块放入实际子目录，业务调用继续使用已注册的短文件名。
-const FOLDER_ORDER: [&str; 7] = ["通用", "口语", "写作", "听力", "虚拟助手", "AI 教师通用", "其他"];
+// // 2026-12-10：内置文档按模块放入实际子目录，业务调用继续使用已注册的短文件名。
+// const FOLDER_ORDER: [&str; 7] = ["通用", "口语", "写作", "听力", "虚拟助手", "AI 教师通用", "其他"];
+
+// fn prompt_folder(id: &str) -> &'static str {
+//     match id {
+//         SYSTEM_PROMPT | MODEL_TEST_PROMPT => "通用",
+//         ASSISTANT_PROMPT | ASSISTANT_NOTES_PROMPT | ASSISTANT_CONTEXT_PROMPT => "虚拟助手",
+//         TEACHER_SYSTEM | TEACHER_REPAIR => "AI 教师通用",
+//         TEACHER_LISTENING | SCENE_ANALYSIS_PROMPT => "听力",
+//         // WRITING_COACH | WRITING_TASK1_SKILL | WRITING_TASK2_SKILL => "写作",
+//         // 2026-12-10：旧版和新版写作模板使用同一目录。
+//         WRITING_COACH | WRITING_TASK1_SKILL | WRITING_TASK2_SKILL | WRITING_TASK1_V2_COACH | WRITING_TASK1_V2_SKILL => "写作",
+//         _ if id.starts_with("speaking-") => "口语",
+//         _ if id.starts_with("写作Task") => "写作",
+//         _ => "其他",
+//     }
+// }
+
+// // 2026-12-10：仅访问选定根目录下的一级普通目录，验证实际路径后再读写。
+// 2026-12-16：分析流程七份文档。考官、连接测试和虚拟助手独立，不向用户重复安装协议与修复模板。
+const DEFAULTS: [(&str, &str, &str); 12] = [
+    (SYSTEM_PROMPT, "系统提示词", include_str!("../../default-prompts/common/system.md")),
+    ("speaking-analysis.md", "口语单次分析", include_str!("../../default-prompts/speaking/speaking-analysis.md")),
+    ("reading-analysis.md", "阅读单篇分析", include_str!("../../default-prompts/reading/reading-analysis.md")),
+    (WRITING_TASK1, "小作文分析 · Task 1", include_str!("../../default-prompts/writing/writing-task1.md")),
+    (WRITING_COACH, "大作文分析 · Task 2", include_str!("../../default-prompts/writing/writing-task2.md")),
+    ("study-summary.md", "学情诊断报告 · 五科共用", include_str!("../../default-prompts/summary/study-summary.md")),
+    ("speaking-examiner.md", "雅思口语考官", include_str!("../../default-prompts/speaking/speaking-examiner.md")),
+    (MODEL_TEST_PROMPT, "AI 模型连接测试", include_str!("../../default-prompts/common/model-connection-test.md")),
+    (ASSISTANT_PROMPT, "虚拟助手", include_str!("../../default-prompts/assistant/assistant.md")),
+    (ASSISTANT_NOTES_PROMPT, "虚拟助手 · 备忘录操作", include_str!("../../default-prompts/assistant/assistant-notes.md")),
+    (ASSISTANT_CONTEXT_PROMPT, "虚拟助手 · 当前页面", include_str!("../../default-prompts/assistant/assistant-context.md")),
+    (TEACHER_LISTENING, "听力单节分析", include_str!("../../default-prompts/listening/ai-teacher-listening.md")),
+];
+const FOLDER_ORDER: [&str; 8] = ["通用", "听力", "口语", "阅读", "写作", "汇总分析", "虚拟助手", "其他"];
 
 fn prompt_folder(id: &str) -> &'static str {
     match id {
         SYSTEM_PROMPT | MODEL_TEST_PROMPT => "通用",
+        TEACHER_LISTENING => "听力",
+        "speaking-analysis.md" | "speaking-examiner.md" => "口语",
+        "reading-analysis.md" => "阅读",
+        WRITING_TASK1 | WRITING_COACH => "写作",
+        "study-summary.md" => "汇总分析",
         ASSISTANT_PROMPT | ASSISTANT_NOTES_PROMPT | ASSISTANT_CONTEXT_PROMPT => "虚拟助手",
-        TEACHER_SYSTEM | TEACHER_REPAIR => "AI 教师通用",
-        TEACHER_LISTENING | SCENE_ANALYSIS_PROMPT => "听力",
-        // WRITING_COACH | WRITING_TASK1_SKILL | WRITING_TASK2_SKILL => "写作",
-        // 2026-12-10：旧版和新版写作模板使用同一目录。
-        WRITING_COACH | WRITING_TASK1_SKILL | WRITING_TASK2_SKILL | WRITING_TASK1_V2_COACH | WRITING_TASK1_V2_SKILL => "写作",
-        _ if id.starts_with("speaking-") => "口语",
-        _ if id.starts_with("写作Task") => "写作",
         _ => "其他",
     }
 }
 
-// 2026-12-10：仅访问选定根目录下的一级普通目录，验证实际路径后再读写。
 fn grouped_directory(dir: &Path, folder: &str, create: bool) -> CommandResult<Option<PathBuf>> {
     note_title(&format!("{folder}.md")).ok_or("Prompt 文件夹名称无效。")?;
     let path = dir.join(folder);
@@ -187,6 +222,8 @@ pub(crate) fn initialize(dir: &std::path::Path) -> CommandResult<()> {
 pub(crate) fn initialize_teacher_entries(dir: &std::path::Path) -> CommandResult<()> {
     let marker = dir.join(".ai-teacher-prompts-v1");
     if marker.try_exists().map_err(message)? { return Ok(()); }
+    // 2026-12-16：未打开设置就先分析听力时，也需要安装共用系统提示词。
+    initialize_entries(dir, &DEFAULTS[..1])?;
     initialize_entries(dir, &DEFAULTS[CORE_COUNT..])?;
     match OpenOptions::new().write(true).create_new(true).open(marker) {
         Ok(file) => file.sync_all().map_err(message),
@@ -362,16 +399,32 @@ pub(crate) fn read_listening_templates(app: &AppHandle, prompts: &PromptDocument
     listening_templates_at(&dir)
 }
 
-#[cfg(test)]
-pub(crate) fn teacher_templates_at(dir: &std::path::Path) -> CommandResult<[PromptDocument; 2]> {
-    Ok([load_template(dir,TEACHER_SYSTEM)?,load_template(dir,TEACHER_REPAIR)?])
+// #[cfg(test)]
+// pub(crate) fn teacher_templates_at(dir: &std::path::Path) -> CommandResult<[PromptDocument; 2]> {
+//     Ok([load_template(dir,TEACHER_SYSTEM)?,load_template(dir,TEACHER_REPAIR)?])
+// }
+
+// pub(crate) fn listening_templates_at(dir:&std::path::Path)->CommandResult<[PromptDocument;3]>{
+//     Ok([load_template(dir,TEACHER_SYSTEM)?,load_template(dir,TEACHER_REPAIR)?,load_template(dir,TEACHER_LISTENING)?])
+// }
+
+// 2026-12-16：用户编辑同一份系统提示词。结构协议和修复指令随应用提供，保留历史任务的三个协议标识。
+pub(crate) fn teacher_templates_at(dir: &Path) -> CommandResult<[PromptDocument; 2]> {
+    let base = load_template(dir, SYSTEM_PROMPT)?;
+    let content = format!("{}\n\n{}", base.content, include_str!("../../default-prompts/protocol/ai-teacher-system.md"));
+    let repair = include_str!("../../default-prompts/protocol/ai-teacher-repair.md").to_owned();
+    Ok([PromptDocument { revision: revision(&content), content },
+        PromptDocument { revision: revision(&repair), content: repair }])
 }
 
-pub(crate) fn listening_templates_at(dir:&std::path::Path)->CommandResult<[PromptDocument;3]>{
-    Ok([load_template(dir,TEACHER_SYSTEM)?,load_template(dir,TEACHER_REPAIR)?,load_template(dir,TEACHER_LISTENING)?])
+pub(crate) fn listening_templates_at(dir: &Path) -> CommandResult<[PromptDocument; 3]> {
+    let [system, repair] = teacher_templates_at(dir)?;
+    Ok([system, repair, load_template(dir, TEACHER_LISTENING)?])
 }
 
-fn load_template(dir:&std::path::Path,id:&str)->CommandResult<PromptDocument>{
+// fn load_template(dir:&std::path::Path,id:&str)->CommandResult<PromptDocument>{
+// 2026-12-16：隔离回归测试也使用实际模板的版本号。
+pub(crate) fn load_template(dir:&std::path::Path,id:&str)->CommandResult<PromptDocument>{
         // let path = existing_note(dir, id).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
         // 2026-12-10：教师任务使用原有标识访问对应模块目录。
         let path = prompt_path(dir, id).map_err(|_| format!("无法读取 Prompt 文档 {id}。"))?;
@@ -415,14 +468,24 @@ pub(crate) fn writing_task1_templates(
     let dir = markdown_directory(app, "prompts", true)?;
     initialize_entries(&dir, &DEFAULTS[..CORE_COUNT])?;
     let mut versions = BTreeMap::new();
-    let mut read = |id: &str| -> CommandResult<String> {
-        let text = fs::read_to_string(prompt_path(&dir, id)?)
-            .map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
-        if text.trim().is_empty() { return Err(format!("Prompt 文档 {id} 为空。")); }
-        versions.insert(id.to_owned(), revision(&text));
-        render(&text, variables).map_err(|error| format!("Prompt 文档 {id}：{error}"))
-    };
-    let system = format!("{}\n\n{}", read(SYSTEM_PROMPT)?, read(WRITING_TASK1_V2_SKILL)?);
-    let user = read(WRITING_TASK1_V2_COACH)?;
+//     let mut read = |id: &str| -> CommandResult<String> {
+//         let text = fs::read_to_string(prompt_path(&dir, id)?)
+//             .map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
+//         if text.trim().is_empty() { return Err(format!("Prompt 文档 {id} 为空。")); }
+//         versions.insert(id.to_owned(), revision(&text));
+//         render(&text, variables).map_err(|error| format!("Prompt 文档 {id}：{error}"))
+//     };
+//     let system = format!("{}\n\n{}", read(SYSTEM_PROMPT)?, read(WRITING_TASK1_V2_SKILL)?);
+//     let user = read(WRITING_TASK1_V2_COACH)?;
+    // 2026-12-16：先拆分再填变量，作文即使含分隔标记也不会进入系统规则。
+    let base = load_template(&dir, SYSTEM_PROMPT)?;
+    let template = load_template(&dir, WRITING_TASK1)?;
+    let (skill, input) = template.content.split_once("<!-- practice-input -->")
+        .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
+        .ok_or("小作文 Prompt 需要以 <!-- practice-input --> 分隔评分规则和题目输入。")?;
+    versions.insert(SYSTEM_PROMPT.to_owned(), base.revision);
+    versions.insert(WRITING_TASK1.to_owned(), template.revision);
+    let system = format!("{}\n\n{}", render(&base.content, variables)?, render(skill, variables)?);
+    let user = render(input, variables)?;
     Ok((system, user, versions))
 }

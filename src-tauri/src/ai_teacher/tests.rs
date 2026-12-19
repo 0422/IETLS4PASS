@@ -396,28 +396,47 @@ fn prompt_store_edits_bind_new_tasks_and_preserve_running_and_saved_versions() {
     let fixture=Fixture::new();
     prompts::initialize(fixture.path()).unwrap();
     let list=json!(prompts::list_prompt_at(fixture.path()).unwrap());
-    for id in [prompts::TEACHER_SYSTEM,prompts::TEACHER_REPAIR,"speaking-examiner.md"] {
-        assert!(list.as_array().unwrap().iter().any(|entry|entry["id"]==id));
+//     for id in [prompts::TEACHER_SYSTEM,prompts::TEACHER_REPAIR,"speaking-examiner.md"] {
+//         assert!(list.as_array().unwrap().iter().any(|entry|entry["id"]==id));
+//     }
+//     // 2026-12-10：已注册文档保持原标识，同时在列表中返回实际用途目录。
+//     assert!(list.as_array().unwrap().iter().any(|entry| entry["id"] == prompts::TEACHER_SYSTEM && entry["folder"] == "AI 教师通用"));
+//     assert!(fixture.path().join("口语").join("speaking-examiner.md").is_file());
+//     let before=prompts::teacher_templates_at(fixture.path()).unwrap();
+//     let expected=before[0].revision.clone();
+//     let modified=format!("{}\n Local edition A",before[0].content);
+//     prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,&modified,&expected).unwrap();
+    // 2026-12-16：用独立系统提示词校验编辑、版本保护与内置协议。
+    let entries = list.as_array().unwrap();
+    for id in [prompts::SYSTEM_PROMPT, prompts::TEACHER_LISTENING, "reading-analysis.md", "speaking-analysis.md",
+        "writing-task1.md", "writing-task2.md", "study-summary.md", "speaking-examiner.md"] {
+        assert_eq!(entries.iter().filter(|entry| entry["id"] == id).count(), 1);
     }
-    // 2026-12-10：已注册文档保持原标识，同时在列表中返回实际用途目录。
-    assert!(list.as_array().unwrap().iter().any(|entry| entry["id"] == prompts::TEACHER_SYSTEM && entry["folder"] == "AI 教师通用"));
+    assert!(!entries.iter().any(|entry| entry["id"] == prompts::TEACHER_REPAIR || entry["id"] == prompts::TEACHER_SYSTEM));
     assert!(fixture.path().join("口语").join("speaking-examiner.md").is_file());
-    let before=prompts::teacher_templates_at(fixture.path()).unwrap();
-    let expected=before[0].revision.clone();
-    let modified=format!("{}\n Local edition A",before[0].content);
-    prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,&modified,&expected).unwrap();
+    let before = prompts::load_template(fixture.path(),prompts::SYSTEM_PROMPT).unwrap();
+    let expected = before.revision;
+    let modified = format!("{}\n Local edition A",before.content);
+    prompts::save_prompt_at(fixture.path(),prompts::SYSTEM_PROMPT,&modified,&expected).unwrap();
     let old=model::assemble_teacher_prompts(prompts::teacher_templates_at(fixture.path()).unwrap()).unwrap();
     prompts::initialize(fixture.path()).unwrap();
-    let current=prompts::teacher_templates_at(fixture.path()).unwrap();
-    assert_eq!(current[0].content,modified);
-    assert!(prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,"stale",&expected).is_err());
+//     let current=prompts::teacher_templates_at(fixture.path()).unwrap();
+//     assert_eq!(current[0].content,modified);
+//     assert!(prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,"stale",&expected).is_err());
+    // 2026-12-16：用独立系统提示词校验编辑、版本保护与内置协议。
+    let current = prompts::load_template(fixture.path(),prompts::SYSTEM_PROMPT).unwrap();
+    assert_eq!(current.content,modified);
+    assert!(prompts::save_prompt_at(fixture.path(),prompts::SYSTEM_PROMPT,"stale",&expected).is_err());
     let db=fixture.database();
     insert(&db,"a",Subject::Listening);
     let first=prepared(&db,"a",Mode::Model,Some(old.clone()));
     let job=enqueue(&db,&first,"r1");
     let lease=claim(&db);
-    let modified=format!("{}\n Local edition B",current[0].content);
-    prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,&modified,&current[0].revision).unwrap();
+//     let modified=format!("{}\n Local edition B",current[0].content);
+//     prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,&modified,&current[0].revision).unwrap();
+    // 2026-12-16：用独立系统提示词校验编辑、版本保护与内置协议。
+    let modified=format!("{}\n Local edition B",current.content);
+    prompts::save_prompt_at(fixture.path(),prompts::SYSTEM_PROMPT,&modified,&current.revision).unwrap();
     let updated=model::assemble_teacher_prompts(prompts::teacher_templates_at(fixture.path()).unwrap()).unwrap();
     assert_ne!(updated.fingerprint,old.fingerprint);
     let usage = crate::llm::TokenUsage { prompt_tokens: Some(72), completion_tokens: Some(21), total_tokens: Some(93) };
@@ -448,12 +467,17 @@ fn prompt_store_edits_bind_new_tasks_and_preserve_running_and_saved_versions() {
     run(&db,claim(&db),Some(&mock));
     assert_eq!(mock.requests.lock().unwrap()[0].system,updated.system);
     assert_eq!(repo::get_report(&db.lock().unwrap(),&job.job.attempt_id,&report_id).unwrap(),saved);
-    let current=prompts::teacher_templates_at(fixture.path()).unwrap();
-    prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,"missing variable",&current[0].revision).unwrap();
-    assert!(model::assemble_teacher_prompts(prompts::teacher_templates_at(fixture.path()).unwrap()).is_err());
-    // fs::remove_file(fixture.path().join(prompts::TEACHER_REPAIR)).unwrap();
-    // 2026-12-10：从老师通用目录移走模板时，任务仍应报告缺失。
-    fs::remove_file(fixture.path().join("AI 教师通用").join(prompts::TEACHER_REPAIR)).unwrap();
+//     let current=prompts::teacher_templates_at(fixture.path()).unwrap();
+//     prompts::save_prompt_at(fixture.path(),prompts::TEACHER_SYSTEM,"missing variable",&current[0].revision).unwrap();
+//     assert!(model::assemble_teacher_prompts(prompts::teacher_templates_at(fixture.path()).unwrap()).is_err());
+//     // fs::remove_file(fixture.path().join(prompts::TEACHER_REPAIR)).unwrap();
+//     // 2026-12-10：从老师通用目录移走模板时，任务仍应报告缺失。
+//     fs::remove_file(fixture.path().join("AI 教师通用").join(prompts::TEACHER_REPAIR)).unwrap();
+    // 2026-12-16：用独立系统提示词校验编辑、版本保护与内置协议。
+    let mut damaged = prompts::teacher_templates_at(fixture.path()).unwrap();
+    damaged[0].content = "missing variable".into();
+    assert!(model::assemble_teacher_prompts(damaged).is_err());
+    fs::remove_file(fixture.path().join("通用").join(prompts::SYSTEM_PROMPT)).unwrap();
     assert!(prompts::teacher_templates_at(fixture.path()).is_err());
 }
 
@@ -759,7 +783,11 @@ fn listening_prompt_bootstraps_before_settings_and_reports_later_missing_files()
     assert_eq!(loaded[2].content,"local edition");
     // fs::remove_file(fixture.path().join(prompts::TEACHER_SYSTEM)).unwrap();
     // 2026-12-10：新增模板按组创建，原有根目录的本地听力模板继续读取。
-    fs::remove_file(fixture.path().join("AI 教师通用").join(prompts::TEACHER_SYSTEM)).unwrap();
+//     fs::remove_file(fixture.path().join("AI 教师通用").join(prompts::TEACHER_SYSTEM)).unwrap();
+//     prompts::initialize_teacher_entries(fixture.path()).unwrap();
+//     assert!(matches!(prompts::listening_templates_at(fixture.path()),Err(error) if error.contains(prompts::TEACHER_SYSTEM)));    // 2026-12-16：用独立系统提示词校验编辑、版本保护与内置协议。
+    fs::remove_file(fixture.path().join("通用").join(prompts::SYSTEM_PROMPT)).unwrap();
     prompts::initialize_teacher_entries(fixture.path()).unwrap();
-    assert!(matches!(prompts::listening_templates_at(fixture.path()),Err(error) if error.contains(prompts::TEACHER_SYSTEM)));
+    assert!(matches!(prompts::listening_templates_at(fixture.path()),Err(error) if error.contains(prompts::SYSTEM_PROMPT)));
+
 }

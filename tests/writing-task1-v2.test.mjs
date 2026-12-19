@@ -141,9 +141,12 @@ test("T14：旧报告继续解析，重批保留旧版本与已收录词汇，�
   assert.equal(writingAnalysisCaptures([current], [submission]).length, 2);
 });
 
-test("T15：Task 2 沿用旧 Prompt、Skill 和文本请求变量", () => {
+// 2026-12-16：核对模块合并后的文档调用。
+test("T15：大作文使用合并模板并保留文本请求变量", () => {
   const task2 = writingAnalysisRequest({ ...question, task: "2" }, { ...submission, task: "2" }, 261);
-  assert.deepEqual(task2.promptIds, ["IELTS-Writing-Task2-Skill.md", "writing-coach.md"]);
+  // assert.deepEqual(task2.promptIds, ["IELTS-Writing-Task2-Skill.md", "writing-coach.md"]);
+  // 2026-12-16：大作文按合并后的单文档提交。
+  assert.deepEqual(task2.promptIds, ["writing-task2.md"]);
   assert.equal(task2.variables.word_count, "261");
   assert.equal(task2.variables.visual, task2.variables.source);
 });
@@ -178,14 +181,22 @@ test("图表必须标注单位、完整序列和近似值标记；地图和流�
   assert.equal(parseWritingVisual({ ...visual, panels: [{ ...process, links: [] }] }), undefined);
 });
 
-test("两份默认 V2 文档注册在运行时，模板变量由同一请求供应", async () => {
+// 2026-12-16：核对模块合并后的文档调用。
+test("小作文合并模板先分隔规则和题目，再填入本次变量", async () => {
   const read = (file) => readFile(new URL(`../src-tauri/${file}`, import.meta.url), "utf8");
-  const [coach, skill, registry] = await Promise.all([read("default-prompts/writing-coach-task1-v2.md"),
-    read("default-prompts/IELTS-Writing-Task1-Skill-V2.md"), read("src/store/prompts.rs")]);
+//   const [coach, skill, registry] = await Promise.all([read("default-prompts/writing-coach-task1-v2.md"),
+//     read("default-prompts/IELTS-Writing-Task1-Skill-V2.md"), read("src/store/prompts.rs")]);
+  // 2026-12-16：小作文在同一文件中保留系统规则和题目输入的分界。
+  const [template, registry] = await Promise.all([read("default-prompts/writing/writing-task1.md"), read("src/store/prompts.rs")]);
+  const [skill, coach, extra] = template.split("<!-- practice-input -->");
+  assert(skill.trim() && coach.trim());
+  assert.equal(extra, undefined);
   const { variables } = writingTask1Request(question, submission, 120, "bank", [], []);
   const supported = new Set([...Object.keys(variables), "visual"]);
   assert([...coach.matchAll(/\{\{(\w+)\}\}/g)].every((match) => supported.has(match[1])));
   assert.match(skill, /writing-task1-v2/);
-  assert.match(registry, /read\(WRITING_TASK1_V2_SKILL\)/);
-  assert.match(registry, /read\(WRITING_TASK1_V2_COACH\)/);
+//   assert.match(registry, /read\(WRITING_TASK1_V2_SKILL\)/);
+//   assert.match(registry, /read\(WRITING_TASK1_V2_COACH\)/);
+  // 2026-12-16：渲染题面之前由 Rust 拆分模板。
+  assert.ok(registry.includes('template.content.split_once("<!-- practice-input -->")'));
 });

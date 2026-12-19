@@ -15,6 +15,9 @@ import { assistantPracticeData, useAssistantPageContext } from "../../services/a
 import { AnswerReview } from "./AnswerReview";
 import { emptyAnnotations, ReadingNotes } from "./ReadingNotes";
 import { ReadingPaper } from "./ReadingPaper";
+// 2026-12-16：已保存的篇目可在题面旁查看单篇分析。
+import { ReadingAnalysisPanel } from "./ReadingAnalysisPanel";
+import { accuracy } from "../../domain/studyDiagnosis";
 // 2026-11-19：阅读作答可查阅并收藏 ECDICT 词条。
 import { ReadingDictionary } from "./ReadingDictionary";
 import { ReadingTimingPanel } from "./ReadingTimingPanel";
@@ -33,6 +36,8 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
   mediaUrl?: (key: string) => string | undefined;
 }) {
   const { exam, explanation } = asset;
+  // 2026-12-16：阅读分析仅由工具栏主动展开。
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const cache = useQueryClient();
   const [answers, setAnswers] = useState(initial.answers);
   const [annotations, setAnnotations] = useState<ReadingAnnotations>(initial.annotations ?? emptyAnnotations);
@@ -230,6 +235,9 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
       */}
       {/* 2026-12-09：顶栏保留计时、恢复和提交，题号移到下方的答题工具区。 */}
       <div className="practice-actions">
+      {/* 2026-12-16：使用本机逐题判分，点击后展开分析侧栏。 */}
+      {writerId && result && <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
+        onClick={() => setAnalysisOpen((open) => !open)} title="使用本篇原文、题目与逐题判分进行分析">AI 分析</button>}
         <span className="time" title="本篇前台有效练习用时"><Clock3 size={17} />{formatClock(clock.elapsedMs)}</span>
         {/* {!result && !frozen && <button type="button" className="button secondary" disabled={pending} onClick={() => void togglePause()}> */}
         {!result && !frozen && <button type="button" className={paused ? "button primary" : "button secondary"} disabled={pending} onClick={() => void togglePause()}>
@@ -267,15 +275,21 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
           onPointerDown={(event) => event.preventDefault()} onClick={clearHighlightSelection}>取消所选高亮</button>
       </div>
     </div>
+    {/* 2026-12-16：原文和题目保持挂载，展开侧栏时保留定位和标注。 */}
+    <div className={analysisOpen ? "reading-with-analysis" : "reading-analysis-closed"}>
     <ReadingPaper exam={exam} answers={answers} mediaUrl={mediaUrl ?? media} disabled={!editable} highlights={annotations.highlights}
       onChange={(changes: Answers) => setAnswers((current) => ({ ...current, ...changes }))}
       onSelection={select} onCoverage={(missing, timingMissing) => setCoverage({ missing, timingMissing })} />
+      {writerId && result && <ReadingAnalysisPanel key={result.id} exam={exam} record={result} open={analysisOpen} />}
+    </div>
     <ReadingDictionary root={root} bankId={initial.bankId} examId={exam.examId} title={exam.meta.title} />
     <ReadingNotes value={annotations} disabled={!editable} onUnallocate={() => timing.select([])}
       onNotes={(notes) => setAnnotations((current) => ({ ...current, notes }))}
       onClearHighlight={(index) => setAnnotations((current) => ({ ...current, highlights: current.highlights.filter((_, i) => i !== index) }))} />
     {result && <>
       <div className="result-summary" role="status"><b>{result.points} / {result.possible} 分</b>
+        {/* 2026-12-16：由已保存的判分结果直接计算正确率。 */}
+        <span>{accuracy(result)}</span>
         <span>{writerId ? "已保存到本机练习记录" : "浏览器评分预览"}</span>
         {writerId && <Link to={`/reading/${encodeURIComponent(initial.bankId)}/${encodeURIComponent(exam.examId)}?mode=replay&record=${encodeURIComponent(result.id)}`}>回放本次作答</Link>}
       </div>

@@ -39,6 +39,8 @@ export type Collection = "drafts" | "vocabulary" | "settings" | "banks" | "liste
   | "writing-highlights"
   // 2026-12-02：写作学习诊断的汇总报告按筛选范围保存，并随工作区备份。
   | "writing-diagnoses"
+  // 2026-12-16：阅读单篇报告及五视图学情诊断报告。
+  | "reading-analyses" | "study-summaries"
   // 2026-12-01：9988 听写记录单独保存，不进入四科成绩。
   // | "answer-word-attempts";
   | "answer-word-attempts"
@@ -507,6 +509,9 @@ export const desktop = {
   reconnectBackupBank: (id: string) => call<BankFolder | null>("reconnect_backup_bank", { id }),
   scanBank: (id: string) => call<BankScan>("scan_bank_folder", { id }),
   bankText: (id: string, relative: string) => call<string>("read_bank_text", { id, relative }),
+  // 2026-12-17：题目讲解保存回写作题源，后端核对只有讲解字段发生变化。
+  saveWritingExplanation: (id: string, relative: string, document: string) =>
+    call<void>("save_writing_explanation", { id, relative, document }),
   bankMedia: (id: string, relative: string) => call<ArrayBuffer>("read_bank_media", { id, relative }),
   openBankPdf: (id: string, relative: string) => call<void>("open_bank_pdf", { id, relative }),
 };

@@ -1,6 +1,9 @@
 // 2027-01-11?????????????????????
 // 2026-11-29：只保留听力结果页的 AI 分析面板和内联报告，旧版完整报告页已删除。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+// 2026-12-16：限制为本节最新作答，单击展开后最多自动请求一次。
+import { useRef } from "react";
+import { recordsKey } from "../../services/desktop";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../../services/desktop";
@@ -147,12 +150,19 @@ export function ListeningReportInline({ report, data }: { report: SessionAnalysi
     </div>}
     {narrative?.summary?.statement && <p>{narrative.summary.statement}</p>}
     {weaknesses.length > 0 && <section>
-      <h3>需要加强</h3>
+      {/* <h3>需要加强</h3> */}
+      {/* 2026-12-16：按四科共用的单题报告结构呈现。 */}
+      <h3>错题成因分析</h3>
       <ul>{weaknesses.map((item) => <li key={item.id}>{item.statement}
+        {/* 2026-12-16：推测需要给出核实方法。 */}
+        {item.verifyBy && <p className="muted">核实方法 · {item.verifyBy}</p>}
         {item.questionIds.length > 0 && <small>题 {questionLabel(item.questionIds)}</small>}</li>)}</ul>
     </section>}
-    {(structured.length > 0 || extraHighlights.length > 0) && <section>
-      <h3>高亮笔记</h3>
+    {/* {(structured.length > 0 || extraHighlights.length > 0) && <section><h3>高亮笔记</h3> */}
+    {/* 2026-12-16：没有高亮时也能从已有薄弱项提炼复习考点。 */}
+    {(structured.length > 0 || extraHighlights.length > 0 || weaknessLabels.length > 0) && <section>
+      <h3>需复习的词汇、短语与考点</h3>
+      {weaknessLabels.length > 0 && <p>{weaknessLabels.join("、")}</p>}
       {structured.map((item, index) => <div className="listening-highlight-teaching" key={index}>
         <b>{highlightFocus[item.focus]} · {highlightBasis[item.basis]}</b>
         <p>{item.explanation}</p>
@@ -165,7 +175,9 @@ export function ListeningReportInline({ report, data }: { report: SessionAnalysi
       </div>)}
     </section>}
     {data.tips.length > 0 && <section>
-      <h3>练习建议</h3>
+      {/* <h3>练习建议</h3> */}
+      {/* 2026-12-16：按四科共用的单题报告结构呈现。 */}
+      <h3>提高方向建议</h3>
       <ol>{data.tips.map((tip, index) => <li key={index}><b>{tip.action}</b>
         <p className="muted">检验 · {tip.successCriterion}</p></li>)}</ol>
     </section>}
@@ -173,7 +185,22 @@ export function ListeningReportInline({ report, data }: { report: SessionAnalysi
 }
 
 // 2026-11-29：听力结果页右侧的分析面板；只保留当前使用数据和内联分析结果。
-export function ListeningAnalysisPanel({ record, sourceToken, sourceLoading = false, embedded = false }: {
+// export function ListeningAnalysisPanel({ record, sourceToken, sourceLoading = false, embedded = false }: {
+//   record: PracticeRecord; sourceToken?: string; sourceLoading?: boolean; embedded?: boolean;
+// }) {
+// 2026-12-16：旧回放只保留题面和成绩，避免展示或重批该题的历史分析。
+export function ListeningAnalysisPanel(props: {
+  row: ListeningRow; record: PracticeRecord; sourceToken?: string; sourceLoading?: boolean; embedded?: boolean;
+}) {
+  const records = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled: desktopAvailable() });
+  if (records.error) return <p className="notice danger" role="alert">{errorText(records.error)}</p>;
+  if (!records.data) return <p role="status">正在核对交卷记录…</p>;
+  const latest = latestListeningResult(props.row, [...records.data].sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt)));
+  if (latest?.id !== props.record.id) return <p className="muted">请打开本节最新一次作答查看 AI 分析。</p>;
+  return <CurrentListeningAnalysis key={props.record.id} {...props} />;
+}
+
+function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, embedded = false }: {
   record: PracticeRecord; sourceToken?: string; sourceLoading?: boolean; embedded?: boolean;
 }) {
   const status = useListeningTeacher();
@@ -233,7 +260,19 @@ export function ListeningAnalysisPanel({ record, sourceToken, sourceLoading = fa
     mutationFn: (value: Job) => desktop.teacher.cancel(value.attemptId, value.jobId, value.revision),
     onSettled: invalidate,
   });
-  if (!enabled) return null;
+  // 2026-12-16：已有报告直接展示，已失败或取消的任务只允许手动重试。
+  const automatic = useRef(false);
+  const { mutate } = run;
+  const ready = enabled && status.data?.model && !sourceLoading && !overview.isFetching && !overview.error
+    && overview.data && selected.length > 0 && !job && !latest && !run.isPending;
+  useEffect(() => {
+    if (!ready || automatic.current) return;
+    automatic.current = true;
+    mutate();
+  }, [ready, mutate]);
+  // if (!enabled) return null;
+  if (!enabled) return <p className="muted">{status.isLoading ? "正在读取分析设置…" : status.error
+    ? errorText(status.error) : "听力 AI 分析尚未启用。"}</p>;
   const pending = run.isPending || cancel.isPending;
   const busy = active(job?.state);
   const tokens = tokenSummary(job?.modelCalls);

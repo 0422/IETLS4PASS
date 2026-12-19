@@ -5,12 +5,15 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 // use serde::Serialize;
 // use tauri::{AppHandle, State};
 // 2026-12-10：题库逻辑标识可随备份保存，并通过本机目录选择重新关联。
 use serde::{Deserialize, Serialize};
+// 2026-12-17：讲解保存写回题源时核对改动的字段。
+use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -22,6 +25,8 @@ use super::{key, message, CommandResult, Database, WorkspaceBackup};
 const TEXT_LIMIT: u64 = 8 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 96 * 1024 * 1024;
 const INDEX_LIMIT: usize = 25_000;
+// 2026-12-17：同一进程内的题目讲解保存依次执行，避免题源文件互相覆盖。
+static WRITING_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,6 +423,39 @@ pub async fn read_bank_text(db: State<'_, Database>, id: String, relative: Strin
     let folder = { let connection = db.lock()?; lookup(&connection, &id)? };
     let bytes = tauri::async_runtime::spawn_blocking(move || read_bytes(folder, relative, true)).await.map_err(message)??;
     String::from_utf8(bytes).map_err(|_| "题源需要使用 UTF-8 编码。".into())
+}
+
+// 2026-12-17：题目讲解写回已绑定的写作题源，只接受讲解字段发生变化。
+#[tauri::command]
+pub fn save_writing_explanation(
+    db: State<'_, Database>, id: String, relative: String, document: String,
+) -> CommandResult<()> {
+    let _lock = WRITING_WRITES.lock().map_err(|_| "写作题库暂不可用。".to_string())?;
+    let folder = { let connection = db.lock()?; lookup(&connection, &id)? };
+    if folder.kind != "writing" { return Err("只能保存写作题库中的讲解。".into()); }
+    if document.len() as u64 > TEXT_LIMIT { return Err("写作题源超过保存上限。".into()); }
+    let root = fs::canonicalize(&folder.root).map_err(message)?;
+    let path = relative_file(&root, &relative)?;
+    if extension(&path) != "json" { return Err("写作讲解只能保存在题目 JSON 中。".into()); }
+    let original = fs::read_to_string(&path).map_err(message)?;
+    let before: Value = serde_json::from_str(original.strip_prefix('\u{feff}').unwrap_or(&original))
+        .map_err(|_| "写作题源不是有效的 JSON。".to_owned())?;
+    let after: Value = serde_json::from_str(document.strip_prefix('\u{feff}').unwrap_or(&document))
+        .map_err(|error| format!("写作讲解内容无效：{error}"))?;
+    let text = after.get("explanation").and_then(Value::as_str)
+        .ok_or("题目讲解正文必须是 Markdown 文本。")?;
+    let mut expected = before.clone();
+    expected.as_object_mut().ok_or("写作题源格式无效。")?
+        .insert("explanation".to_owned(), Value::String(text.to_owned()));
+    if expected != after { return Err("写作题源已在外部修改，请刷新后重新保存。".into()); }
+    let mut content = document;
+    if original.starts_with('\u{feff}') { content.insert(0, '\u{feff}'); }
+    let directory = path.parent().ok_or("找不到写作题源所在目录。")?;
+    // 2026-12-17：优先写临时文件后原子替换；目录禁止替换子文件时退回覆盖原题源。
+    if let Err(error) = super::notes::write_markdown(directory, &path, &content) {
+        fs::write(&path, content.as_bytes()).map_err(|fallback| format!("{error}；{fallback}"))?;
+    }
+    Ok(())
 }
 
 // 2026-11-28：教师证据从已绑定的听力目录读取，沿用原资源边界与大小限制。

@@ -525,8 +525,9 @@ svg { flex: none; }
   .writing-pane-splitter { display: none; }
 }
 /* 2026-12-14：写作栏纵向堆叠时也给笔记一个完整的编辑区域。 */
+/* 2026-12-17：写作侧栏承载题目讲解与范文分析文档，继续保留完整的编辑高度。 */
 @container writing-session (max-width: 780px) {
-  .writing-paper[data-analysis-open] > .writing-analysis-pane.practice-note-pane {
+  .writing-paper[data-analysis-open] > .writing-analysis-pane.writing-document-pane {
     block-size: 100%;
     min-block-size: min(26rem, 70dvh);
     max-block-size: none;
@@ -540,6 +541,21 @@ svg { flex: none; }
 .writing-analysis-pane { font-family: inherit; }
 /* 2026-12-10：右栏关闭时留住已挂载的分析组件，笔记编辑区使用备忘录的 Markdown 样式。 */
 .writing-analysis-pane[hidden] { display: none; }
+/* 2026-12-17：题目讲解和范文分析共用侧栏文档的高度、操作栏和 Markdown 阅读样式。 */
+.writing-document-pane { display: flex; flex-direction: column; min-inline-size: 0; }
+.writing-document-host { display: flex; flex: 1 1 0; flex-direction: column; min-block-size: 0; }
+.writing-document-host[hidden] { display: none; }
+.writing-document-host > .course-note-detail { flex: 1 1 0; min-block-size: 0; }
+.writing-document-detail .writing-analysis-heading { justify-content: space-between; }
+.writing-document-detail .course-note-markdown { flex: 1 1 0; }
+/* 2026-12-17：范文分析按范文顺序在侧栏滚动，长评分表在阅读区内横向滚动。 */
+.writing-example-analysis-body { display: flex; flex: 1 1 0; flex-direction: column; gap: 18px; min-block-size: 0; overflow: auto; }
+.writing-example-analysis-body .course-note-markdown { flex: 0 0 auto; overflow: visible; }
+.writing-example-analysis-block > * + * { margin-block-start: 10px; }
+.writing-example-analysis-block + .writing-example-analysis-block { padding-block-start: 18px; border-top: 1px solid var(--border); }
+.writing-document-detail .course-note-markdown table { display: block; max-width: 100%; overflow-x: auto; }
+.writing-document-detail .course-note-markdown :is(th, td) { vertical-align: top; }
+.writing-document-detail .course-note-markdown th { white-space: nowrap; }
 .writing-note-detail { min-block-size: 100%; }
 .writing-note-detail .writing-analysis-heading { justify-content: space-between; }
 .writing-note-detail .course-note-editor { min-block-size: 10rem; }
@@ -577,7 +593,6 @@ svg { flex: none; }
 .writing-analysis-section[open] > summary { border-bottom: 1px solid var(--border); }
 .writing-analysis-section-body { padding: 8px 10px; overflow-x: auto; }
 .writing-analysis-section-body > * + * { margin-block-start: 12px; }
-
 /* 2026-12-11：人物卡片随工作区宽度排列，素材页在播放区旁展开笔记。 */
 .extensive-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 14px; }
 /* .extensive-person { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--text); min-block-size: 5rem; }
@@ -1757,6 +1772,41 @@ tbody tr:hover { background: var(--surface-hover); }
 .diagnosis-tabs { display: flex; justify-content: center; gap: 4px; border-bottom: 1px solid var(--border); }
 .diagnosis-tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 18px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); cursor: pointer; font: inherit; }
 .diagnosis-tab.active { color: var(--link); border-bottom-color: var(--focus); font-weight: 650; }
+/* 2026-12-16：五科共用一块占满剩余高度的报告，顶部只保留切换和两个操作。 */
+.diagnosis-page.study-diagnosis {
+  height: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr); gap: 12px; align-content: stretch;
+}
+.study-diagnosis > .diagnosis-tabs { justify-content: flex-start; flex-wrap: wrap; min-width: 0; }
+.study-diagnosis-tools { display: flex; align-items: center; gap: 8px; }
+.study-diagnosis-report { grid-column: 1 / -1; min-height: 0; min-width: 0; overflow: auto; line-height: 1.7; }
+.study-diagnosis-report > h2 { margin: 0; font-size: 1.2rem; }
+.study-diagnosis-report > p { margin-block: 8px; }
+.study-diagnosis-report .course-note-markdown { margin-top: 18px; }
+.study-diagnosis-report .course-note-markdown :is(h2,h3) { font-size: 1.08rem; margin-top: 20px; }
+/* 2026-12-16：阅读原文、题目与分析并排，窄屏将分析移至题面下方。 */
+.reading-analysis-closed { display: contents; }
+.reading-with-analysis { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 12px; }
+.reading-with-analysis > * { min-width: 0; }
+.reading-analysis-panel.paper-column { font-family: var(--ui-font); font-size: .97rem; }
+.reading-analysis-panel .section-heading { margin-block-end: 8px; }
+.reading-analysis-panel .section-heading h3 { margin: 0; }
+/* 2026-12-16：与原有作答页的 771px 分界保持一致，未交卷时原文与题目各自滚动。 */
+@media (min-width: 771px) {
+  .exercise-page > .reading-analysis-closed { display: flex; min-height: 0; flex: 1 0 250px; }
+  .exercise-page > .reading-analysis-closed > .reading-paper {
+    width: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1100px) {
+  .reading-with-analysis { grid-template-columns: minmax(0, 1fr); }
+  .reading-with-analysis .reading-analysis-panel { height: auto; max-height: 65dvh; }
+}
+@media (max-width: 900px) {
+  .diagnosis-page.study-diagnosis { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); min-height: 70dvh; }
+  .study-diagnosis-tools { justify-content: flex-end; }
+  .study-diagnosis .diagnosis-tab { padding: 7px 10px; }
+}
 .diagnosis-tab:is(:hover, :focus-visible) { color: var(--text); }
 .diagnosis-results { padding: 16px; }
 .diagnosis-table-wrap { overflow: auto; }

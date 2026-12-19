@@ -106,20 +106,6 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
   // 2026-12-11：作答页已取消历史视图，不再依赖历史状态。
   }, [active, analysis, analyses.error, analyses.isLoading, grading, grade, submission, viewing]);
 
-  // 2026-12-10：说明当前报告所用证据及其校验结果。
-  const validation = analysis?.task1V2;
-  const evidence = validation?.evidence;
-  // const evidenceText = evidence?.kind === "images" ? `已随请求发送 ${evidence.imageCount} 张原始题图`
-  //   : evidence?.kind === "structured" ? "已发送题库结构化图表数据"
-  //   : evidence?.reason === "text_model" ? "当前模型未启用题图输入，题库也无完整结构化数据"
-  //   : evidence?.reason === "image_missing" || evidence?.reason === "image_unavailable" ? "题图不全或无法读取，题库也无完整结构化数据"
-  //   : "未提供可靠图表证据";
-  // 2026-12-11：只有证据缺失并影响估分时才需要说明原因。
-  const missingEvidence = evidence?.kind !== "none" ? ""
-    : evidence.reason === "text_model" ? "当前模型未启用题图输入。"
-    : evidence.reason === "image_missing" || evidence.reason === "image_unavailable" ? "题图不全或无法读取。"
-    : "缺少可靠的图表证据。";
-
   return <section className="writing-analysis">
     <div className="writing-analysis-heading">
       <h3>AI 分析</h3>
@@ -146,27 +132,18 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
       {/* {grading && <p className="muted" role="status">正在把题目、作文和评分标准发给模型，请稍候…</p>} */}
       {/* 2026-12-11：按钮已显示批改进度，只有按钮不可见时才显示简短进度。 */}
       {grading && !viewing && <p className="muted" role="status">正在分析…</p>}
-      {/* 2026-12-10：图表证据与异常状态在报告顶部可见，原始 Markdown 仍在原位置。 */}
-      {validation && <>
-        {/* <p className="muted">Task 1 V2 · {evidenceText}。{validation.scores.TA === null && " TA 和总分无法可靠评估。"}</p> */}
-        {/* 2026-12-11：成功发送题图无需提示，仅提醒无法可靠评估的情况。 */}
-        {validation.scores.TA === null && <p className="notice" role="status">{missingEvidence}TA 和总分无法可靠评估。</p>}
-        {validation.scoreCorrected && <p className="notice" role="status">模型回复中的分数有出入，已按分项评分复算并更新报告。</p>}
-        {validation.invalidQuotes > 0 && <p className="notice danger" role="status">
-          {validation.invalidQuotes} 条原文引用未通过校验，已排除出错词收录。
-          {validation.invalidDimensions.length > 0 && ` ${validation.invalidDimensions.join("、")} 的评分依据存在异常，相关分数不计入学习诊断。`}
-        </p>}
-      </>}
       {/* {analysis ? <NoteMarkdown content={analysis.content} /> */}
       {/* 2026-12-03：分析正文选区保留其实际关联的提交。 */}
       {/* 2026-12-03：解析范围按提交定位，重开面板后只恢复仍能匹配原文的高亮。 */}
       {/* {analysis ? <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
         data-writing-highlight={`analysis:${analysis.submissionId}`}><NoteMarkdown content={analysis.content} /></div> */}
       {/* 2026-12-11：分析报告各节默认收起，收到新报告时重置展开状态。 */}
-      {analysis ? <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
+      {/* {analysis ? <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
         data-writing-highlight={`analysis:${analysis.submissionId}`}>
         <NoteMarkdown key={`${analysis.submissionId}:${analysis.createdAt}`} content={analysis.content} foldSections />
-      </div>
+      </div> */}
+      {/* 2026-12-16：作答页保留原有分节折叠，范文页单独使用报告正文。 */}
+      {analysis ? <WritingAnalysisReport analysis={analysis} foldSections />
         // : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p>
         // : !grading && !error && viewing && <p className="muted" role="status">还没有分析结果。</p>}
         // 2026-12-11：空报告由「开始分析」按钮提示，保留读取中的状态反馈。
@@ -182,4 +159,42 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
       </details> : null} */}
     </>}
   </section>;
+}
+
+// 2026-12-16：作答和范文共享只读报告及校验提示，只有作答页按章节折叠。
+export function WritingAnalysisReport({ analysis, foldSections = false }: {
+  analysis: WritingAnalysis;
+  foldSections?: boolean;
+}) {
+  // 2026-12-10：说明当前报告所用证据及其校验结果。
+  const validation = analysis?.task1V2;
+  const evidence = validation?.evidence;
+  // const evidenceText = evidence?.kind === "images" ? `已随请求发送 ${evidence.imageCount} 张原始题图`
+  //   : evidence?.kind === "structured" ? "已发送题库结构化图表数据"
+  //   : evidence?.reason === "text_model" ? "当前模型未启用题图输入，题库也无完整结构化数据"
+  //   : evidence?.reason === "image_missing" || evidence?.reason === "image_unavailable" ? "题图不全或无法读取，题库也无完整结构化数据"
+  //   : "未提供可靠图表证据";
+  // 2026-12-11：只有证据缺失并影响估分时才需要说明原因。
+  const missingEvidence = evidence?.kind !== "none" ? ""
+    : evidence.reason === "text_model" ? "当前模型未启用题图输入。"
+    : evidence.reason === "image_missing" || evidence.reason === "image_unavailable" ? "题图不全或无法读取。"
+    : "缺少可靠的图表证据。";
+
+  return <>
+    {/* 2026-12-10：图表证据与异常状态在报告顶部可见，原始 Markdown 仍在原位置。 */}
+    {validation && <>
+      {/* <p className="muted">Task 1 V2 · {evidenceText}。{validation.scores.TA === null && " TA 和总分无法可靠评估。"}</p> */}
+      {/* 2026-12-11：成功发送题图无需提示，仅提醒无法可靠评估的情况。 */}
+      {validation.scores.TA === null && <p className="notice" role="status">{missingEvidence}TA 和总分无法可靠评估。</p>}
+      {validation.scoreCorrected && <p className="notice" role="status">模型回复中的分数有出入，已按分项评分复算并更新报告。</p>}
+      {validation.invalidQuotes > 0 && <p className="notice danger" role="status">
+        {validation.invalidQuotes} 条原文引用未通过校验，已排除出错词收录。
+        {validation.invalidDimensions.length > 0 && ` ${validation.invalidDimensions.join("、")} 的评分依据存在异常，相关分数不计入学习诊断。`}
+      </p>}
+    </>}
+    <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
+      data-writing-highlight={`analysis:${analysis.submissionId}`}>
+      <NoteMarkdown key={`${analysis.submissionId}:${analysis.createdAt}`} content={analysis.content} foldSections={foldSections} />
+    </div>
+  </>;
 }

@@ -8,7 +8,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 // 2026-12-10：写作工具栏加入做题笔记入口。
 // import { ArrowLeft, Clock3, NotebookPen, Sparkles } from "lucide-react";
 // 2026-12-12：笔记图标由共用的侧栏笔记按钮提供。
-import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
+// import { ArrowLeft, Clock3, Sparkles } from "lucide-react";
+// 2026-12-17：侧栏新增题目讲解和范文分析入口，写作页不再打开做题笔记。
+import { ArrowLeft, BookOpen, Clock3, FileText, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 // import { Link } from "react-router-dom";
@@ -19,6 +21,10 @@ import { Link } from "react-router-dom";
 import { localImageRefs, parent, safeRelative } from "../domain/bankSource";
 import { dateText } from "../domain/records";
 // 2027-01-11：旧格式作答按原题号和已核验的文件别名关联。
+// import { sameWritingSource, writingQuestionKey, writingWordCount } from "../domain/writing";
+// 2026-12-16：小作文范文按正文匹配同题批改。
+// import { sameWritingSource, writingExampleAnalyses, writingQuestionKey, writingWordCount } from "../domain/writing";
+// 2026-12-17：讲解与范文分析改为题源字段，不再从提交批改记录匹配范文讲解。
 import { sameWritingSource, writingQuestionKey, writingWordCount } from "../domain/writing";
 // 2026-12-10：作文暂存与交卷接入应用关闭前的写入等待。
 import { registerWorkspaceWriter, trackWorkspaceWrite } from "../services/workspaceWrites";
@@ -30,11 +36,16 @@ import { useFolderMedia } from "../services/folderBanks";
 // import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingSubmissionsKey } from "../services/writingBank";
 // 2026-12-10：作文提交事务完成后同步更新草稿缓存。
 import { useWritingAnalyses, useWritingDrafts, useWritingSubmissions, writingDraftsKey, writingSubmissionsKey } from "../services/writingBank";
-import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
+// import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
+// 2026-12-16：范文只展示报告正文，批改操作仍由作答页提供。
+// import { WritingAnalysisPanel, WritingAnalysisReport } from "./WritingAnalysisPanel";
 // 2026-12-10：右栏笔记直接编辑备忘录中的文件。
 // import { useNoteEditor, NoteEditorPanel, NotePicker } from "./notes/NoteEditor";
 // 2026-12-12：写作沿用听力和口语的侧栏笔记按钮。
-import { useNoteEditor, NoteEditorPanel, NotePicker, PracticeNoteButton } from "./notes/NoteEditor";
+// import { useNoteEditor, NoteEditorPanel, NotePicker, PracticeNoteButton } from "./notes/NoteEditor";
+// 2026-12-17：题目讲解可编辑保存，范文分析以内置资料在侧栏只读展示；沿用原有右侧文档布局。
+import { WritingAnalysisPanel } from "./WritingAnalysisPanel";
+import { WritingExampleAnalysisPanel, WritingExplanationPanel } from "./WritingExplanation";
 // 2026-12-03：写作选区直接进入打字练习收录。
 import { readTypingSelection, TypingCaptureDialog } from "./TypingCapture";
 // 2026-12-03：题面、范文和批改正文支持持久化高亮。
@@ -105,7 +116,9 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
   const drafts = useWritingDrafts();
   // const questionSubmissions = useMemo(() => (submissions.data ?? [])
   // 2026-12-11：作答与批改只在题目页面读取最新提交。
-  const latest = useMemo(() => (submissions.data ?? [])
+  // const latest = useMemo(() => (submissions.data ?? [])
+  // 2026-12-16：保留同一题库的同题提交，重新作答后仍能找到范文对应的报告。
+  const questionSubmissions = useMemo(() => (submissions.data ?? [])
     .map(({ value }) => value)
     // .filter((value) => value.task === question.task && value.questionId === question.id)
     // 2026-12-10：正式提交优先按题库匹配，旧数据可用文件路径和唯一题号回看。
@@ -113,9 +126,13 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
       && (value.bankId ? value.bankId === folderId : uniqueQuestion && (!value.file || sameWritingSource(question.file, value.file))))
     // .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt)),
     // 2026-12-11：保留最近一次提交供作答页查看。
-    .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt))[0],
+    // .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt))[0],
+    // 2026-12-16：最新作答仍排第一，其他提交只用于匹配范文。
+    .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt)),
     // [submissions.data, question.task, question.id]);
     [submissions.data, question.task, question.id, question.file, folderId, uniqueQuestion]);
+  // 2026-12-16：草稿和作答页继续以最近一次提交为准。
+  const latest = questionSubmissions[0];
   const savedDraft = useMemo(() => (drafts.data ?? [])
     .map(({ value }) => value)
     // .filter((value) => value.task === question.task && value.questionId === question.id)
@@ -147,12 +164,16 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
     question={question} folderId={folderId} files={files} mode={mode} back={back} practice={practice} model={model}
     // history={history} initial={initial} submissions={questionSubmissions} submissionsError={submissions.error} />;
     // 2026-12-11：作答会话只接收最近一次提交。
-    initial={initial} latest={latest} submissionsError={submissions.error} />;
+    // initial={initial} latest={latest} submissionsError={submissions.error} />;
+    // 2026-12-16：把按题库筛选过的提交传给范文讲解。
+    initial={initial} submissions={questionSubmissions} submissionsError={submissions.error} />;
 }
 
 // function WritingSession({ question, folderId, files, mode, back, practice, model, history, initial, submissions, submissionsError }: {
 // 2026-12-11：移除会话内的历史列表状态。
-function WritingSession({ question, folderId, files, mode, back, practice, model, initial, latest, submissionsError }: {
+// function WritingSession({ question, folderId, files, mode, back, practice, model, initial, latest, submissionsError }: {
+// 2026-12-16：范文讲解使用同题提交，作答操作仍使用首条记录。
+function WritingSession({ question, folderId, files, mode, back, practice, model, initial, submissions, submissionsError }: {
   question: WritingQuestion;
   folderId: string;
   files: string[];
@@ -166,7 +187,9 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string };
   // submissions: WritingSubmission[];
   // 2026-12-11：会话只使用最新提交。
-  latest?: WritingSubmission;
+  // latest?: WritingSubmission;
+  // 2026-12-16：保留按时间倒序排列的当前题目提交。
+  submissions: readonly WritingSubmission[];
   submissionsError: unknown;
 }) {
   // 2026-12-03：历史页支持定位来源提交，普通进入仍打开最近一次。
@@ -174,6 +197,9 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // const sourceSubmission = submissions.find(({ id }) => id === params.get("submission"))?.id;
   const cache = useQueryClient();
   // const latest = submissions[0];
+  // 2026-12-16：分开处理小作文范文讲解与最近一次作答。
+  const latest = submissions[0];
+  const inlineExplanation = mode === "model" && question.task === "1";
   // 2026-12-03：保存选区快照，弹窗获得焦点后仍能收录原文。
   const [typingSelection, setTypingSelection] = useState<ReturnType<typeof readTypingSelection>>();
   const [captureTyping, setCaptureTyping] = useState(false);
@@ -236,6 +262,11 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // 2026-12-01：AI 分析在右侧展开，默认权重与题面、作答保持均衡。
   // 2026-12-02：这次提交已有批改结果时，进入题目直接展开右侧分析，回看上次作答与分析。
   const analyses = useWritingAnalyses();
+  // 2026-12-16：范文只读现有报告，补做分析后随查询缓存刷新。
+  // 2026-12-17：范文分析改由题源字段维护，旧的提交批改报告匹配停止使用。
+  // const explanations = useMemo(() => inlineExplanation
+  //   ? writingExampleAnalyses(question, submissions, (analyses.data ?? []).map(({ value }) => value))
+  //   : [], [inlineExplanation, question, submissions, analyses.data]);
   // 2026-12-08：历史模式使用正在查看的提交，作答模式读取实时草稿。
   // const [openedSubmissionId, setOpenedSubmissionId] = useState<string>();
   // 2026-12-10：Task 1 历史重批以实际展开的提交为目标。
@@ -247,8 +278,17 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     // 2026-12-10：助手与批改面板共用当前历史提交。
     // const current = mode === "history" ? historySubmission : viewingSubmission ? latest : undefined;
     // 2026-12-11：助手仅关联作答页当前查看的提交。
-    const current = viewingSubmission ? latest : undefined;
-    const currentAnalysis = analyses.data?.find(({ value }) => value.submissionId === current?.id)?.value;
+    // const current = viewingSubmission ? latest : undefined;
+    // const currentAnalysis = analyses.data?.find(({ value }) => value.submissionId === current?.id)?.value;
+    // 2026-12-16：范文页助手只关联当前范文的讲解，避免混入另一次作答。
+    // 2026-12-17：范文讲解并入题源，助手直接读取当前题目的讲解与范文分析。
+    const current = inlineExplanation ? undefined : viewingSubmission ? latest : undefined;
+    const currentAnalysis = inlineExplanation ? undefined
+      : analyses.data?.find(({ value }) => value.submissionId === current?.id)?.value;
+    const contextAnswer = inlineExplanation ? question.examples[0]?.text ?? "" : current?.answer ?? answer;
+    const contextExplanation = inlineExplanation
+      ? [question.explanation, question.examples[0]?.analysis].filter((part): part is string => Boolean(part)).join("\n\n")
+      : currentAnalysis?.content ?? "";
     // 2026-12-10：兼容仅提供富文本的题库，并把页面有图和已提供图表数据区分开。
     const questionText = assistantText(question.prompt.text, 5500)
       || assistantText(readingFragment(question.prompt.html, () => undefined).textContent ?? undefined, 5500);
@@ -269,9 +309,12 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         question: questionText,
         questionImageCount,
         chartData: questionImageCount > 0 ? "页面有题图。本轮已附带题面文字和题型，图像及图表数值未附带。" : undefined,
-        answer: assistantText(current?.answer ?? answer, 10000),
-        wordCount: current?.wordCount ?? writingWordCount(current?.answer ?? answer),
-        analysis: assistantText(currentAnalysis?.content, 5500),
+        // answer: assistantText(current?.answer ?? answer, 10000),
+        // wordCount: current?.wordCount ?? writingWordCount(current?.answer ?? answer),
+        // 2026-12-16：按讲解对应的正文提供词数。
+        answer: assistantText(contextAnswer, 10000),
+        wordCount: current?.wordCount ?? writingWordCount(contextAnswer),
+        analysis: assistantText(contextExplanation, 5500),
         examples: mode === "model" ? question.examples.slice(0, 2).map((example) => ({
           band: example.band, text: assistantText(example.text, 3500),
         })) : undefined,
@@ -282,21 +325,35 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     .some(({ value }) => value.submissionId === latest.id), [analyses.data, latest]);
   // const [analysisOpen, setAnalysisOpen] = useState(analyzed && viewingSubmission);
   // 2026-12-10：笔记和分析共用原来的右栏及拖拽宽度，切换时保留编辑和分析状态。
-  const initiallyOpen = analyzed && viewingSubmission;
-  const [rightPane, setRightPane] = useState<"analysis" | "note" | null>(initiallyOpen ? "analysis" : null);
+  // const initiallyOpen = analyzed && viewingSubmission;
+  // const [rightPane, setRightPane] = useState<"analysis" | "note" | null>(initiallyOpen ? "analysis" : null);
+  // 2026-12-16：小作文范文页隐藏批改栏，保留笔记和返回作答页时的侧栏选择。
+  // 2026-12-17：右侧承载 AI 分析、题目讲解和范文分析，旧做题笔记状态停止使用。
+  const initiallyOpen = !inlineExplanation && analyzed && viewingSubmission;
+  const [selectedPane, setRightPane] = useState<"analysis" | "explanation" | "exampleAnalysis" | null>(initiallyOpen ? "analysis" : null);
+  const rightPane = inlineExplanation && selectedPane === "analysis" ? null : selectedPane;
   const [analysisMounted, setAnalysisMounted] = useState(initiallyOpen);
   const analysisOpen = rightPane === "analysis";
-  const [notePickerOpen, setNotePickerOpen] = useState(false);
-  const noteEditor = useNoteEditor();
-  const openedAnalysis = useRef(analyzed && viewingSubmission);
+  const documentPaneOpen = rightPane === "explanation" || rightPane === "exampleAnalysis";
+  // 2026-12-17：首次打开题目讲解后保留编辑草稿，切换 AI 分析时不卸载。
+  const [explanationMounted, setExplanationMounted] = useState(false);
+  // const [notePickerOpen, setNotePickerOpen] = useState(false);
+  // const noteEditor = useNoteEditor();
+  // const openedAnalysis = useRef(analyzed && viewingSubmission);
+  // 2026-12-16：从范文首次进入作答时，按原规则展开已完成的批改。
+  const openedAnalysis = useRef(initiallyOpen);
   useEffect(() => {
-    if (!analyzed || !viewingSubmission || openedAnalysis.current) return;
+    // if (!analyzed || !viewingSubmission || openedAnalysis.current) return;
+    // 2026-12-16：小作文讲解只在范文底部显示。
+    if (inlineExplanation || !analyzed || !viewingSubmission || openedAnalysis.current) return;
     openedAnalysis.current = true;
     // setAnalysisOpen(true);
     // 2026-12-10：已有报告仍会自动展开，用户选择笔记后保留其面板选择。
     setAnalysisMounted(true);
     setRightPane("analysis");
-  }, [analyzed, viewingSubmission]);
+  // }, [analyzed, viewingSubmission]);
+  // 2026-12-16：切换到作答页时重新判断是否展开分析。
+  }, [inlineExplanation, analyzed, viewingSubmission]);
   const paneId = useId();
   // const [weights, setWeights] = useState<Record<WritingPane, number>>({ question: 4, answer: 5, analysis: 4 });
   // 2026-12-09：桌面并排时给作答和范文栏更多空间。
@@ -446,7 +503,9 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       <div className="writing-heading-main">
         {/* <Link className="back-link" to={back}><ArrowLeft size={16} aria-hidden="true" />返回写作题库</Link> */}
         {/* 2026-12-10：从作答页返回前保护未保存的笔记。 */}
-        <Link className="back-link" to={back} onClick={(event) => { if (!noteEditor.canSwitch()) event.preventDefault(); }}>
+        {/* 2026-12-17：写作页移除笔记交互，题目讲解采用显式保存。 */}
+        {/* <Link className="back-link" to={back} onClick={(event) => { if (!noteEditor.canSwitch()) event.preventDefault(); }}> */}
+        <Link className="back-link" to={back}>
           <ArrowLeft size={16} aria-hidden="true" />返回写作题库
         </Link>
         <h2>{question.title}</h2>
@@ -473,6 +532,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         {/* 2026-12-10：两个右栏入口在工具区内相邻，窄窗口也作为一组换行。 */}
         {/* <div className="writing-side-pane-actions"> */}
         {/* 2026-12-12：用听力同款边框统一分组笔记和 AI 分析。 */}
+        {/* 2026-12-17：做题笔记入口改为题源内的题目讲解。 */}
         <div className="practice-pane-actions" role="group" aria-label="侧栏面板">
           <span className="practice-pane-label" aria-hidden="true">侧栏</span>
           {/* 2026-12-10：笔记按钮弹出选择窗口，选中或新建后在右栏打开。 */}
@@ -491,15 +551,31 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             <NotebookPen size={16} aria-hidden="true" />笔记
           </button> */}
           {/* 2026-12-12：笔记仍通过原有选择器打开，收起后保留当前草稿。 */}
-          <PracticeNoteButton open={rightPane === "note"} paneId={`${paneId}-analysis`} saving={noteEditor.save.isPending}
+          {/* 2026-12-17：题目讲解直接展开当前题目的文档，不再弹出备忘录选择器。 */}
+          {/* <PracticeNoteButton open={rightPane === "note"} paneId={`${paneId}-analysis`} saving={noteEditor.save.isPending}
             onToggle={() => {
               if (rightPane === "note") setRightPane(null);
               else setNotePickerOpen(true);
-            }} />
+            }} /> */}
+          <button type="button" className="button secondary practice-pane-toggle" aria-expanded={rightPane === "explanation"}
+            aria-controls={rightPane === "explanation" ? `${paneId}-side` : undefined}
+            disabled={!desktopAvailable()} onClick={() => {
+              setExplanationMounted(true);
+              setRightPane((pane) => pane === "explanation" ? null : "explanation");
+            }}>
+            <BookOpen size={16} aria-hidden="true" />题目讲解
+          </button>
+          {/* 2026-12-17：范文分析从范文底部移到侧栏，和内联文档一样按需展开。 */}
+          <button type="button" className="button secondary practice-pane-toggle" aria-expanded={rightPane === "exampleAnalysis"}
+            aria-controls={rightPane === "exampleAnalysis" ? `${paneId}-side` : undefined}
+            onClick={() => setRightPane((pane) => pane === "exampleAnalysis" ? null : "exampleAnalysis")}>
+            <FileText size={16} aria-hidden="true" />范文分析
+          </button>
           {/* 2026-12-01：AI 分析入口固定在标题行，位于计时操作右侧。 */}
           {/* <button type="button" className="button secondary" aria-expanded={analysisOpen} */}
-          <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
-            aria-controls={analysisOpen ? `${paneId}-analysis` : undefined}
+          {/* 2026-12-16：范文页只读讲解，开始分析和重新分析留在作答页。 */}
+          {!inlineExplanation && <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
+            aria-controls={analysisOpen ? `${paneId}-side` : undefined}
             // onClick={() => setAnalysisOpen((open) => !open)}>
             // 2026-12-10：点击 AI 分析可从笔记切回，已发出的批改继续执行。
             onClick={() => {
@@ -508,7 +584,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
               setRightPane((pane) => pane === "analysis" ? null : "analysis");
             }}>
             <Sparkles size={16} aria-hidden="true" />AI 分析
-          </button>
+          </button>}
         </div>
       </div>
     </div>
@@ -521,6 +597,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     <div className="writing-paper" ref={layout}
       // data-analysis-open={analysisOpen || undefined}
       // 2026-12-10：笔记和分析共用原右栏的窄窗口布局。
+      // 2026-12-17：题目讲解和 AI 分析继续共用该右栏。
       data-analysis-open={rightPane !== null || undefined}
       onMouseUp={(event) => { if (desktopAvailable()) setTypingSelection(readTypingSelection(event.currentTarget, event.target)); }}
       onKeyUp={(event) => {
@@ -549,6 +626,15 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             {/* <WritingText {...example} urls={media.urls} /> */}
             {/* 2026-12-03：每篇范文单独定位，避免跨范文收录。 */}
             <div data-writing-highlight={`example:${index}`}><WritingText {...example} urls={media.urls} /></div>
+            {/* 2026-12-16：已有分析在对应范文下方合并为一个默认收起的讲解块。 */}
+            {/* 2026-12-17：范文分析改由侧栏只读展示，范文正文下方不再重复放置折叠块。 */}
+            {/* {explanations[index] && <details className="writing-analysis-section writing-example-explanation" lang="zh-CN"
+              key={explanations[index].submissionId}>
+              <summary><h3>范文讲解</h3></summary>
+              <div className="writing-analysis-section-body writing-analysis">
+                <WritingAnalysisReport analysis={explanations[index]} />
+              </div>
+            </details>} */}
           </article>)}
         </div> : <p className="muted" role="status">暂无范文。</p>
           // : mode === "history" ? <div className="writing-history">
@@ -604,34 +690,42 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         </aside>
       </>} */}
       {/* 2026-12-10：保持同一侧栏和分隔条，笔记与 AI 报告按当前选择切换。 */}
+      {/* 2026-12-17：同一侧栏继续承载 AI 分析、题目讲解和范文分析。 */}
       {rightPane && splitter("answer", "analysis")}
       {/* <aside id={`${paneId}-analysis`} className="paper-column writing-analysis-pane" hidden={!rightPane} ...> */}
       {/* 2026-12-14：作文笔记复用听力和口语侧栏向正文传递剩余高度的布局。 */}
-      <aside id={`${paneId}-analysis`} className={`paper-column writing-analysis-pane${rightPane === "note" ? " practice-note-pane" : ""}`}
+      <aside id={`${paneId}-side`} className={`paper-column writing-analysis-pane${documentPaneOpen ? " writing-document-pane" : ""}`}
         hidden={!rightPane}
-        aria-label={rightPane === "note" ? "做题笔记" : "AI 分析"} style={{ flexGrow: weights.analysis }}>
+        aria-label={rightPane === "explanation" ? "题目讲解" : rightPane === "exampleAnalysis" ? "范文分析" : "AI 分析"} style={{ flexGrow: weights.analysis }}>
         {analysisMounted && <div hidden={!analysisOpen}>
           <WritingAnalysisPanel question={question} bankId={folderId} files={files} chartSources={content.chartSources}
             // submission={question.task === "1" && mode === "history" ? historySubmission : latest}
             // viewing={question.task === "1" && mode === "history" ? Boolean(historySubmission) : viewingSubmission}
             // historical={question.task === "1" && mode === "history"} active={analysisOpen} />
             // 2026-12-11：批改栏与作答区使用同一次最新提交。
-            submission={latest} viewing={viewingSubmission} active={analysisOpen} />
+            // submission={latest} viewing={viewingSubmission} active={analysisOpen} />
+            // 2026-12-16：保留进行中的批改，隐藏时不重复渲染同一报告的高亮锚点。
+            submission={inlineExplanation ? undefined : latest} viewing={viewingSubmission} active={analysisOpen} />
         </div>}
-        {/* {rightPane === "note" && <NoteEditorPanel editor={noteEditor} />} */}
-        {/* 2026-12-13：写作笔记可关联到当前 Task、题号及题库。 */}
-        {rightPane === "note" && <NoteEditorPanel editor={noteEditor}
-          attempt={{ kind: "writing", task: question.task, questionId: question.id, bankId: folderId }} />}
+        {/* 2026-12-17：保留题目讲解的编辑状态，切换 AI 分析或收起侧栏时不卸载。 */}
+        {explanationMounted && <div className="writing-document-host" hidden={rightPane !== "explanation"}>
+          <WritingExplanationPanel question={question} bankId={folderId} />
+        </div>}
+        {/* 2026-12-17：范文分析为只读内置资料，不保留编辑状态。 */}
+        {rightPane === "exampleAnalysis" && <div className="writing-document-host">
+          <WritingExampleAnalysisPanel question={question} />
+        </div>}
       </aside>
     </div>
     {/* 2026-12-10：打开的是已选目录中的原文件，取消选择时保留当前右栏。 */}
-    {notePickerOpen && <NotePicker selectedId={noteEditor.selected?.id} canSwitch={noteEditor.canSwitch}
+    {/* 2026-12-17：题目讲解直接从当前题源展开，不再使用备忘录笔记选择器。 */}
+    {/* {notePickerOpen && <NotePicker selectedId={noteEditor.selected?.id} canSwitch={noteEditor.canSwitch}
       onClose={() => setNotePickerOpen(false)} onSelect={(entry) => {
         noteEditor.open(entry);
         openedAnalysis.current = true;
         setRightPane("note");
         setNotePickerOpen(false);
-      }} />}
+      }} />} */}
     {/* 2026-12-03：独立弹窗维护收录内容。 */}
     {captureTyping && typingSelection && <TypingCaptureDialog selection={typingSelection} question={question} bankId={folderId}
       onClose={() => { setCaptureTyping(false); setTypingSelection(undefined); }} />}

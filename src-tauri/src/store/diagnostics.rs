@@ -15,6 +15,8 @@ const OPERATIONS: &[&str] = &[
     "open_reading_draft", "save_reading_draft", "apply_review_feedback",
     "list_bank_folders", "scan_bank_folder",
     "read_bank_text", "read_bank_media", "open_bank_pdf", "preview_workspace_restore", "apply_workspace_restore",
+    // 2026-12-17：只记录写作讲解保存操作和结果，不记录讲解正文。
+    "save_writing_explanation",
     "list_workspace_backups", "create_workspace_backup", "read_workspace_backup", "delete_workspace_backup",
     // 2026-11-21：诊断可记录模型连接操作名和结果，不接收连接配置或密钥。
     "list_ai_models", "save_ai_model", "select_ai_model", "delete_ai_model",

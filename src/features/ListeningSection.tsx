@@ -919,6 +919,9 @@ function ListeningQuestionLayout({ intensive, explanation, ai, score, leading, q
       {score && <span className="listening-toolbar-score" role="status"
         title={`正确 ${score.correct} · 错误 ${score.wrong}${score.blank > 0 ? ` · 未作答 ${score.blank}` : ""}`}>
         答对 <b>{score.points ?? "—"}/{score.possible ?? "—"}</b>
+        {/* 2026-12-16：听力正确率直接使用本机成绩。 */}
+        {score.points != null && score.possible != null && score.possible > 0
+          && ` · 正确率 ${Math.round(score.points / score.possible * 1000) / 10}%`}
       </span>}
       {/* <div className="listening-question-toolbar-actions"> */}
       {/* 2026-12-09：把解析、精听和分析呈现为可独立展开的侧栏操作。 */}
@@ -1259,7 +1262,9 @@ function ListeningResultPage({ row, source, record, back, intensiveRow, assistan
       assistantContext={() => assistantListeningPage(row, source, "回放", player.current?.currentTime,
         savedListeningAnswers(record, source.pairs), record, assistantSource)} assistantReady={assistantReady}
       explanation={explanations} score={listeningOutcome(record)}
-      ai={<ListeningAnalysisPanel record={record} sourceToken={source.sourceToken} embedded />}
+      // ai={<ListeningAnalysisPanel record={record} sourceToken={source.sourceToken} embedded />}
+      // 2026-12-16：按当前 Section 及历史题号核对最近一次提交。
+      ai={<ListeningAnalysisPanel row={row} record={record} sourceToken={source.sourceToken} embedded />}
       leading={<Link className="button secondary" to={back}>返回听力题库</Link>}
       questionAnnotations={questionTarget}>
       {source.exam ? <ListeningQuestionPaper source={source} exam={source.exam} answers={savedListeningAnswers(record, source.pairs)}
@@ -1507,7 +1512,9 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
         player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result, assistantSource)}
       assistantReady={assistantReady}
       explanation={result ? explanations : undefined}
-      ai={result ? <ListeningAnalysisPanel record={result} sourceToken={source.sourceToken} sourceLoading={capturing} embedded /> : undefined}
+      // ai={result ? <ListeningAnalysisPanel record={result} sourceToken={source.sourceToken} sourceLoading={capturing} embedded /> : undefined}
+      // 2026-12-16：按当前 Section 及历史题号核对最近一次提交。
+      ai={result ? <ListeningAnalysisPanel row={row} record={result} sourceToken={source.sourceToken} sourceLoading={capturing} embedded /> : undefined}
       score={result ? listeningOutcome(result) : undefined}
       questionAnnotations={questionTarget}>
       {/* 2026-11-27：交卷后的原题统一回填数据库返回的答案快照。 */}

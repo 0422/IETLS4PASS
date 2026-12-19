@@ -6,9 +6,11 @@ import { splitWritingSpelling, writingSpellingErrors } from "./writingSpelling";
 // 2026-12-10：Task 1 将实际题图证据交给桌面端加载，题源文字仅供标识。
 import { writingChartFiles } from "./writingVisual";
 
-export const WRITING_COACH_PROMPT = "writing-coach.md";
+// export const WRITING_COACH_PROMPT = "writing-coach.md";
+// 2026-12-16：大作文评分与批改请求合并为同一份模板。
+export const WRITING_COACH_PROMPT = "writing-task2.md";
 // const TASK1_SKILL = "IELTS-Writing-Task1-Skill.md";
-const TASK2_SKILL = "IELTS-Writing-Task2-Skill.md";
+// const TASK2_SKILL = "IELTS-Writing-Task2-Skill.md";
 
 function plainText(html: string) {
   return html.replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
@@ -63,7 +65,9 @@ export function writingAnalysisRequest(question: WritingQuestion, submission: Wr
     // 2026-12-01：先给评分 Skill，再给本次题面和作文，请求末尾的出处说明可以补充题图处理方式。
     // promptIds: [writingSkillPrompt(question.task), WRITING_COACH_PROMPT],
     // 2026-12-10：Task 2 继续发送原有的两份提示词。
-    promptIds: [TASK2_SKILL, WRITING_COACH_PROMPT],
+    // promptIds: [TASK2_SKILL, WRITING_COACH_PROMPT],
+    // 2026-12-16：只向模型传递当前任务规则。
+    promptIds: [WRITING_COACH_PROMPT],
     variables: {
       // task: question.task === "1" ? "Task 1" : "Task 2",
       // 2026-12-10：旧文本入口仅适用 Task 2。

@@ -104,7 +104,7 @@
 <!-- 2026-11-21：写作题库使用现有导出结构，并从目录读取后续新增题目。 -->
 ## 写作题库
 
-将题目 JSON 放入 `library/banks/writing/Task 1/` 或 `library/banks/writing/Task 2/` 的分类目录。`meta.task` 填写 `Task 1` 或 `Task 2`，与目录一致。软件从 `meta` 读取题号、来源、题型和话题，用 `prompt.blocks` 或 `prompt.text` 展示题面，通过 `prompt.images` 关联本地图片，用 `modelAnswer` 展示范文。新增题目时保留题图子目录和文件名。
+将题目 JSON 放入 `library/banks/writing/Task 1/` 或 `library/banks/writing/Task 2/` 的分类目录。`meta.task` 填写 `Task 1` 或 `Task 2`，与目录一致。软件从 `meta` 读取题号、来源、题型和话题，用 `prompt.blocks` 或 `prompt.text` 展示题面，通过 `prompt.images` 关联本地图片，用 `modelAnswer` 展示范文。2026-12-17 起，题目可在顶层 `explanation` 保存 Markdown 题目讲解，并可在作答页内编辑写回当前绑定的题源；每篇范文可在 `modelAnswer[]` 条目中用 `analysis` 保存该篇分析，作为题库内置只读资料在侧栏“范文分析”中展示，页面不提供修改入口。讲解保存时只允许修改 `explanation` 字段。新增题目时保留题图子目录和文件名。
 
 作答视图提供计时和实时词数。正式提交写入 `writing-submissions`，保存正文、题目标识、提交时间、用时、词数和题源。再次打开同一题可查看最近一次提交。未提交的正文和累计用时保存在 `writing-drafts`，可在再次打开时继续；AI 批改结果按提交标识保存在 `writing-analyses`。题目页可切换到「历史」查看该题的全部正式提交。
 

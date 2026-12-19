@@ -195,6 +195,8 @@ fn main() {
             store::bank::reconnect_backup_bank,
             store::bank::scan_bank_folder,
             store::bank::read_bank_text,
+            // 2026-12-17：写作题目讲解和范文分析写回已绑定题源。
+            store::bank::save_writing_explanation,
             store::bank::read_bank_media,
             store::bank::open_bank_pdf,
             // 2026-11-23：系统设置管理每种资源的生效位置。
