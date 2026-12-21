@@ -2,6 +2,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 // 2026-12-19：报告只在本机提交阶段参与关窗、备份和切库等待。
 import { trackWorkspaceWrite } from "./workspaceWrites";
+// 2026-12-21：泛听记录按已核验的单曲关联。外部原文以 unknown 进入共享协议校验。
+import type { ExtensiveHistory, ExtensivePosition, ListeningPreferences } from "../domain/extensive/preferences";
 // 2026-11-21：录音经原始二进制 IPC 传递。
 import type { InvokeArgs } from "@tauri-apps/api/core";
 // 2026-11-19：阅读草稿保存包含写者版本，复习记录支持原子提交。
@@ -61,6 +63,8 @@ export type ResourceDirectoryKind = "reading" | "listening" | "speaking" | "writ
   | "listening-audio" | "answer-words-audio";
 export interface ExtensiveListeningPerson {
   name: string;
+  // 2026-12-21：仅提示打开哪个音频。播放位置和局部 ID 由该音频核验后的记录决定。
+  recentAudio?: string | null;
   files: { path: string; kind: "audio" | "video" | "transcript" }[];
   // 2026-12-11：保留人物目录下的完整相对层级，包括空文件夹。
   folders: string[];
@@ -622,6 +626,18 @@ export const desktop = {
   // extensiveListeningPeople: () => call<ExtensiveListeningPerson[]>("list_extensive_listening"),
   // 2026-12-11：卡片管理随目录列表加载，提交时核对用户看到的素材目录。
   extensiveListeningPeople: () => call<ExtensiveListeningCatalog>("list_extensive_listening"),
+  // 2026-12-21：播放器从授权目录打开单曲，原文通过校验后才认领学习进度。
+  loadExtensiveTrack: (token: string, expectedDirectory: string, relative: string, generation: string, force: boolean) =>
+    call<{ transcript: unknown; legacy: string | null; hashMs: number; textMs: number; hashCached: boolean; textCached: boolean }>(
+      "load_extensive_track", { token, expectedDirectory, relative, generation, force }),
+  releaseExtensiveTrack: (token: string) => call<void>("release_extensive_track", { token }),
+  // 2026-12-21：按已核验的临时请求检查原曲和配套文件，刷新时不传任意外部路径。
+  extensiveTrackChanged: (token: string) => call<boolean>("extensive_track_changed", { token }),
+  openExtensiveProgress: (token: string) => call<ExtensiveHistory>("open_extensive_progress", { token }),
+  saveExtensiveProgress: (generation: string, hash: string, expected: string, position: ExtensivePosition) =>
+    call<string>("save_extensive_progress", { generation, hash, expected, position }),
+  extensivePreferences: (generation: string, preferences?: ListeningPreferences) =>
+    call<unknown>("extensive_preferences", { generation, preferences }),
   // 2026-12-20：恢复显示只传递已选人物和列表所属的素材根。
   restoreExtensiveListeningPerson: (name: string, expectedDirectory: string) =>
     call<void>("restore_extensive_listening_person", { name, expectedDirectory }),

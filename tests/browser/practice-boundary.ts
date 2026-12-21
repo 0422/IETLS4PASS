@@ -3,6 +3,8 @@
 import { discoverEntries, legacyHtmlPaper } from "../../src/domain/bankSource";
 import type { FolderCatalog, LocalEntry } from "../../src/domain/bankSource";
 import { questionsPerSection } from "../../src/domain/listening";
+// 2026-12-21：泛听升级回归使用实际题源生成 Section 行，空目录不应虚构可练习条目。
+import { listeningRows } from "../../src/domain/listening";
 import { listeningOrderGroups } from "../../src/domain/listeningCatalog";
 import { scoreListeningExport } from "../../src/domain/listeningExport";
 import { scoreReading } from "../../src/domain/scoring";
@@ -138,8 +140,19 @@ await test("单节多选与配对继续按原规则计分", () => {
   assert(paired.every((item) => item.questionId !== "q52"));
 });
 await test("剑雅 Test 继续作为 Section 目录", () => {
-  const groups = listeningOrderGroups(20, []);
+  // const groups = listeningOrderGroups(20, []);
+  // 2026-12-21：现行目录过滤无题源的节。保留 4 × 4 断言并分别验证空目录及只有一个节的目录。
+  const entries = Array.from({ length: 16 }, (_, i) => {
+    const title = `剑雅20 Test ${Math.floor(i / 4) + 1} Section ${i % 4 + 1}`;
+    return { ...entry, title, examId: `section-${i}`, file: `${title}.html` };
+  });
+  const rows = listeningRows([{ id: "synthetic", value: { title: "Synthetic", catalog: { ...catalog, entries, files: entries.map((e) => e.file) } } }]);
+  assert(listeningOrderGroups(20, []).length === 0);
+  const [partial] = listeningOrderGroups(20, rows.slice(0, 1));
+  assert(partial.items.length === 1 && partial.items[0].row?.section === 1);
+  const groups = listeningOrderGroups(20, rows);
   assert(groups.length === 4 && groups[0].test === 1 && groups.every((group) => group.items.length === 4));
+  assert(groups.every((group) => group.items.every((item, i) => item.row?.section === i + 1 && item.row?.test === group.test)));
 });
 results.append(`总计 ${passed} PASS，${failures} FAIL\n`);
 results.dataset.status = failures ? "failed" : "passed";

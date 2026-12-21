@@ -355,6 +355,10 @@ fn change_directory(app: &AppHandle, kind: &str, custom: Option<PathBuf>) -> Com
     }
     let result = directory_info(app, &transaction, kind)?;
     transaction.commit().map_err(message)?;
+    // 2026-12-21：同一路径重新绑定也要使正在核验的旧任务和两类缓存失效。
+    if kind == super::extensive_listening::KIND {
+        app.state::<super::extensive_listening::transcript::Access>().invalidate();
+    }
     Ok(result)
 }
 

@@ -6,6 +6,8 @@
 - [目录架构规范](architecture/directory-layout.md)
 
 ## design/
+<!-- 2026-12-21：集中维护泛听跨端协议和验收入口。 -->
+- [泛听双语原文、播放与进度](design/extensive-listening.md)
 - `data-contracts.md`：题库字段、样例与校验约定
 - `writing-task1-v2.md`：Task 1 V2 批改设计
 - `9988-answer-words-plan.md`：9988 答案词导入方案
@@ -16,6 +18,7 @@
 - [本地资源](ops/local-resources.md)
 - [构建资源检查](ops/release.md)
 - [桌面验收](ops/desktop-acceptance.md)
+- [泛听专项验收](ops/extensive-listening-acceptance.md)
 
 ## reports/
 - `history/`：历次验收、迁移、审计与构建记录

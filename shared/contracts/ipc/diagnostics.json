@@ -31,6 +31,9 @@
     "list_resource_directories", "choose_resource_directory", "reset_resource_directory",
     "list_extensive_listening", "remove_extensive_listening_person", "list_bank_folders",
     "restore_extensive_listening_person",
+    "load_extensive_track", "release_extensive_track", "open_extensive_progress",
+    "extensive_track_changed",
+    "save_extensive_progress", "extensive_preferences",
     "list_unbound_backup_banks", "reconnect_backup_bank", "scan_bank_folder",
     "read_bank_text", "save_writing_explanation", "read_bank_media",
     "open_bank_pdf"

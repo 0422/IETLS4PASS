@@ -103,6 +103,8 @@ fn main() {
                 eprintln!("无法登记本地题库目录：{error}");
             }
             app.manage(database);
+            // 2026-12-21：按主窗口当前音频管理限量缓存和待确认的核验结果。
+            app.manage(store::extensive_listening::transcript::Access::default());
             // 2026-11-21：独立管理课程笔记文件访问。
             app.manage(store::notes::CourseNotes::default());
             // 2026-11-22：Prompt 文档的编辑和模型读取共享本机文件锁。
@@ -211,6 +213,13 @@ fn main() {
             store::resources::reset_resource_directory,
             // 2026-12-11：前端按人物浏览本机泛听音视频和听力文本。
             store::extensive_listening::list_extensive_listening,
+            // 2026-12-21：核验和协议校验均通过后才关联学习记录。
+            store::extensive_listening::transcript::load_extensive_track,
+            store::extensive_listening::transcript::release_extensive_track,
+            store::extensive_listening::transcript::extensive_track_changed,
+            store::extensive_listening::progress::open_extensive_progress,
+            store::extensive_listening::progress::save_extensive_progress,
+            store::extensive_listening::progress::extensive_preferences,
             // 2026-12-11：人物卡片可新建、隐藏或按确认删除本地素材。
             // store::extensive_listening::add_extensive_listening_person,
             // 2026-12-11：添加人物由素材目录自动发现，卡片管理只保留删除入口。

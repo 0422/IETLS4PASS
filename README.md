@@ -39,6 +39,9 @@ pnpm tauri dev
 
 [本地资源使用说明](docs/ops/local-resources.md) · [题库格式](docs/design/data-contracts.md) · [目录架构规范](docs/architecture/directory-layout.md)
 
+<!-- 2026-12-21：给已有泛听目录添加一份双语原文。 -->
+泛听支持同目录的双语原文。例如把 `BBC.访谈(3).transcript.json` 放在 `BBC.访谈(3).mp3` 旁边，重新打开音频。核验通过后，可切换英中双语、点击短段或逐句循环。详见[添加泛听原文](docs/ops/local-resources.md#添加泛听原文)。
+
 ## 检查与备份
 
 设置页可以导出工作区备份。Markdown 笔记、Prompt 和题库媒体应另外保管。单独更换音频目录时，历史记录仍通过题源关联。

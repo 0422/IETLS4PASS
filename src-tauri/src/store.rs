@@ -904,6 +904,9 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
         "drafts" => return Err("阅读草稿需要通过专用练习接口保存。".into()),
         "settings" if document.id.starts_with(bank::RESTORE_SOURCE_PREFIX) =>
             return Err("题库重连信息需要通过专用接口保存。".into()),
+        // 2026-12-21：防止通用设置写入绕过泛听身份冲突和工作区代次检查。
+        "settings" if document.id.starts_with(extensive_listening::progress::PREFIX) =>
+            return Err("泛听记录需要通过专用接口保存。".into()),
         "vocabulary-edits" if document.value["kind"] != "replace" =>
             return Err("移除词汇需要通过专用接口保存。".into()),
         "settings" | "vocabulary" | "banks" | "listening" | "annotations" | "reading-words"

@@ -21,6 +21,8 @@ serde = { version = "=1.0.229", features = ["derive"] }
 # 2026-11-19：备份 JSON 经前端读写后维持浮点数的往返精度。
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
+# 2026-12-21：复用锁文件中的 ICU 检出规范等价的文件名冲突，不以归一化名称猜测配对。
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 # 2026-11-28：教师任务复用锁定的运行时、时间、ID 和短数字表示。
 # tokio = { version = "=1.54.1", features = ["time"] }
 # 2026-12-08：本机发音服务复用同一个模型并按录音排队。

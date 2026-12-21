@@ -11,6 +11,9 @@ use tauri::{http::{response::Builder, Method, Request, Response, StatusCode}, Ap
 use super::{message, notes, reading, resources, CommandResult, Database};
 
 pub(super) const KIND: &str = "extensive-listening";
+// 2026-12-21：单曲配对与进度共用既有的根目录、卡片锁和工作区，不向协议开放任意 JSON。
+pub mod transcript;
+pub mod progress;
 const TRANSCRIPT_LIMIT: u64 = 2 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 32 * 1024 * 1024;
 const MEDIA_CHUNK: u64 = 8 * 1024 * 1024;
@@ -31,7 +34,9 @@ struct MaterialFile { path: String, kind: FileKind }
 #[serde(rename_all = "camelCase")]
 // struct Person { name: String, files: Vec<MaterialFile>, has_folder: bool }
 // 2026-12-11：同时返回子目录列表，让文件树保留空目录和原有层级。
-struct Person { name: String, files: Vec<MaterialFile>, folders: Vec<String>, has_folder: bool }
+// struct Person { name: String, files: Vec<MaterialFile>, folders: Vec<String>, has_folder: bool }
+// 2026-12-21：仅为仍存在的本目录素材提供上次学习入口。恢复进度时仍要重新核验音频身份。
+struct Person { name: String, files: Vec<MaterialFile>, folders: Vec<String>, has_folder: bool, recent_audio: Option<String> }
 
 // 2026-12-20：隐藏项只返回一级目录名称和可用状态，不扫描隐藏目录中的素材。
 #[derive(Serialize)]
@@ -53,7 +58,9 @@ fn material_type(path: &Path) -> Option<(FileKind, &'static str)> {
         "flac" => Some((Audio, "audio/flac")),
         "mp4" => Some((Video, "video/mp4")),
         "webm" => Some((Video, "video/webm")),
-        "txt" | "md" => Some((Transcript, "text/plain; charset=utf-8")),
+        // "txt" | "md" => Some((Transcript, "text/plain; charset=utf-8")),
+        // 2026-12-21：同主名 SRT 也可按只读纯文本查看，不通过它建立双语身份。
+        "txt" | "md" | "srt" => Some((Transcript, "text/plain; charset=utf-8")),
         _ => None,
     }
 }
@@ -154,7 +161,10 @@ pub async fn list_extensive_listening(app: AppHandle) -> CommandResult<Catalog> 
         // Ok(Catalog { directory: resources::desktop_path(&root), people })
         // 2026-12-20：按原隐藏键匹配实际名称，保留当前缺失的目录供用户核对。
         let mut names = std::collections::BTreeMap::new();
-        let people = if exists { scan_people(&root, &hidden, &mut names)? } else { Vec::new() };
+        // let people = if exists { scan_people(&root, &hidden, &mut names)? } else { Vec::new() };
+        // 2026-12-21：按已保存时间选择每个合集最近的可用音频，列表不打开媒体和原文。
+        let mut people = if exists { scan_people(&root, &hidden, &mut names)? } else { Vec::new() };
+        if !people.is_empty() { progress::select_recent(&*db.lock()?, &root, &mut people)?; }
         let hidden = hidden.into_iter().map(|key| match names.remove(&key) {
             Some(name) => HiddenPerson { name, has_folder: true },
             None => HiddenPerson { name: key, has_folder: false },
@@ -193,7 +203,8 @@ fn scan_people(root: &Path, hidden: &BTreeSet<String>, names: &mut std::collecti
         // people.push(Person { name, files, has_folder: true });
         // 2026-12-11：人物目录内可按类别分层整理素材。
         let (files, folders) = scan_materials(path, &name)?;
-        people.push(Person { name, files, folders, has_folder: true });
+        // people.push(Person { name, files, folders, has_folder: true });
+        people.push(Person { name, files, folders, has_folder: true, recent_audio: None });
     }
     people.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(people)

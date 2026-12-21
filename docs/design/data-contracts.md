@@ -78,6 +78,11 @@
 <!-- 2026-11-21：优先使用新版答案、解析及导出题图映射。 -->
 导出中的 `questions.ok: false` 对应精听资料。对已导出题面，软件用 `questions.raw.data.navList` 和 `contentList` 关联题号和答题控件，按 `questions.images` 查找同一 Test 目录下的相对图片路径。评分优先使用 `answers[].accepted`，缺失时回退至 `rightAnswer` 或旧版答案字段。详解和交卷结果读取 `analysis[].text`。未识别题型可以通过 `questions.questionText` 预览，也可沿用 `ietls4pass-listening-v1` 或 `questions.items` 的结构化题源。
 
+<!-- 2026-12-21：区分听力真题秒数和泛听字幕整数毫秒。 -->
+## 泛听双语原文
+
+外部素材在同目录使用 `<完整主名>.transcript.json`。Schema v1 的整句和短段均用整数毫秒，按左闭右开区间定位。真题 `listening.sentences` 仍沿用上文的秒数。详见[泛听协议与实现](extensive-listening.md)和[共享 Schema](../../shared/contracts/extensive-listening/transcript-v1.json)。
+
 ## 口语题库
 
 <!-- 2026-11-19：记录 Artifex 题源的落盘位置和增量更新方式。 -->

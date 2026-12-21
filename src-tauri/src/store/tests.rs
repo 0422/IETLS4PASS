@@ -96,8 +96,13 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
         .manage(Database(Some(Mutex::new(connection)), Mutex::default()))
         // 2026-12-03：发音 IPC 验收只使用内存库，不连接个人桌面数据库。
         .manage(super::pronunciation::PronunciationAssessmentService::default())
+        // 2026-12-21：泛听偏好和记录使用同一真实分发器、独立内存库及取消凭证。
+        .manage(super::extensive_listening::transcript::Access::default())
         .invoke_handler(tauri::generate_handler![
             super::workspace_generation,
+            super::extensive_listening::progress::extensive_preferences,
+            super::extensive_listening::progress::save_extensive_progress,
+            super::extensive_listening::transcript::release_extensive_track,
             // 2026-12-20：按正式注册的 IPC 名称验证拒绝路径，避免把未注册误当作权限生效。
             super::delete_document, super::delete_records, super::diagnostics::record_diagnostic,
             super::diagnostics::diagnostic_report, super::diagnostics::configure_diagnostics, super::diagnostics::clear_diagnostics,
@@ -605,6 +610,34 @@ fn put(webview: &WebviewWindow<MockRuntime>, collection: &str, id: &str, value: 
     // 2026-12-19：报告提交必须带工作区代次。
     let generation = invoke(webview, "workspace_generation", json!({})).unwrap();
     invoke(webview, "put_document", json!({"generation": generation, "document": doc(collection,id,value)}))
+}
+
+// 2026-12-21：验证泛听命令确已分发，备份可恢复，旧工作区和通用设置不能改写受保护数据。
+#[test]
+fn extensive_listening_ipc_settings_and_restore_keep_generation_boundaries() {
+    let (_app, w) = workspace();
+    let g = invoke(&w, "workspace_generation", json!({})).unwrap();
+    let prefs = json!({"rate":0.75, "display":"both", "mode":"advance", "pause":0.5});
+    let read = |generation: &Value| invoke(&w, "extensive_preferences", json!({"generation":generation}));
+    assert!(read(&g).unwrap().is_null());
+    invoke(&w, "extensive_preferences", json!({"generation":g,"preferences":prefs})).unwrap();
+    assert_eq!(read(&g).unwrap(), prefs);
+    let name = "extensive-v1:preferences";
+    assert!(put(&w, "settings", name, json!({})).unwrap_err().as_str().unwrap().contains("专用"));
+    assert!(invoke(&w, "delete_document", json!({"category":"settings","id":name})).is_err());
+    let hash = "b".repeat(64);
+    let save = invoke(&w, "save_extensive_progress", json!({"generation":g,"hash":hash,"expected":"stale",
+        "position":{"timeMs":321,"listenedMs":1,"updatedAt":1,"completed":false}}));
+    assert!(save.unwrap_err().as_str().unwrap().contains("已变化"));
+    assert!(invoke(&w, "release_extensive_track", json!({"token":"untrusted"})).is_err());
+    invoke(&w, "release_extensive_track", json!({"token":uuid::Uuid::new_v4().to_string()})).unwrap();
+    let backup = invoke(&w, "export_workspace", json!({})).unwrap();
+    invoke(&w, "extensive_preferences", json!({"generation":g,"preferences":{"rate":2}})).unwrap();
+    restore(&w, &backup, "replace");
+    let next = invoke(&w, "workspace_generation", json!({})).unwrap();
+    assert_ne!(g, next);
+    assert!(read(&g).is_err());
+    assert_eq!(read(&next).unwrap(), prefs);
 }
 
 // 2026-12-20：逐条通过模拟 IPC 验证操作策略、兼容事件、分类白名单和本地日志偏好。
