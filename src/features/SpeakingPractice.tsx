@@ -1,9 +1,14 @@
+// 2026-12-19：本次请求、报告版本与保存操作绑定到当前学习工作区。
 // 2027-01-11?????????????????????
+import { useWorkspace } from "../components/WorkspaceGuard";
 // 2026-11-21：口语真题详情按分 Part 的阶段、轮数和时间运行语音问答。
 // 2026-11-21：考官音色偏好沿用工作区设置存储。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-11-21：语音气泡负责播放图标，练习页保留麦克风图标。
 import { Mic } from "lucide-react";
+// 2026-12-19：待发送录音仅留在当前练习，切换或关闭前需要用户明确放弃。
+import { useWorkspaceDraft, useWorkspaceLeave } from "../components/WorkspaceGuard";
+import { trackWorkspaceWrite } from "../services/workspaceWrites";
 // import { useEffect, useRef, useState } from "react";
 // 2026-12-09：为分析开关与实际侧栏建立关联。
 import { useEffect, useId, useRef, useState } from "react";
@@ -20,12 +25,18 @@ import {
   speakingDeadline, speakingElapsed, speakingLimits, speakingMode, speakingRoundCount, speakingRoundLimit,
   speakingTimeLimit, startSpeakingSession,
 } from "../domain/speakingPractice";
-import type { SpeakingMessage, SpeakingMode, SpeakingSession } from "../domain/speakingPractice";
+// 2026-12-20：已确认的会话同时更新成就摘要，避免每次暂停、回答都再读取所有会话。
+import type { SpeakingMessage, SpeakingMode, SpeakingSession, SpeakingSummary } from "../domain/speakingPractice";
 // 2026-11-29：AI 分析结果保存为独立文档，供学习诊断和多次练习对比。
 // import { speakingAnalysisDocument, speakingCoachRequest, speakingProgressRequest } from "../domain/speakingAnalysis";
 // 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
 import { speakingAnalysisDocument, speakingCoachRequest } from "../domain/speakingAnalysis";
+// 2026-12-20：口语报告使用发起时的会话修订号，过期结果只供回看，冲突不重发。
 import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
+// import { speakingReportCurrent } from "../domain/studyDiagnosis";
+// 2026-12-20：当前页附件和单题展示沿用学情的进度与报告状态。
+import { speakingReportStatus } from "../domain/studyDiagnosis";
+import { dateText } from "../domain/records";
 // 2026-12-08：助手读取口语话题、文字作答和同场分析。
 import { assistantText, useAssistantPageContext } from "../services/assistantContext";
 // 2026-11-29：AI 分析的 Markdown 结果在右侧面板中显示。
@@ -108,6 +119,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const notePanelId = useId();
   const enabled = desktopAvailable();
   const cache = useQueryClient();
+  const workspaceId = useWorkspace().generation;
   const records = useQuery({ queryKey: sessionsKey, queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled });
   // 2026-11-29：该话题的历史 AI 分析用于面板回看和多次练习对比。
   const analyses = useQuery({ queryKey: analysesKey, queryFn: () => desktop.documents<SpeakingAnalysis>("speaking-analyses"), enabled });
@@ -193,6 +205,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   const isAnswerPhase = session?.phase === "long-turn" || session?.phase === "questions" || session?.phase === "follow-up";
   // 2026-11-21：即使在作答时间到点后，也允许确认到点前录下的回答。
   const voiceReview = voiceDraft?.sessionId === session?.id ? voiceDraft : undefined;
+  const leave = useWorkspaceLeave();
+  const unsent = voiceDraft ? { label: "口语录音和校对文本尚未发送" } : undefined;
+  useWorkspaceDraft(unsent);
   const canAnswer = Boolean(isAnswerPhase && !replyNeeded && !waitingForMore && !operation
     && (voiceReview || (session?.runningSince != null && remaining > 0)));
 
@@ -337,9 +352,18 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
 
   // 2026-11-21：可选录音附件与本次消息使用同一个保存事务。
   async function persist(value: SpeakingSession, recording?: string) {
-    const saved = await desktop.saveSpeakingSession({ ...value, updatedAt: new Date().toISOString() }, recording);
+    // const saved = await desktop.saveSpeakingSession({ ...value, updatedAt: new Date().toISOString() }, recording);
+    // 2026-12-19：只等口语会话与已提交录音的实际写入，转写和考官回复不参与等待。
+    // const saved = await trackWorkspaceWrite(desktop.saveSpeakingSession({ ...value, updatedAt: new Date().toISOString() }, recording));
+    const saved = await trackWorkspaceWrite(desktop.saveSpeakingSession(workspaceId, { ...value, updatedAt: new Date().toISOString() }, recording));
     cache.setQueryData<Document<SpeakingSession>[]>(sessionsKey, (prior) => [
       ...(prior ?? []).filter(({ id }) => id !== saved.id), { collection: "speaking-sessions", id: saved.id, value: saved },
+    ]);
+    // 2026-12-20：只向已有总览列表合入本次结果，不能把单条会话当作全部历史。
+    const overviewKey = [...sessionsKey, "overview"];
+    cache.setQueryData<Document<SpeakingSummary>[]>(overviewKey, (prior) => prior && [
+      ...prior.filter(({ id }) => id !== saved.id),
+      { collection: "speaking-sessions", id: saved.id, value: { ...saved, messages: saved.messages.map(({ role }) => ({ role })) } },
     ]);
     if (mounted.current) { setSelectedId(saved.id); setNow(Date.now()); }
     return saved;
@@ -363,7 +387,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     // 2026-11-21：退出话题后保留已保存的回答，下次打开时才继续提问和计时。
     if (!mounted.current || (!force && !awaitingQuestion(value))) return;
     // 2026-11-22：每次考官发问读取最新的系统和口语提示词。
-    const reply = await desktop.generateText(examinerRequest(topic, value));
+    // const reply = await desktop.generateText(examinerRequest(topic, value));
+    const reply = await desktop.generateText(examinerRequest(topic, value), workspaceId);
     if (!mounted.current) return;
     const content = firstQuestion(reply.content);
     // 2026-11-21：等待本地合成与等待文本模型使用同样的暂停计时规则。
@@ -381,7 +406,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   }
 
   // 2026-11-29：点击分析才请求模型，回看练习时不会自动产生额外调用。
-  async function analyse(value: SpeakingSession) {
+  // async function analyse(value: SpeakingSession) {
+  async function analyse(value: SpeakingSession, automatic = false) {
     if (analysing) return;
     setAnalysing(true);
     setAnalysisError("");
@@ -394,14 +420,24 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
 //       const reply = await desktop.generateText(speakingCoachRequest(topic, value, previous));
 //       if (!mounted.current) return;
 // 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
-      const reply = await desktop.generateText(speakingCoachRequest(topic, value));
+      // const reply = await desktop.generateText(speakingCoachRequest(topic, value));
+      const prior = analyses.data?.find((item) => item.id === value.id)?.value;
+      const requestId = await desktop.beginReport(workspaceId, { kind: "speaking", id: value.id, automatic,
+        sessionRevision: value.revision, topicId: value.topicId,
+        expectedCreatedAt: prior?.createdAt, expectedRequestId: prior?.requestId });
+      const reply = await desktop.generateText(speakingCoachRequest(topic, value), workspaceId);
       if (!reply.content.trim() || reply.finishReason === "length") throw new Error("未收到完整的口语分析，请重试。");
-      const document = speakingAnalysisDocument(topic, value, reply.content, reply.model);
+      // const document = speakingAnalysisDocument(topic, value, reply.content, reply.model);
+      const document = { ...speakingAnalysisDocument(topic, value, reply.content, reply.model), requestId };
       // 2026-11-29：分析结果写入独立文档，学习诊断与练习对比读取同一份数据。
-      await desktop.put("speaking-analyses", document.id, document);
+      // await desktop.put("speaking-analyses", document.id, document);
+      // await desktop.put("speaking-analyses", document.id, document, null, { generation: workspaceId, expectedCreatedAt: analyses.data?.find((item) => item.id === document.id)?.value.createdAt });
+      await desktop.put("speaking-analyses", document.id, document, null, { generation: workspaceId, expectedCreatedAt: prior?.createdAt });
       await cache.invalidateQueries({ queryKey: analysesKey });
     } catch (reason) {
       if (mounted.current) setAnalysisError(errorText(reason));
+      void cache.invalidateQueries({ queryKey: analysesKey });
+      void cache.invalidateQueries({ queryKey: sessionsKey });
     } finally {
       if (mounted.current) setAnalysing(false);
     }
@@ -462,8 +498,11 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   }
 
   // 2026-11-21：重录恢复当前题计时，保留已完成的问答轮次。
-  function discardForRetake() {
+  // function discardForRetake() {
+  // 2026-12-19：重录前也允许回到原录音和校对文本。
+  async function discardForRetake() {
     if (!session || !voiceReview || remaining <= 0) return;
+    if (unsent && !await leave([unsent])) return;
     previewAudio.current?.pause();
     void run("正在准备重录…", async () => {
       await persist({ ...session, runningSince: Date.now() });
@@ -545,6 +584,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
 
   // 2026-11-29：结束练习随时可点，录音未收尾时丢弃本次录音再保存。
   async function endPractice(value: SpeakingSession) {
+    // 2026-12-19：包括转写期间排队的结束请求，不直接丢弃新产生的草稿。
+    if (unsent && !await leave([unsent])) return;
     if (recorder.state !== "idle") recorder.stop(false);
     releaseMicrophone();
     stopVoice();
@@ -586,7 +627,10 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
   }, [operation, session?.revision]);
 
   // 2026-11-29：顶部记录下拉和右侧练习列表共用同一套切换清理。
-  function selectSession(id: string) {
+  // function selectSession(id: string) {
+  // 2026-12-19：返回继续时不释放麦克风、不切换会话、不撤销录音 URL。
+  async function selectSession(id: string) {
+    if (id === session?.id || (unsent && !await leave([unsent]))) return;
     // 2026-11-21：录音连接随练习切换释放。
     // 2026-11-21：切换到其他练习时重置自动连接归属。
     releaseMicrophone();
@@ -613,8 +657,13 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
 // 2026-12-16：只使用当前话题的最近作答，避免旧报告混入本轮分析。
   const savedReport = (analyses.data ?? []).find(({ value }) => value.topicId === speakingTopicId(topic)
     && value.sessionId === session?.id)?.value;
-  const staleAnalysis = Boolean(savedReport && savedReport.messages !== session?.messages.length);
+  // const staleAnalysis = Boolean(savedReport && savedReport.messages !== session?.messages.length);
+  // const staleAnalysis = Boolean(savedReport && (!session || !speakingReportCurrent(session, savedReport)));
+  const feedbackStatus = session && speakingReportStatus(session, savedReport);
+  const staleAnalysis = feedbackStatus?.reportStatus === "报告过期";
   const currentAnalysis = staleAnalysis ? undefined : savedReport;
+  const previousReports = [...(savedReport?.previousVersions ?? [])].reverse();
+  if (staleAnalysis && savedReport) previousReports.unshift(savedReport);
   // 2026-12-08：口语上下文使用已经取得的文字转写和分析。
   useAssistantPageContext("口语", () => ({
     module: "speaking", title: topic.title,
@@ -627,6 +676,7 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
       draft: assistantText(input, 3000),
       analysis: assistantText(currentAnalysis?.content, 5500),
       analysisNeedsRefresh: staleAnalysis,
+      ...feedbackStatus,
     },
   }));
 //   const comparisonSignature = attempts.map(({ createdAt }) => createdAt).join("|");
@@ -641,7 +691,8 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
     setRightPane("analysis");
     // if (!currentAnalysis && canAnalyse && answered && !analysing) void analyse(value);
     // 2026-12-16：批改记录加载失败时避免自动覆盖已有报告。
-    if (!currentAnalysis && !analyses.isLoading && !analyses.error && canAnalyse && answered && !analysing) void analyse(value);
+    // if (!currentAnalysis && !analyses.isLoading && !analyses.error && canAnalyse && answered && !analysing) void analyse(value);
+    if (!savedReport && !analysisError && !analyses.isLoading && !analyses.error && canAnalyse && answered && !analysing) void analyse(value, true);
   }
 
   // 2026-12-12：从右栏当前实际宽度开始调整，窗口缩放后按比例重新排布。
@@ -891,7 +942,9 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
         {/* <p className="muted speaking-detail-hint">针对每一轮我的回答给出分析、改进方向和示例回答，只发送本题问答文本。</p> */}
         {/* 2026-12-16：仅根据当前的问答文本估分。 */}
         <p className="muted speaking-detail-hint">只分析本次问答文本。发音和真实语速无法凭转写判断。</p>
-        {staleAnalysis && <p className="muted">本轮有新内容，请重新分析。</p>}
+        <p className="muted">{feedbackStatus?.sessionStatus} · {feedbackStatus?.reportStatus}</p>
+        {/* {staleAnalysis && <p className="muted">本轮有新内容，请重新分析。</p>} */}
+        {staleAnalysis && <p className="notice">会话已更新，原报告已过期。请主动重新分析。</p>}
         {!canAnalyse && <p className="muted">需要在设置中启用带密钥的文本模型连接。</p>}
         {analysisError && <p className="notice danger" role="alert">{analysisError}</p>}
         {/* 2026-12-16：读取失败时显示原因，不把失败误当作没有报告。 */}
@@ -901,12 +954,18 @@ export function SpeakingPractice({ topic }: { topic: SpeakingTopic }) {
           {/* {staleAnalysis && <p className="muted">这次练习有新内容，可重新分析。</p>} */}
           <div className="speaking-detail-markdown"><NoteMarkdown content={currentAnalysis.content} /></div>
         </>}
+        {previousReports.map((report, index) => <details key={report.requestId ?? index} className="speaking-attempt-previous">
+          <summary>历史分析 · {dateText(report.createdAt)} · {report.messages} 条消息</summary>
+          <div className="speaking-detail-markdown"><NoteMarkdown content={report.content} /></div>
+        </details>)}
         {/* {!currentAnalysis && !analysing && answered && <p className="muted">这次练习还没有分析结果。</p>} */}
         {/* {!analysing && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button" */}
         {/* 2026-12-16：已有新回答时只提示重新分析，避免两个状态重叠。 */}
         {!savedReport && !analysing && !analyses.error && answered && <p className="muted">这次练习还没有分析结果。</p>}
+        {/* {!analysing && !analyses.error && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button"
+          onClick={() => void analyse(session)}>{currentAnalysis ? "重新分析" : "开始分析"}</button>} */}
         {!analysing && !analyses.error && canAnalyse && answered && <button className="button secondary speaking-detail-again" type="button"
-          onClick={() => void analyse(session)}>{currentAnalysis ? "重新分析" : "开始分析"}</button>}
+          onClick={() => void analyse(session)}>{savedReport ? "重新分析" : "开始分析"}</button>}
         {/* 2026-11-29：看完分析后直接进入下一轮同一话题的练习。 */}
         {/* {finished && <p className="muted speaking-detail-hint">看完分析后点顶部「再练一轮」继续同一话题，练完可再次分析并对比。</p>} */}
         {/* 2026-11-29：同一话题的多次练习在这里对照，练完一轮可先参考上一次的分析。 */}

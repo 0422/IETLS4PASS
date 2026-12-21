@@ -4,27 +4,51 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-12-10：题库、总览与诊断共用按来源定位写作题目的索引。
 // 2027-01-11：旧备份中的题源文件路径兼容已核验的分类迁移。
 // 2026-12-17：题目讲解按题源字段保存，范文分析继续作为内置资料读取。
-import { parseWritingQuestion, sameWritingSource, updateWritingExplanationDocument, writingFileTask, writingQuestionKey } from "../domain/writing";
+// 2026-12-19：目录扫描和打开讲解编辑框统一解析题源。
+import { parseWritingQuestion, parseWritingSource, sameWritingSource, updateWritingExplanationDocument,
+  writingFileTask, writingQuestionKey } from "../domain/writing";
 // 2026-11-23：写作作答页和总览订阅同一份已提交作文。
 // 2026-12-01：草稿和 AI 批改分别按题目、提交标识读取。
 import type { WritingAnalysis, WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
 // 2026-12-02：写作诊断的汇总报告按筛选范围读取。
-import type { WritingDiagnosisReport } from "../domain/writingDiagnosis";
+// import type { WritingDiagnosisReport } from "../domain/writingDiagnosis";
+// 2026-12-20：旧写作报告改为诊断页内只读，不再维护专用写入缓存和 Hook。
+
 import { desktop, desktopAvailable, documentsKey, errorText } from "./desktop";
-import { folderRefreshInterval } from "./folderBanks";
+// 2026-12-20：总览共用本次目录读取，诊断和助手主动调用时仍独立获取。
+import { bankFoldersQuery, folderRefreshInterval } from "./folderBanks";
 
 export const writingCatalogKey = ["writing-catalog"] as const;
 export const writingSubmissionsKey = documentsKey("writing-submissions");
 export const writingDraftsKey = documentsKey("writing-drafts");
 export const writingAnalysesKey = documentsKey("writing-analyses");
 // 2026-12-02：写作诊断的汇总报告独立保存，切换筛选时读取对应范围的最新一份。
-export const writingDiagnosesKey = documentsKey("writing-diagnoses");
+// export const writingDiagnosesKey = documentsKey("writing-diagnoses");
 
-// 2026-12-17：读取最新题源，仅修改题目讲解字段，再由桌面端核对差异并保存。
-export async function saveWritingExplanation(bankId: string, file: string, content: string) {
-  const source = await desktop.bankText(bankId, file);
-  const document = updateWritingExplanationDocument(source, content);
-  await desktop.saveWritingExplanation(bankId, file, document);
+
+// export async function saveWritingExplanation(bankId: string, file: string, content: string) {
+//   const source = await desktop.bankText(bankId, file);
+//   const document = updateWritingExplanationDocument(source, content);
+//   await desktop.saveWritingExplanation(bankId, file, document);
+//   return content;
+// }
+// 2026-12-19：编辑时固定原文与 SHA-256，包含 BOM 和换行，讲解直接来自同一份题源。
+export async function openWritingExplanation(bankId: string, question: WritingQuestion) {
+  const source = await desktop.bankText(bankId, question.file);
+  const data = parseWritingSource(source);
+  if (parseWritingQuestion(data, question.file).id !== question.id) {
+    throw new Error("题源中的题号已更改，请返回题库刷新后再编辑。");
+  }
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  const revision = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return { source, revision, content: typeof data.explanation === "string" ? data.explanation : "" };
+}
+
+// 2026-12-19：保存失败或重试都使用本次编辑的版本，只有主动重载才更换基准。
+export async function saveWritingExplanation(bankId: string, file: string,
+  original: Awaited<ReturnType<typeof openWritingExplanation>>, content: string) {
+  const document = updateWritingExplanationDocument(original.source, content);
+  await desktop.saveWritingExplanation(bankId, file, document, original.revision);
   return content;
 }
 
@@ -49,13 +73,14 @@ export function useWritingAnalyses() {
 }
 
 // 2026-12-02：写作诊断读取所有已保存的汇总报告，筛选和版本比较交给页面。
-export function useWritingDiagnoses() {
-  return useQuery({
-    queryKey: writingDiagnosesKey,
-    queryFn: () => desktop.documents<WritingDiagnosisReport>("writing-diagnoses"),
-    enabled: desktopAvailable(),
-  });
-}
+// export function useWritingDiagnoses() {
+// return useQuery({
+// queryKey: writingDiagnosesKey,
+// queryFn: () => desktop.documents<WritingDiagnosisReport>("writing-diagnoses"),
+// enabled: desktopAvailable(),
+// });
+// }
+
 
 interface WritingFolder {
   id: string;
@@ -103,13 +128,16 @@ export function useWritingCatalog(browsing: boolean) {
     refetchInterval: browsing ? folderRefreshInterval : false,
     // queryFn: async (): Promise<WritingFolder[]> => {
     // 2026-12-13：写作页面与助手共用题库解析。
-    queryFn: () => readWritingCatalog(cache.getQueryData<WritingFolder[]>(writingCatalogKey)),
+    // queryFn: () => readWritingCatalog(cache.getQueryData<WritingFolder[]>(writingCatalogKey)),
+    queryFn: () => readWritingCatalog(cache.getQueryData<WritingFolder[]>(writingCatalogKey), cache.fetchQuery(bankFoldersQuery)),
   });
 }
 
 // 2026-12-13：复用现有增量扫描，支持按需读取完整写作题库。
-export async function readWritingCatalog(cached?: WritingFolder[]): Promise<WritingFolder[]> {
-      const folders = (await desktop.bankFolders()).filter((folder) => folder.kind === "writing");
+// export async function readWritingCatalog(cached?: WritingFolder[]): Promise<WritingFolder[]> {
+// const folders = (await desktop.bankFolders()).filter((folder) => folder.kind === "writing");
+export async function readWritingCatalog(cached?: WritingFolder[], directories = desktop.bankFolders()): Promise<WritingFolder[]> {
+      const folders = (await directories).filter((folder) => folder.kind === "writing");
       // const previous = new Map(cache.getQueryData<WritingFolder[]>(writingCatalogKey)?.map((folder) => [folder.id, folder]));
       const previous = new Map(cached?.map((folder) => [folder.id, folder]));
       return Promise.all(folders.map(async ({ id, title }): Promise<WritingFolder> => {
@@ -139,7 +167,9 @@ export async function readWritingCatalog(cached?: WritingFolder[]): Promise<Writ
                 return { question: previousQuestion };
               }
               try {
-                const data: unknown = JSON.parse((await desktop.bankText(id, file)).replace(/^\uFEFF/, ""));
+                // const data: unknown = JSON.parse((await desktop.bankText(id, file)).replace(/^\uFEFF/, ""));
+                // 2026-12-19：识别重复 BOM 并在题库问题中给出具体提示。
+                const data = parseWritingSource(await desktop.bankText(id, file));
                 return { question: parseWritingQuestion(data, file) };
               } catch (reason) {
                 return { problem: `${file} · ${errorText(reason)}` };

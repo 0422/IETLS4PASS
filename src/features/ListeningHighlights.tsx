@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { RefObject } from "react";
 import { useSearchParams } from "react-router-dom";
+// 2026-12-20：听力新增高亮与写作共用原区间判定。
 import type { PassageHighlight } from "../domain/types";
+import { sameHighlightRange } from "../domain/highlights";
 import { listeningMarkReasons, newListeningMark } from "../domain/aiTeacher/listeningMarks";
 import type { MarkContext } from "../domain/aiTeacher/listeningMarks";
 import { desktop, documentsKey, errorText } from "../services/desktop";
@@ -119,8 +121,9 @@ export function ListeningHighlightActions({ targets, label }: {
       selection.learning = newListeningMark({ ...markContext, source }, text);
     }
     window.getSelection()?.removeAllRanges();
-    const added = !highlights.some(({ blockId, start, end, text }) => blockId === selection.blockId
-      && start === selection.start && end === selection.end && text === selection.text);
+    // const added = !highlights.some(({ blockId, start, end, text }) => blockId === selection.blockId
+    // && start === selection.start && end === selection.end && text === selection.text);
+    const added = !highlights.some((mark) => sameHighlightRange(mark, selection));
     if (added) {
       update([...highlights, selection]);
       onCreated?.(selection);

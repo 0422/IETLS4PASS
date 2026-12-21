@@ -1,4 +1,4 @@
-// 2027-01-11?????????????????????
+// 2026-12-19：按当前侧栏分组说明入口，旧链接的去向见下方 Routes。
 // 2026-11-19：建立独立的桌面导航与功能路由，统一处理浏览器预览和页面错误。
 // import { ArrowLeft, AudioLines, BookOpen, BookText, Bot, ChevronLeft, ClipboardCheck, Copy, FileCode2, FileText, FolderOpen, Globe, Headphones, Keyboard, LayoutDashboard, Mic, Minus, Monitor, NotebookPen, Settings2, Square, Target, X } from "lucide-react";
 // 2026-12-08：侧栏以会话图标替换原入乡随俗入口。
@@ -15,7 +15,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 // 2026-11-21：设置默认打开系统子页。
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { Library } from "../features/Library";
+// import { Library } from "../features/Library";
+// 2026-12-20：阅读往返期间保留目录位置，离开阅读模块即释放。
+import { Library, type LibraryPosition } from "../features/Library";
 import { Listening } from "../features/Listening";
 // 2026-11-21：设置子页分别加载系统、日志与 AI 模型。
 import { LogSettings, SystemSettings, ThemeEffect } from "../features/Settings";
@@ -31,7 +33,7 @@ import { WritingPractice } from "../features/WritingPractice";
 // 2026-12-11：泛听首页列出人物，并从同一路由打开素材播放页。
 import { ExtensiveListening } from "../features/ExtensiveListening";
 // 2026-11-29：总览不再提供练习记录视图。
-// 2026-11-29：学习诊断先开放听力；9988 答案词由后续实现计划接入。
+// 2026-12-19：Diagnosis 提供五个学情视图，Training 打开 9988 答案词。
 import { Diagnosis } from "../features/Diagnosis";
 import { Training } from "../features/Training";
 import { Overview } from "../features/StudyOverview";
@@ -54,11 +56,12 @@ import { diagnosticReport, reportDiagnostic } from "../services/diagnostics";
 // 2026-11-23：退出流程和全局提示共用词条删除队列。
 import { vocabularyRemovals } from "../services/vocabularyRemovals";
 // 2026-12-10：关闭窗口前等待各练习编辑器和待落盘写入。
-import { flushWorkspaceWrites } from "../services/workspaceWrites";
+// import { flushWorkspaceWrites } from "../services/workspaceWrites";
+// 2026-12-19：标题栏关闭和 Alt+F4 都经过同一保存与确认流程。
+import { useWorkspaceLeave } from "../components/WorkspaceGuard";
 
 
-// 2026-11-28：四科题库归入真题练习，诊断与提高提供学习诊断和 9988 答案词入口。
-// 2026-12-02：总览独立放在真题练习上方；发音并入诊断与提高。
+// 2026-12-19：总览独立显示，四科题库、AI 分析和专项练习分组导航。
 const navigationGroups = [
   { title: "真题练习", links: [
     { path: "/listening", title: "听力题库", icon: Headphones },
@@ -66,22 +69,22 @@ const navigationGroups = [
     { path: "/speaking", title: "口语题库", icon: Mic },
     { path: "/writing-practice", title: "写作题库", icon: NotebookPen },
   ] },
-  // 2026-12-01：AI 教师分组改为诊断与提高，专项训练更名为 9988 答案词。
+  // 2026-12-19：诊断与提高只显示 AI 分析。
   { title: "诊断与提高", links: [
     { path: "/ai-examiner/diagnosis", title: "AI分析", icon: ClipboardCheck },
   ] },
-  // 2026-12-03：将三个专项入口单列，诊断与提高只保留 AI 分析。
+  // 2026-12-19：答案词、发音、泛听和打字均从专项练习进入。
   { title: "专项练习", links: [
     { path: "/ai-examiner/training", title: "9988答案词", icon: Target },
     { path: "/pronunciation", title: "发音纠正", icon: AudioLines },
     // 2026-12-10：专项练习新增独立的泛听磨耳入口。
     { path: "/extensive-listening", title: "泛听磨耳", icon: Ear },
-    // 2026-12-02：打字练习先放入口，后续用于作文词汇和精听。
+    // 2026-12-19：打字练习使用独立页面。
     { path: "/typing", title: "打字练习", icon: Keyboard },
   ] },
 ];
 
-// 2026-12-02：基石分组取消，词汇移到设置左侧；课程技巧和特色说明改为备忘录、入乡随俗。
+// 2026-12-19：笔记分组保留备忘录和 AI 会话，旧文化入口已停用。
 const utilityGroups = [
   { title: "笔记", links: [
     { path: "/course-notes", title: "备忘录", icon: NotebookPen },
@@ -161,6 +164,7 @@ function WindowControls() {
   // 2026-11-23：正常关闭时用同一个查询客户端完成剩余词条写入。
   const cache = useQueryClient();
   const maximizeLabel = maximized ? "还原窗口" : "最大化";
+  const leave = useWorkspaceLeave();
   useEffect(() => {
     const appWindow = getCurrentWindow();
     let active = true;
@@ -189,14 +193,16 @@ function WindowControls() {
       try {
         // if (await vocabularyRemovals.flush(cache)) await appWindow.destroy();
         // 2026-12-10：先暂存练习草稿，最后关闭主窗口。
-        await flushWorkspaceWrites();
+        // await flushWorkspaceWrites();
+        // 2026-12-19：用户返回或写入失败时不销毁当前页面。
+        if (!await leave()) return;
         if (await vocabularyRemovals.flush(cache)) await appWindow.destroy();
       // } catch {
       } catch (error) {
         reportDiagnostic("window_error");
         // 2026-12-10：暂存失败时让用户选择继续编辑或关闭窗口。
-        const detail = error instanceof Error ? error.message : String(error);
-        if (window.confirm(`有内容未能保存。${detail}\n确定关闭窗口？`)) await appWindow.destroy();
+        // const detail = error instanceof Error ? error.message : String(error);
+        // if (window.confirm(`有内容未能保存。${detail}\n确定关闭窗口？`)) await appWindow.destroy();
       } finally {
         closing = false;
       }
@@ -206,7 +212,7 @@ function WindowControls() {
       active = false;
       void listener.then((unlisten) => unlisten(), () => {});
     };
-  }, [cache]);
+  }, [cache, leave]);
 
   function runWindowAction(action: "minimize" | "toggleMaximize" | "close") {
     void getCurrentWindow()[action]().catch(() => reportDiagnostic("window_error"));
@@ -235,7 +241,7 @@ export function App() {
   // 2026-11-23：离开词汇页后仍能看到保存失败，词条会重新出现在词表中。
   const removalError = useSyncExternalStore(vocabularyRemovals.subscribe, vocabularyRemovals.error);
   const reading = location.pathname.startsWith("/reading/");
-  // 2026-11-19：学习总览的统计、记录列表和记录详情高亮同一个侧栏入口。
+  // 2026-12-19：规范路径以匹配侧栏，旧记录路径由路由重定向到总览。
   const path = location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
   // 2026-11-19：听力列表与答题共享路由，切换 Section 时正文从顶部开始。
   const listeningRoute = path === "/listening" ? new URLSearchParams(location.search) : undefined;
@@ -255,6 +261,10 @@ export function App() {
   // 2026-11-28：旧 Prompt 链接跳转期间也沿用设置返回地址。
   const inSettings = path === "/settings" || path.startsWith("/settings/") || path === "/prompts";
   const lastWorkspacePath = useRef("/");
+  const libraryPosition = useRef<LibraryPosition | null>(null);
+  useEffect(() => {
+    if (!reading && path !== "/library") libraryPosition.current = null;
+  }, [reading, path]);
   useEffect(() => {
     if (!inSettings) lastWorkspacePath.current = `${location.pathname}${location.search}${location.hash}`;
   }, [inSettings, location.pathname, location.search, location.hash]);
@@ -358,7 +368,8 @@ export function App() {
           <Route path="achievements" element={<Navigate to="/?section=achievements" replace />} />
           <Route path="statistics" element={<Navigate to="/?section=achievements" replace />} />
           <Route path="records/*" element={<Navigate to="/" replace />} />
-          <Route path="library" element={<Library />} />
+          {/* <Route path="library" element={<Library />} /> */}
+          <Route path="library" element={<Library position={libraryPosition} />} />
           <Route path="reading/:bankId/:examId" element={<ReadingPractice />} />
           <Route path="listening" element={<Listening />} />
           {/* 2026-11-29：旧版完整报告页已移除，旧链接回到听力题库。 */}
@@ -369,7 +380,7 @@ export function App() {
           <Route path="writing-practice" element={<WritingPractice />} />
           {/* 2026-11-28：原季度口语入口跳转到口语题库的季度新题视图。 */}
           <Route path="speaking-practice" element={<Navigate to={seasonalSpeakingPath} replace />} />
-          {/* 2026-12-01：学习诊断与 9988 答案词并列，9988 页面由后续实现计划接入。 */}
+          {/* 2026-12-19：AI 分析和 9988 答案词分属两个侧栏分组，保留原有地址。 */}
           <Route path="ai-examiner/diagnosis" element={<Diagnosis />} />
           <Route path="ai-examiner/training" element={<Training />} />
           <Route path="ai-examiner/plan" element={<Navigate to="/ai-examiner/diagnosis" replace />} />

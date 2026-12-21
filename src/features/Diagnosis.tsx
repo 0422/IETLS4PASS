@@ -1,5 +1,6 @@
-// 2026-12-16：保留旧场景表格与写作分组入口的代码，五科统一使用汇总报告视图。
-// // 2027-01-11?????????????????????
+// 2026-12-19：本次请求、报告版本与保存操作绑定到当前学习工作区。
+// 2026-12-19：以下注释保留旧场景表格和写作分组入口，当前四科共五个视图，写作分大小作文。
+import { useWorkspace } from "../components/WorkspaceGuard";
 // // 2026-11-29：学习诊断按场景筛选听力分析，并在表格下方生成场景总体分析。
 // import { useEffect, useMemo, useState } from "react";
 // import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -232,48 +233,128 @@
 // }
 
 // 2026-12-16：汇总按视图独立读取和保存，刷新只读本机，切换视图不串用报告。
-import { useState } from "react";
+// 2026-12-20：阅读展示实际可用素材和排除原因，只能从已核验的作答标识跳转。
+import { useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { readingReplayPath } from "../services/banks";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Headphones, Mic, NotebookPen, RefreshCw, Sparkles } from "lucide-react";
-import { diagnosisViews, sourceVersions } from "../domain/studyDiagnosis";
+import { accuracy, diagnosisViews, sourceVersions } from "../domain/studyDiagnosis";
 import type { DiagnosisView, StudySummary } from "../domain/studyDiagnosis";
 import { dateText } from "../domain/records";
 import { desktop, desktopAvailable, errorText } from "../services/desktop";
-import { generateStudySummary, loadDiagnosisSources } from "../services/studyDiagnosis";
+// import { generateStudySummary, loadDiagnosisSources } from "../services/studyDiagnosis";
+// 2026-12-20：汇总进度按工作区和视图保留，切换标签后仍可停止并回看已完成的批次。
+import { generateStudySummary, loadDiagnosisSources, loadReadingDiagnosis, summaryTarget, type SummaryProgress } from "../services/studyDiagnosis";
+import { HistoricalWritingReports } from "./WritingDiagnosis";
 import { NoteMarkdown } from "../components/NoteMarkdown";
 
 const icons = { listening: Headphones, speaking: Mic, reading: BookOpen, task1: NotebookPen, task2: NotebookPen };
 
 export function Diagnosis() {
-  const [view, setView] = useState<DiagnosisView>("listening");
+  // const [view, setView] = useState<DiagnosisView>("listening");
+  const [params, setParams] = useSearchParams();
+  const [view, setView] = useState<DiagnosisView>(params.get("view") === "reading" ? "reading" : "listening");
+  function selectView(id: DiagnosisView) {
+    setView(id);
+    if (id === "reading" || params.has("view")) {
+      const next = new URLSearchParams(params);
+      if (id === "reading") next.set("view", id);
+      else next.delete("view");
+      setParams(next, { replace: true });
+    }
+  }
   return <div className="diagnosis-page study-diagnosis">
     <nav className="diagnosis-tabs" aria-label="AI 分析科目">
       {(Object.keys(diagnosisViews) as DiagnosisView[]).map((id) => {
         const Icon = icons[id];
         return <button key={id} type="button" className={id === view ? "diagnosis-tab active" : "diagnosis-tab"}
-          aria-pressed={id === view} onClick={() => setView(id)}><Icon size={16} aria-hidden="true" />{diagnosisViews[id]}</button>;
+          aria-pressed={id === view} onClick={() => selectView(id)}><Icon size={16} aria-hidden="true" />{diagnosisViews[id]}</button>;
       })}
     </nav>
     <SummaryPanel key={view} view={view} />
   </div>;
 }
 
+// 2026-12-20：只保留阅读视图的筛选和滚动位置，返回时以重新读取的本机状态为准。
+function ReadingMaterials({ items, count, loading }: {
+  items: Awaited<ReturnType<typeof loadReadingDiagnosis>>["reading"]; count: number; loading: boolean;
+}) {
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  const [pending, setPending] = useState(state?.pending === true);
+  const list = useRef<HTMLDivElement>(null);
+  const restore = useRef(state);
+  useLayoutEffect(() => {
+    if (loading || !restore.current || !list.current) return;
+    list.current.scrollTop = restore.current.listTop;
+    const panel = list.current.closest(".study-diagnosis-report");
+    if (panel) panel.scrollTop = restore.current.panelTop;
+    restore.current = null;
+  }, [loading]);
+  const rows = pending ? items.filter((item) => item.status !== "已分析") : items;
+  return <section className="reading-materials" aria-label="阅读诊断素材">
+    <div className="section-heading">
+      <strong>有效素材 {count} / {items.length} 篇 · 已排除 {items.length - count} 篇</strong>
+      <label><input type="checkbox" checked={pending} onChange={(e) => setPending(e.target.checked)} /> 只看待处理</label>
+    </div>
+    <p className="muted">每篇只取最近一次提交。打开作答不会发送 AI 请求。</p>
+    <div className="table-scroll" ref={list}>
+      {!items.length ? <p>尚无阅读作答。<Link to="/library">打开阅读题库</Link></p>
+        : !rows.length ? <p role="status">所有篇目均已分析。</p>
+        : <table>
+          <thead><tr><th>最近作答</th><th>报告状态</th><th>操作</th></tr></thead>
+          <tbody>{rows.map(({ record, status, reason }) => {
+            const path = readingReplayPath(record);
+            return <tr key={record.id}>
+              <td><strong>{record.title}</strong><br /><small>{dateText(record.submittedAt)} · {accuracy(record)}</small></td>
+              <td>{status}{reason && <small className="muted">{reason}</small>}</td>
+              <td>{path ? <button type="button" className="text-button" onClick={() =>
+                navigate(path + "&from=diagnosis&analysis=1", { state: { pending, listTop: list.current?.scrollTop,
+                  panelTop: list.current?.closest(".study-diagnosis-report")?.scrollTop } })}>
+                {status === "已分析" ? "查看报告" : "查看作答"}</button> : "缺少题号"}</td>
+            </tr>;
+          })}</tbody>
+        </table>}
+    </div>
+  </section>;
+}
+
 function SummaryPanel({ view }: { view: DiagnosisView }) {
   const enabled = desktopAvailable();
   const cache = useQueryClient();
+  const workspaceId = useWorkspace().generation;
   const label = diagnosisViews[view];
   const key = ["study-summary", view] as const;
+  const progressKey = ["study-summary-progress", workspaceId, view] as const;
+  const { data: progress } = useQuery<SummaryProgress | null>({ queryKey: progressKey, enabled: false, gcTime: Infinity });
+  const models = useQuery({ queryKey: ["ai-model-connections"], queryFn: desktop.aiModels, enabled, refetchOnMount: "always" });
+  const model = models.data?.find((item) => item.active);
   const saved = useQuery({ queryKey: key, enabled, refetchOnMount: "always",
     queryFn: async () => (await desktop.documents<StudySummary>("study-summaries"))
       .find((item) => item.id === view && item.value.view === view)?.value ?? null });
-  const sources = useQuery({ queryKey: ["diagnosis-sources", view], queryFn: () => loadDiagnosisSources(view),
+  // const sources = useQuery({ queryKey: ["diagnosis-sources", view], queryFn: () => loadDiagnosisSources(view),
+  const sources = useQuery({ queryKey: ["diagnosis-sources", view], queryFn: async () => view === "reading"
+    ? loadReadingDiagnosis() : { sources: await loadDiagnosisSources(view), reading: undefined },
     enabled, refetchOnMount: "always", retry: false });
   const generate = useMutation({ mutationKey: key, mutationFn: async () => {
+    if (!model) throw new Error("请先选择用于汇总的模型。");
+    const target = await summaryTarget(model);
     const result = await sources.refetch({ throwOnError: true });
-    if (!result.data?.length) throw new Error("当前没有可汇总的单题分析。");
-    return generateStudySummary(view, result.data);
+    // if (!result.data?.length) throw new Error("当前没有可汇总的单题分析。");
+    if (!result.data?.sources.length) throw new Error("当前没有可汇总的单题分析。");
+    // return generateStudySummary(view, result.data);
+    // return generateStudySummary(view, result.data, workspaceId, saved.data?.createdAt);
+    // return generateStudySummary(view, result.data, workspaceId, saved.data?.createdAt, target,
+    return generateStudySummary(view, result.data.sources, workspaceId, saved.data?.createdAt, target,
+      (value) => cache.setQueryData(progressKey, value));
   // 2026-12-16：长任务期间如有新提交，完成后立即核对汇总对应的单题版本。
+  // }, onSuccess: (report) => {
+  }, onError: (error) => {
+    cache.setQueryData<SummaryProgress | null>(progressKey, (value) => value && { ...value, problem: errorText(error) });
+    void models.refetch();
   }, onSuccess: (report) => {
+    cache.setQueryData(progressKey, null);
     cache.setQueryData(key, report);
     void cache.invalidateQueries({ queryKey: ["diagnosis-sources", view] });
   } });
@@ -281,15 +362,22 @@ function SummaryPanel({ view }: { view: DiagnosisView }) {
   const loading = sources.isFetching || saved.isFetching;
   const error = generate.error ?? saved.error ?? sources.error;
   const report = saved.data;
-  const count = sources.data?.length ?? 0;
+  // const count = sources.data?.length ?? 0;
+  const count = sources.data?.sources.length ?? 0;
   const changed = report && sources.data && !sources.error
-    && JSON.stringify(report.sources) !== JSON.stringify(sourceVersions(sources.data));
+    // && JSON.stringify(report.sources) !== JSON.stringify(sourceVersions(sources.data));
+    && JSON.stringify(report.sources) !== JSON.stringify(sourceVersions(sources.data.sources));
   return <>
     <div className="study-diagnosis-tools">
       <button type="button" className="button primary" onClick={() => generate.mutate()}
-        disabled={!enabled || !count || busy || loading || Boolean(sources.error)}>
+        disabled={!enabled || !count || !model || models.isFetching || busy || loading || Boolean(sources.error)}>
         <Sparkles size={16} aria-hidden="true" />{busy ? "正在汇总…" : "汇总分析"}
       </button>
+      {busy && progress && progress.completed.length + 1 < progress.total &&
+        <button type="button" className="button secondary" disabled={progress.controller.signal.aborted} onClick={() => {
+          progress.controller.abort();
+          cache.setQueryData(progressKey, { ...progress, problem: "正在等待已发送的这一批返回。" });
+        }}>{progress.controller.signal.aborted ? "已请求停止" : "停止后续批次"}</button>}
       <button type="button" className="button secondary" disabled={!enabled || busy || loading} onClick={() => {
         generate.reset();
         void sources.refetch();
@@ -298,16 +386,46 @@ function SummaryPanel({ view }: { view: DiagnosisView }) {
     </div>
     <section className="card study-diagnosis-report" aria-label={label + "学情诊断报告"} aria-busy={busy || loading}>
       <h2>{label}学情诊断报告</h2>
+      {/* 2026-12-20：展示发送范围与目标，任务中的模型不跟随设置页变化。 */}
+      {enabled && !busy && <p className="muted">{model ? `将发送 ${count} 份单题分析或节选至 ${model.name} · ${model.model}（${model.baseUrl}）`
+        : models.isLoading ? "正在读取模型配置…" : models.error ? errorText(models.error) : "请先在设置中选择模型。"}</p>}
+      {view === "reading" && !sources.error && sources.data?.reading &&
+        <ReadingMaterials items={sources.data.reading} count={count} loading={sources.isFetching} />}
+      {/* 2026-12-20：区分口语有效报告与正式提交，过期报告留在原会话。 */}
+      {/* {view === "speaking" && sources.data && <p className="muted">
+        各话题最近一次有回答的练习中，报告有效 {count} 份（进行中 {sources.data.filter((s) => s.sessionStatus === "进行中").length}
+        {" · "}已完成 {sources.data.filter((s) => s.sessionStatus === "已完成").length}）。过期报告仅在原会话中回看。
+      </p>} */}
+      {view === "speaking" && sources.data && <p className="muted">
+        各话题最近一次有回答的练习中，报告有效 {count} 份（进行中 {sources.data.sources.filter((s) => s.sessionStatus === "进行中").length}
+        {" · "}已完成 {sources.data.sources.filter((s) => s.sessionStatus === "已完成").length}）。过期报告仅在原会话中回看。
+      </p>}
       {!enabled ? <p className="muted">请在桌面应用中查看本机分析。</p> : <>
         {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
-        {busy && <p role="status">正在归纳{label}单题报告，完成后将更新本视图。</p>}
+        {/* {busy && <p role="status">正在归纳{label}单题报告，完成后将更新本视图。</p>} */}
+        {busy && !progress && <p role="status">正在核对模板与素材…</p>}
+        {progress && <div className="summary-progress">
+          <p role="status">{busy && !progress.problem ? progress.completed.length < progress.total
+            ? `正在处理第 ${progress.completed.length + 1} / ${progress.total} 批` : "正在保存汇总报告…"
+            : `已完成 ${progress.completed.length} / ${progress.total} 批`}
+            {" · "}{progress.target.model}（{progress.target.baseUrl}）</p>
+          <progress aria-label="汇总批次" max={progress.total} value={progress.completed.length} />
+          {busy && <p className="muted">停止后不再发送下一批。已发送的请求可能计费。</p>}
+          {progress.problem && !error && <p role="status">{progress.problem}</p>}
+          {progress.completed.length > 0 && <details><summary>查看已完成的批次（本次会话暂存，重新汇总时替换）</summary>
+            {progress.completed.map((content, i) => <details key={i}><summary>第 {i + 1} 批</summary>
+              <NoteMarkdown content={content} /></details>)}
+          </details>}
+        </div>}
         {report ? <>
           <p className="muted">来源素材 {report.count} 份 · {dateText(report.createdAt)}</p>
           {changed && <p className="notice" role="status">素材已变化，当前可用 {count} 份。下方为上次汇总结果。</p>}
           <NoteMarkdown content={report.content} />
         </> : !busy && !error && <p className="muted" role="status">{loading ? "正在读取分析…" : count
           ? `已有 ${count} 份单题分析，点击「汇总分析」生成学情诊断报告。`
+          : view === "reading" ? "暂无可汇总的素材。可先查看上方作答，在本机复习或确认发送分析。"
           : "暂无可汇总的素材。请先在做题页对最近一次提交进行 AI 分析。"}</p>}
+        {(view === "task1" || view === "task2") && <HistoricalWritingReports task={view === "task1" ? "1" : "2"} />}
       </>}
     </section>
   </>;

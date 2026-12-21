@@ -1,0 +1,7 @@
+{
+  "kinds": ["suite", "reading-suite", "reading_suite", "套题"],
+  "idFields": ["id", "recordId", "sessionId", "attemptId"],
+  "childFields": ["children", "suiteEntries", "suiteRecords", "subRecords", "suiteResults", "suiteEntrySummaries"],
+  "wrappers": ["raw", "realData", "metadata", "readingTiming", "pendingResult"],
+  "identityFields": ["kind", "bankId", "examId", "submittedAt"]
+}

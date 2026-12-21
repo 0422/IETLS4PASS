@@ -38,6 +38,8 @@ enum Attempt {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PracticeAttempt {
+    // 2026-12-19：阅读页比较上次作答时也须核验题面版本。
+    reading_source_hash: Option<String>,
     bank_id: String,
     exam_id: String,
     legacy_exam_id: Option<String>,
@@ -125,6 +127,9 @@ fn previous_practice(connection: &Connection, kind: &str, reference: &PracticeAt
         Some(current) => matching.skip_while(|record| record["id"] != current.as_str()).nth(1),
         None => matching.next(),
     };
+    // 2026-12-19：仅阅读限制同题比较，未核验或已换版的旧判分不附加到本轮题文。
+    let previous = previous.filter(|record| kind != "reading" || reference.reading_source_hash.as_deref()
+        .is_some_and(|hash| !hash.is_empty() && record["readingSourceHash"] == hash));
     Ok(previous.map(|record| {
         let details: Vec<_> = record["details"].as_array().into_iter().flatten().take(50).map(|item| json!({
             "questionId": clip(&item["questionId"], 80),
@@ -191,13 +196,38 @@ fn previous_speaking(connection: &Connection, topic: &str, current: Option<&str>
     let Ok(record) = serde_json::from_str::<Value>(&raw) else { return Ok(None); };
     let messages: Vec<_> = record["messages"].as_array().into_iter().flat_map(|items| items.iter().rev().take(16))
         .map(|item| json!({ "role": item["role"], "text": clip(&item["content"], 1400) })).rev().collect();
-    let analysis = connection.query_row(
-        "SELECT json_extract(document_json, '$.content') FROM workspace_documents
-         WHERE collection = 'speaking-analyses' AND json_extract(document_json, '$.sessionId') = ?1 LIMIT 1",
-        [&id], |row| row.get::<_, Option<String>>(0),
-    ).optional()?.flatten();
+    // let analysis = connection.query_row(
+    // "SELECT json_extract(document_json, '$.content') FROM workspace_documents
+    // WHERE collection = 'speaking-analyses' AND json_extract(document_json, '$.sessionId') = ?1 LIMIT 1",
+    // [&id], |row| row.get::<_, Option<String>>(0),
+    // ).optional()?.flatten();
+    // 2026-12-20：读取上次口语报告也核对会话版本，过期时仅提供作答并提示更新。
+    let report = connection.query_row(
+        "SELECT document_json FROM workspace_documents WHERE collection='speaking-analyses' AND id=?1",
+        [&id], |row| row.get::<_,String>(0),
+    ).optional()?.and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let stale = report.as_ref().is_some_and(|value| !crate::store::speaking::analysis_current(&record, value));
+    let analysis = report.as_ref().filter(|_| !stale).and_then(|value| value["content"].as_str());
     Ok(Some(json!({
         "startedAt": record["startedAt"], "elapsedMs": record["elapsedMs"], "messages": messages,
+        "analysisNeedsRefresh": stale,
         "analysis": analysis.map(|text| text.chars().take(5000).collect::<String>()),
     })))
+}
+
+// 2026-12-20：助手仍可读到旧会话的回答，但不能把不匹配的报告带进上下文。
+#[test]
+fn speaking_context_omits_stale_report_text() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../../migrations/001_practice.sql")).unwrap();
+    let session = json!({"id":"s","topicId":"p","phase":"finished","startedAt":"t","revision":2,
+        "messages":[{"role":"user","content":"synthetic answer"}]});
+    db.execute("INSERT INTO workspace_documents VALUES ('speaking-sessions','s',?1)",[session.to_string()]).unwrap();
+    for revision in [1,2] {
+        let report = json!({"sessionId":"s","topicId":"p","sessionRevision":revision,"messages":1,"content":"feedback"});
+        db.execute("INSERT OR REPLACE INTO workspace_documents VALUES ('speaking-analyses','s',?1)",[report.to_string()]).unwrap();
+        let context = previous_speaking(&db,"p",None).unwrap().unwrap();
+        assert_eq!(context["analysisNeedsRefresh"],revision != 2);
+        assert_eq!(context["analysis"].as_str(),(revision == 2).then_some("feedback"));
+    }
 }

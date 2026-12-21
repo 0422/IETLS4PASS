@@ -4,7 +4,9 @@ import { useMemo, useSyncExternalStore } from "react";
 import { listeningVocabularyWords } from "../domain/listeningVocabulary";
 // import { vocabularyEntries, type VocabularyEdit, type VocabularyListId } from "../domain/vocabulary";
 // 2026-12-03：静态词表和动态词表使用同一个有效词条出口。
-import { isStaticVocabularyList, vocabularyEntries, vocabularyListSources, type VocabularyEdit, type VocabularyListId } from "../domain/vocabulary";
+// import { isStaticVocabularyList, vocabularyEntries, vocabularyListSources, type VocabularyEdit, type VocabularyListId } from "../domain/vocabulary";
+// 2026-12-20：沿用原词条 ID 和复习进度，读取时一并归集各篇出处。
+import { isStaticVocabularyList, readingVocabularyWords, vocabularyEntries, vocabularyListSources, type VocabularyEdit, type VocabularyListId } from "../domain/vocabulary";
 // import type { TypingCapture } from "../domain/typing";
 // import { writingVocabularyWords } from "../domain/writingVocabulary";
 // 2026-12-03：写作词表统一从本机来源投影。
@@ -12,7 +14,8 @@ import { useWritingVocabulary } from "./useWritingVocabulary";
 import { readWordList } from "../services/banks";
 import { desktop, desktopAvailable, documentsKey } from "../services/desktop";
 import { vocabularyEditsKey, vocabularyRemovals } from "../services/vocabularyRemovals";
-import type { ReadingWord } from "./reading/ReadingDictionary";
+// 2026-12-20：词表直接使用领域层的阅读词条类型。
+import type { ReadingWord } from "../domain/types";
 import { useListeningVocabulary } from "./useListeningVocabulary";
 
 export const vocabularyListLabels: Record<VocabularyListId, string> = {
@@ -39,7 +42,8 @@ export function useVocabularyEntries(list: VocabularyListId, enabled = true) {
   //   enabled: enabled && desktopAvailable() && source === "writing" });
   // 2026-12-03：按所选写作词表读取对应的高亮或批改数据。
   const writing = useWritingVocabulary(enabled && (list === "writing_words" || list === "writing_errors") ? list : undefined);
-  const readingWords = useMemo(() => [...new Map((reading.data ?? []).map(({ value }) => [value.word, value])).values()], [reading.data]);
+  // const readingWords = useMemo(() => [...new Map((reading.data ?? []).map(({ value }) => [value.word, value])).values()], [reading.data]);
+  const readingWords = useMemo(() => readingVocabularyWords(reading.data ?? []), [reading.data]);
   const listeningWords = useMemo(() => listeningVocabularyWords({ words: listening.words }), [listening.words]);
   // const writingWords = useMemo(() => list === "writing_words" || list === "writing_errors" ?
   //   writingVocabularyWords((captures.data ?? []).map(({ value }) => value), list) : [], [captures.data, list]);

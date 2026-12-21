@@ -27,6 +27,9 @@ export function useAnswerWordProgress() {
     progress,
     loading: index.isLoading || summary.isLoading || attempts.isLoading,
     // summary.json 缺失时只影响分母，四张卡显示 “—”，不当作读取失败。
-    error: index.error || attempts.error,
+    // error: index.error || attempts.error,
+    // 2026-12-20：清单未提供与读取失败分别展示，不影响已保存的练习统计。
+    missing: index.data === null,
+    error: index.error || attempts.error || summary.error,
   };
 }

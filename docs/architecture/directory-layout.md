@@ -11,7 +11,7 @@
 | `src/components/`、`src/hooks/` | 跨页面渲染组件及 React Hook。Markdown 和列表操作在组件层，录音 Hook 在 Hook 层，AudioWorklet 在 `services/audio/` |
 | `src-tauri/` | Rust 实现、SQLite 结构版本、权限、图标和系统默认 Prompt。`gen/` 由工具生成 |
 | `shared/contracts/` | 前端与 Rust 共同维护的协议资源。当前 `ai-teacher/` 有报告 Schema 和题型分类数据。单端代码保留在其实现模块 |
-| `public/` | 可随程序使用的明确静态输入，包括图片、字体、许可证及已列入允许清单的发音示范 |
+| `public/` | 可随程序使用的明确静态输入，包括图片、字体及许可证 |
 | `scripts/build/` | 构建资源允许清单和产物检查 |
 | `scripts/data/`、`scripts/maintenance/` | 题库和词表转换工具、数据库或工作区维护工具 |
 | `scripts/scrapers/` | 按来源的本机资料导入工具和无凭据示例 |

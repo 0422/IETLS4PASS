@@ -33,12 +33,17 @@ import { assistantAppendKey, courseNoteDraftKey, courseNoteKey as noteKey, cours
 // 2026-12-13：新建、移动和重命名使用完整相对路径，并保留侧栏在途的笔记保存。
 import { courseNoteAncestors, courseNoteFolderName, indexCourseNoteTree } from "../../domain/courseNoteTree";
 import { flushNote } from "./NoteEditor";
+// 2026-12-19：独立备忘录维持手动保存，换文档、换页和关闭窗口共用确认。
+import { saveStatus, useWorkspaceDraft, useWorkspaceLeave } from "../../components/WorkspaceGuard";
+import { trackWorkspaceWrite } from "../../services/workspaceWrites";
 // 2026-12-14：备忘录和做题侧栏采用同一套关联标记解析，编辑时只显示正文。
 import { readPracticeNote, replacePracticeNoteBody } from "../../domain/practiceNote";
 
 // const notesKey = ["course-notes"] as const;
 // const noteKey = (id: string) => ["course-note", id] as const;
-type Draft = CourseNote & { id: string };
+// type Draft = CourseNote & { id: string };
+// 2026-12-19：用进入编辑时的原文判断是否有修改。
+type Draft = CourseNote & { id: string; original: string };
 
 // 2026-12-07：创建表单区分新建文件夹、根层文档和子文档。
 // type CreateTarget = { kind: "folder" } | { kind: "note"; folder: string | null };
@@ -323,6 +328,11 @@ export function CourseNotes() {
   const error = folderError || list.error || note.error || mutations.find((mutation) => mutation.error)?.error;
   const busy = mutations.some((mutation) => mutation.isPending);
   const currentDraft = draft?.id === id ? draft : undefined;
+  // 2026-12-19：已发起的写入等待结果，未发起的草稿只在明确要求时保存。
+  const leave = useWorkspaceLeave();
+  const dirty = !!draft && draft.content !== draft.original;
+  const unsaved = dirty && draft ? { label: "备忘录有未保存的修改", save: () => save.mutateAsync(draft) } : undefined;
+  useWorkspaceDraft(save.isPending ? undefined : unsaved);
   // 2026-12-14：保留文件中的关联头，显示、编辑和附带给助手时使用实际正文。
   const markdown = readPracticeNote(currentDraft?.content ?? note.data?.content ?? "");
   // 2026-12-08：按发送时的编辑状态提供已打开文档内容。
@@ -335,8 +345,11 @@ export function CourseNotes() {
     },
   }));
 
-  function discardDraft() {
-    if (currentDraft && currentDraft.content !== note.data?.content && !window.confirm("放弃未保存的编辑？")) return false;
+  // function discardDraft() {
+  //   if (currentDraft && currentDraft.content !== note.data?.content && !window.confirm("放弃未保存的编辑？")) return false;
+  // 2026-12-19：等待面板中明确选择后才改变选中文档。
+  async function discardDraft() {
+    if (busy || (unsaved && !await leave([unsaved]))) return false;
     setDraft(undefined);
     save.reset();
     // setNotice("");
@@ -352,8 +365,10 @@ export function CourseNotes() {
   }
 
   // 2026-12-07：创建文档会打开该文档，创建文件夹时允许继续编辑当前正文。
-  function beginCreate(target: CreateTarget) {
-    if (target.kind === "note" && !discardDraft()) return;
+  // function beginCreate(target: CreateTarget) {
+  //   if (target.kind === "note" && !discardDraft()) return;
+  async function beginCreate(target: CreateTarget) {
+    if (target.kind === "note" && !await discardDraft()) return;
     resetActions();
     setTitle("");
     setCreating(target);
@@ -407,7 +422,7 @@ export function CourseNotes() {
           resetActions();
           move.mutate({ id: entry.id, folder });
         }} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
-        onClick={(event) => {
+        onClick={async (event) => {
           // 2026-12-07：鼠标拖拽结束时不把松手合成的点击当成打开文档。
           if (event.detail > 0 && suppressDragClick.current) {
             suppressDragClick.current = false;
@@ -415,7 +430,8 @@ export function CourseNotes() {
           }
           // if (entry.id !== id && discardDraft()) setSelectedId(entry.id);
           // 2026-12-08：点击文档恢复正文，切换文档时沿用草稿处理。
-          if (entry.id !== id && !discardDraft()) return;
+          // if (entry.id !== id && !discardDraft()) return;
+          if (entry.id !== id && !await discardDraft()) return;
           setSelectedId(entry.id);
           // setShowHistory(false);
         }}><span>{entry.title}</span></button>
@@ -425,6 +441,8 @@ export function CourseNotes() {
         resetActions();
         rename.mutate({ id: entry.id, title: next });
       }} onDelete={() => {
+        // 2026-12-19：正在编辑的文档不允许从菜单直接删除。
+        if (draft?.id === entry.id) { setFolderError("请先保存或取消当前编辑，再删除文档。"); return; }
         if (!window.confirm(`删除文档「${entry.title}」及其 Markdown 文件？`)) return;
         resetActions();
         remove.mutate(entry.id);
@@ -605,17 +623,25 @@ export function CourseNotes() {
           <header className="section-heading">
             <h2>{selected.title}</h2>
             <div className="table-actions">
+              {/* 2026-12-19：手动保存后编辑器会关闭，在原操作区显示本篇的保存结果。 */}
+              {!currentDraft && save.isSuccess && save.variables.id === id && <span className="muted" role="status">已保存</span>}
               {currentDraft ? <>
+                <span className="muted" role="status">{saveStatus(dirty, save.isPending, save.isError)}</span>
                 <button className="button secondary" type="button" disabled={busy} onClick={discardDraft}>取消</button>
                 {/* <button className="button primary" type="button" disabled={busy} onClick={() => { setNotice(""); save.mutate(currentDraft); }}>保存</button> */}
                 {/* 2026-12-07：保存后返回正文预览即可，无需成功提示。 */}
-                <button className="button primary" type="button" disabled={busy} onClick={() => { resetActions(); save.mutate(currentDraft); }}>保存</button>
+                {/* <button className="button primary" type="button" disabled={busy} onClick={() => { resetActions(); save.mutate(currentDraft); }}>保存</button> */}
+                <button className="button primary" type="button" disabled={busy} onClick={() => {
+                  resetActions();
+                  void trackWorkspaceWrite(save.mutateAsync(currentDraft)).catch(() => {});
+                }}>保存</button>
               {/* </> : <button className="button secondary" type="button" disabled={busy || !note.data} onClick={() => { */}
               {/* 2026-12-08：对同一文档的追加结束后才能进入编辑。 */}
               </> : <button className="button secondary" type="button" disabled={busy || assistantWriting || !note.data} onClick={() => {
                 // if (note.data) { setNotice(""); setDraft({ ...note.data, id }); }
                 // 2026-12-07：开始编辑时清除旧操作错误。
-                if (note.data) { resetActions(); setDraft({ ...note.data, id }); }
+                // if (note.data) { resetActions(); setDraft({ ...note.data, id }); }
+                if (note.data) { resetActions(); setDraft({ ...note.data, id, original: note.data.content }); }
               }}>编辑</button>}
             </div>
           </header>

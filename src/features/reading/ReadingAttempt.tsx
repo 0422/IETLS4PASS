@@ -7,7 +7,13 @@ import { planForCompletion, reviewPlanId } from "../../domain/readingReview";
 import type { ReviewPlan } from "../../domain/readingReview";
 import { initializeReadingTiming } from "../../domain/readingTiming";
 import { answeredReadingQuestions, scoreReading, SCORING_VERSION } from "../../domain/scoring";
-import type { Answers, PracticeDraft, PracticeRecord, ReadingAnnotations, ReadingAsset } from "../../domain/types";
+// import type { Answers, PracticeDraft, PracticeRecord, ReadingAnnotations, ReadingAsset } from "../../domain/types";
+// 2026-12-19：随判分冻结当时的题面摘要，恢复提交沿用原结果，不补填新摘要。
+import type { Answers, PracticeDraft, PracticeRecord, ReadingAnnotations } from "../../domain/types";
+import { readingVersion, type VersionedReading } from "../../domain/readingVersion";
+// 2026-12-20：交卷成绩直接打开同题历史，不新建作答或修改计划。
+import { HistoricalReading } from "./ReadingReplay";
+import { ReadingHistory } from "./ReadingHistory";
 import { MAIN_BANK, mainMedia } from "../../services/banks";
 import { desktop, documentsKey, errorText, recordsKey } from "../../services/desktop";
 // 2026-12-08：助手读取正在作答的篇目和当前答案。
@@ -32,12 +38,14 @@ import { registerWorkspaceWriter, trackWorkspaceWrite } from "../../services/wor
 
 // 2026-11-20：单篇阅读使用自己的作答计时和暂停状态。
 export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, mediaUrl }: {
-  asset: ReadingAsset; draftId: string; initial: PracticeDraft; recovered: boolean; writerId?: string;
+  // asset: ReadingAsset; draftId: string; initial: PracticeDraft; recovered: boolean; writerId?: string;
+  asset: VersionedReading; draftId: string; initial: PracticeDraft; recovered: boolean; writerId?: string;
   mediaUrl?: (key: string) => string | undefined;
 }) {
   const { exam, explanation } = asset;
   // 2026-12-16：阅读分析仅由工具栏主动展开。
   const [analysisOpen, setAnalysisOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const cache = useQueryClient();
   const [answers, setAnswers] = useState(initial.answers);
   const [annotations, setAnnotations] = useState<ReadingAnnotations>(initial.annotations ?? emptyAnnotations);
@@ -65,9 +73,13 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
   timingActive.current = timing.accruing;
   const elapsed = clock.elapsed;
   // 2026-12-08：按发送时的实时答案和当前定位题号构建上下文。
-  useAssistantPageContext("阅读", () => ({
+  // useAssistantPageContext("阅读", () => ({
+  const submitted = result ?? frozen;
+  const verified = !submitted || readingVersion(submitted, asset.readingSourceHash) === "match";
+  useAssistantPageContext(verified ? "阅读" : undefined, () => ({
     module: "reading", title: exam.meta.title,
-    attempt: { kind: "reading", bankId: initial.bankId, examId: exam.examId, recordId: result?.id },
+    // attempt: { kind: "reading", bankId: initial.bankId, examId: exam.examId, recordId: result?.id },
+    attempt: { kind: "reading", bankId: initial.bankId, examId: exam.examId, readingSourceHash: asset.readingSourceHash, recordId: result?.id },
     data: {
       phase: result ? "已交卷" : paused ? "暂停作答" : "正在作答",
       elapsedMs: result?.elapsedMs ?? elapsed(),
@@ -168,6 +180,7 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
         points: details.reduce((sum, detail) => sum + detail.points, 0),
         possible: details.reduce((sum, detail) => sum + detail.possible, 0),
         raw: { scoringVersion: SCORING_VERSION },
+        readingSourceHash: asset.readingSourceHash,
       };
     }
     latest.current.frozen = record;
@@ -211,6 +224,7 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
 
   const answered = answeredReadingQuestions(exam, answers);
   const editable = !paused && !pending && !frozen && !result;
+  if (result && !verified) return <HistoricalReading record={result} current={asset.readingSourceHash} notes={annotations.notes} />;
 
   // 2026-11-21：阅读作答的原文和题目随正文高度伸缩，交卷后恢复常规纵向布局。
   // 2026-11-21：作答页头按正文宽度安排返回、进度和计时操作。
@@ -280,7 +294,8 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
     <ReadingPaper exam={exam} answers={answers} mediaUrl={mediaUrl ?? media} disabled={!editable} highlights={annotations.highlights}
       onChange={(changes: Answers) => setAnswers((current) => ({ ...current, ...changes }))}
       onSelection={select} onCoverage={(missing, timingMissing) => setCoverage({ missing, timingMissing })} />
-      {writerId && result && <ReadingAnalysisPanel key={result.id} exam={exam} record={result} open={analysisOpen} />}
+      {/* {writerId && result && <ReadingAnalysisPanel key={result.id} exam={exam} record={result} open={analysisOpen} />} */}
+      {writerId && result && <ReadingAnalysisPanel key={result.id} asset={asset} record={result} open={analysisOpen} />}
     </div>
     <ReadingDictionary root={root} bankId={initial.bankId} examId={exam.examId} title={exam.meta.title} />
     <ReadingNotes value={annotations} disabled={!editable} onUnallocate={() => timing.select([])}
@@ -292,6 +307,8 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
         <span>{accuracy(result)}</span>
         <span>{writerId ? "已保存到本机练习记录" : "浏览器评分预览"}</span>
         {writerId && <Link to={`/reading/${encodeURIComponent(initial.bankId)}/${encodeURIComponent(exam.examId)}?mode=replay&record=${encodeURIComponent(result.id)}`}>回放本次作答</Link>}
+        {writerId && <button type="button" className="text-button" aria-haspopup="dialog" onClick={() => setHistoryOpen(true)}>同题历史</button>}
+        {historyOpen && <ReadingHistory bankId={initial.bankId} examId={exam.examId} title={result.title} onClose={() => setHistoryOpen(false)} />}
       </div>
       {writerId && <ReadingTimingPanel record={result} />}
       <AnswerReview details={result.details ?? []} explanation={explanation} onLocate={(id, note) => {

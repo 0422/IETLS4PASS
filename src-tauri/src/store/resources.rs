@@ -231,7 +231,9 @@ fn directory_info(app: &AppHandle, connection: &Connection, kind: &str) -> Comma
     // let bundled = !cfg!(debug_assertions) && custom.is_none() && !available && matches!(kind, "reading" | "vocabulary" | "kokoro");
     // 2027-01-11：新建的空资源目录不表示已有本地题目，也不表示模型内置。
     let bundled = !cfg!(debug_assertions) && custom.is_none() && bundle_marker(kind).is_some_and(|marker| {
-        !root.join(marker).is_file() && app.asset_resolver().get(format!("data/{kind}/{marker}")).is_some()
+        // !root.join(marker).is_file() && app.asset_resolver().get(format!("data/{kind}/{marker}")).is_some()
+        // 2026-12-20：设置页与实际读取都只认可资源表中存在的文件。
+        !root.join(marker).is_file() && bundled_path(app.asset_resolver().iter(), kind, marker).is_some()
     });
     Ok(ResourceDirectory {
         kind: kind.into(), path: desktop_path(&root), default_path: desktop_path(&default),
@@ -328,6 +330,10 @@ fn validate_directory(kind: &str, root: &Path) -> CommandResult<()> {
 }
 
 fn change_directory(app: &AppHandle, kind: &str, custom: Option<PathBuf>) -> CommandResult<ResourceDirectory> {
+    // 2026-12-20：只在切换泛听根时与卡片操作串行，按相同顺序先取卡片锁再取数据库锁。
+    let _cards = if kind == super::extensive_listening::KIND {
+        Some(super::extensive_listening::CARD_LOCK.lock().map_err(|_| "泛听卡片暂不可用。")?)
+    } else { None };
     let db = app.state::<Database>();
     let mut connection = db.lock()?;
     let transaction = connection.transaction().map_err(message)?;
@@ -420,6 +426,17 @@ fn bundle_marker(kind: &str) -> Option<&'static str> {
     match kind { "reading" => Some("index.json"), "vocabulary" => Some("ielts_core.json"), _ => None }
 }
 
+// 2026-12-20：Tauri 的 get 会将不存在的路由回退到 index.html，先精确核对内置资源路径。
+fn bundled_path(mut assets: Box<tauri::utils::assets::AssetsIter<'_>>, kind: &str, relative: &str) -> Option<String> {
+    let path = format!("/data/{kind}/{relative}");
+    assets.any(|(key, _)| key == path).then_some(path)
+}
+
+// 2026-12-20：仅总览按需读取的三个文件允许缺省，读取失败仍需区别于未提供资料。
+fn overview_file(kind: &str, relative: &str) -> bool {
+    matches!((kind, relative), ("reading", "index.json") | ("answer-words", "index.json" | "summary.json"))
+}
+
 // 2027-01-11：已选择的目录若被替换为链接或移动，拒绝沿用旧的授权路径。
 fn canonical_root(root: &Path, custom: bool) -> CommandResult<PathBuf> {
     let canonical = fs::canonicalize(root).map_err(message)?;
@@ -456,7 +473,9 @@ fn kokoro_directory(app: &AppHandle, default: &Path, custom: Option<&Path>) -> C
     Ok(select_kokoro_directory(default, custom, std::iter::once(local_legacy).chain(program_legacy)))
 }
 
-fn asset_bytes(app: &AppHandle, kind: &str, relative: &str) -> CommandResult<Vec<u8>> {
+// fn asset_bytes(app: &AppHandle, kind: &str, relative: &str) -> CommandResult<Vec<u8>> {
+// 2026-12-20：None 表示未提供可选文件，保留其余资源的原读取和大小限制。
+fn asset_bytes(app: &AppHandle, kind: &str, relative: &str) -> CommandResult<Option<Vec<u8>>> {
     if relative.contains(['\\', ':']) || !Path::new(relative).components().all(|c| matches!(c, Component::Normal(_))) {
         return Err("资源路径不合法。".into());
     }
@@ -466,7 +485,8 @@ fn asset_bytes(app: &AppHandle, kind: &str, relative: &str) -> CommandResult<Vec
     if kind == "kokoro" {
         let selected = kokoro_directory(app, &default, custom.as_deref())?;
         let root = canonical_root(&selected, custom.is_some())?;
-        return read_file(&root, relative, 128 * 1024 * 1024);
+        // return read_file(&root, relative, 128 * 1024 * 1024);
+        return read_file(&root, relative, 128 * 1024 * 1024).map(Some);
     }
     /* let root = custom.as_deref().unwrap_or(&default);
     if !cfg!(debug_assertions) && custom.is_none() && !root.is_dir() {
@@ -481,10 +501,12 @@ fn asset_bytes(app: &AppHandle, kind: &str, relative: &str) -> CommandResult<Vec
         let audio_custom = override_directory(app, "answer-words-audio")?;
         let audio_default = default_directory(app, "answer-words-audio")?;
         if let Some(root) = audio_custom {
-            return read_file(&canonical_root(&root, true)?, audio, 32 * 1024 * 1024);
+            // return read_file(&canonical_root(&root, true)?, audio, 32 * 1024 * 1024);
+            return read_file(&canonical_root(&root, true)?, audio, 32 * 1024 * 1024).map(Some);
         }
         if let Ok(bytes) = canonical_root(&audio_default, false).and_then(|root| read_file(&root, audio, 32 * 1024 * 1024)) {
-            return Ok(bytes);
+            // return Ok(bytes);
+            return Ok(Some(bytes));
         }
     }
     // 2027-01-11：安装目录旁的旧资源可继续读取，使用用户目录或显式绑定后优先使用新位置。
@@ -495,15 +517,27 @@ fn asset_bytes(app: &AppHandle, kind: &str, relative: &str) -> CommandResult<Vec
         old_default_directory(kind).filter(|path| path.join(marker).is_file())
     } else { None };
     if !cfg!(debug_assertions) && custom.is_none() && old.is_none() && bundle_marker(kind).is_some() && !default.join(marker).is_file() {
-        if let Some(asset) = app.asset_resolver().get(format!("data/{kind}/{relative}")) { return Ok(asset.bytes); }
+        // if let Some(asset) = app.asset_resolver().get(format!("data/{kind}/{relative}")) { return Ok(asset.bytes); }
+        // 2026-12-20：内置索引和实际请求文件必须同时存在，缺失时不能返回应用首页。
+        let resolver = app.asset_resolver();
+        if let Some(path) = bundled_path(resolver.iter(), kind, relative) {
+            if relative == marker || bundled_path(resolver.iter(), kind, marker).is_some() {
+                return resolver.get(path).map(|asset| Some(asset.bytes)).ok_or_else(|| "内置资源读取失败。".into());
+            }
+        }
     }
     let selected = custom.as_deref().or(old.as_deref()).unwrap_or(&default);
+    // 2026-12-20：缺目录或缺清单返回 404，权限、目录边界及文件大小错误保留为读取失败。
+    if overview_file(kind, relative) && !selected.join(relative).try_exists().map_err(message)? {
+        return Ok(None);
+    }
     let root = canonical_root(selected, custom.is_some())?;
     // 2026-11-23：ONNX 模型按单独的大小上限读取。
     // let limit = (if kind == "kokoro" { 128 } else { 32 }) * 1024 * 1024;
     // read_file(&root, relative, limit)
     // 2027-01-11：其余静态资料保留原读取上限。
-    read_file(&root, relative, 32 * 1024 * 1024)
+    // read_file(&root, relative, 32 * 1024 * 1024)
+    read_file(&root, relative, 32 * 1024 * 1024).map(Some)
 }
 
 pub fn respond(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -540,7 +574,13 @@ pub fn respond(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> 
                 return response.status(StatusCode::NOT_FOUND).body(Vec::new()).expect("valid resource response");
             }
             if let Some(content_type) = asset_type(kind, relative) {
-                if let Ok(bytes) = asset_bytes(app, kind, relative) {
+                // if let Ok(bytes) = asset_bytes(app, kind, relative) {
+                // 2026-12-20：未提供资料沿用 404，不能把损坏或无法读取的清单提示成空题库。
+                let asset = asset_bytes(app, kind, relative);
+                if asset.is_err() && overview_file(kind, relative) {
+                    return response.status(StatusCode::INTERNAL_SERVER_ERROR).body(Vec::new()).expect("valid resource response");
+                }
+                if let Ok(Some(bytes)) = asset {
                     return response.header("Content-Type", content_type).header("Content-Length", bytes.len().to_string())
                         .body(if request.method() == Method::HEAD { Vec::new() } else { bytes }).expect("valid resource response");
                 }
@@ -554,6 +594,18 @@ pub fn respond(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::{asset_type, validate_directory, validate_kind};
+
+    // 2026-12-20：仅首页、同名子目录和其他学科的清单不能冒充内置阅读索引。
+    #[test]
+    fn bundled_index_requires_exact_resource_path() {
+        let assets = || ["/index.html", "/data/reading/index.json/index.html", "/data/vocabulary/ielts_core.json"]
+            .into_iter().map(|key| (key.into(), std::borrow::Cow::Borrowed(&[][..])));
+        assert!(super::bundled_path(Box::new(assets()), "reading", "index.json").is_none());
+        assert_eq!(super::bundled_path(Box::new(assets()), "vocabulary", "ielts_core.json").as_deref(),
+            Some("/data/vocabulary/ielts_core.json"));
+        assert!(super::overview_file("answer-words", "summary.json"));
+        assert!(!super::overview_file("reading", "reading/exam.json"));
+    }
 
     // 2027-01-11：文档位置允许旧默认继续读写，失效绑定只跟随明确的迁移目标。
     #[test]

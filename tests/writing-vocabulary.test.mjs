@@ -10,12 +10,32 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 } });
 const { writingSpellingErrors } = await import("../src/domain/writingSpelling.ts");
-const { writingAnalysisDocument } = await import("../src/domain/writingAnalysis.ts");
+// const { writingAnalysisDocument } = await import("../src/domain/writingAnalysis.ts");
+// 2026-12-20：使用同一解析入口验证 Task 2 正文和拼写附录完整性。
+const { writingAnalysisDocument, checkTask2Reply } = await import("../src/domain/writingAnalysis.ts");
 const { writingHighlightCaptures, writingAnalysisCaptures } = await import("../src/domain/writingVocabularySources.ts");
 const { writingVocabularyWords, writingCaptureDestination } = await import("../src/domain/writingVocabulary.ts");
 const { vocabularyEntries } = await import("../src/domain/vocabulary.ts");
 const { writingVocabularySelection } = await import("../src/domain/writingHighlights.ts");
 hooks.deregister();
+
+test("Task 2 正常终止与缺省终止均校验正文和附录", () => {
+  const body = Array.from({ length: 7 }, (_, i) => `### ${i}. 反馈\n\n本节内容。`).join("\n");
+  const marker = "\n<!-- writing-spelling-errors -->\n";
+  const full = body + marker + "[]";
+  // 2026-12-20：桌面回归，正文引用章节编号或使用粗体列表不应被重复计数。
+  assert.doesNotThrow(() => checkTask2Reply(full.replace("本节内容。", "第 0 节合成评语。\n**1. 例句**"), "stop"));
+  assert.doesNotThrow(() => checkTask2Reply(full.replaceAll(/### (\d)\. 反馈/g, "**第 $1 节 反馈**"), "stop"));
+  for (const reason of ["stop", undefined, null, "end_turn"]) assert.doesNotThrow(() => checkTask2Reply(full, reason));
+  assert.doesNotThrow(() => checkTask2Reply(body + marker + "```json\n[]\n```", "stop"));
+  for (const reason of ["length", "max_tokens", "content_filter", "tool_calls", "error"]) {
+    assert.throws(() => checkTask2Reply(full, reason), /截断|异常终止/);
+  }
+  for (const content of ["", "中文片段", full.replace("### 3.", ""), body, full.replace(/本节内容。\n<!--/, "<!--"),
+    body + marker + "[", body + marker + "```json\n[]", body + marker + "{}"]) {
+    assert.throws(() => checkTask2Reply(content, "stop"));
+  }
+});
 
 const source = { id: "essay", questionId: "q", bankId: "bank", file: "q.json", task: "2", title: "Task 2" };
 const essay = { ...source, answer: "The enviroment matters. The enviroment needs care. We recieve aid. A student likes colour." };

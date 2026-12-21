@@ -90,6 +90,8 @@ export interface PracticeRecord {
   raw?: unknown;
   // 2026-11-19：附加阅读关联计时和批注，同时保留第一轮成绩兼容性。
   readingTiming?: ReadingTiming;
+  // 2026-12-19：本次判分所用阅读题面的版本摘要，旧记录缺失时保持未核验。
+  readingSourceHash?: string;
   annotations?: ReadingAnnotations;
   // 2026-11-27：交卷后可以恢复本次答题的听力题面高亮。
   questionHighlights?: PassageHighlight[];
@@ -161,6 +163,15 @@ export interface Word {
   phonetic?: string;
   // 2026-11-20：保留内置词条的词频，也允许在本机补录。
   freq?: number;
+}
+
+// 2026-12-20：阅读生词保留所属题库、题号和选词原文，供词典、词表及助手共用。
+export interface ReadingWord extends Word {
+  bankId: string;
+  examId: string;
+  title: string;
+  selectedText: string;
+  savedAt: string;
 }
 
 export interface WordProgress {

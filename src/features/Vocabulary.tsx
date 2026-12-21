@@ -5,7 +5,9 @@ import { BookText, RefreshCw, Volume2 } from "lucide-react";
 // 2026-11-23：订阅后台删除队列，离开词汇页时提前提交剩余写入。
 // import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 // 2026-12-03：有效词表的查询和即时删除状态移入共享 Hook。
-import { useEffect, useState } from "react";
+// import { useEffect, useState } from "react";
+// 2026-12-19：仅手动认领的旧学习状态可进入本库。
+import { useEffect, useMemo, useState } from "react";
 // 2026-12-01：听力真题生词作为下拉框中的可选项，并由查询参数直接定位。
 // import { useSearchParams } from "react-router-dom";
 // 2026-12-03：从当前词表进入打字配置。
@@ -19,6 +21,9 @@ import type { VocabularyEdit, VocabularyListId } from "../domain/vocabulary";
 // import { readWordList } from "../services/banks";
 // 2026-11-19：阅读生词与原词表共用轮内学习和到期复习。
 import { desktop, desktopAvailable, documentsKey, downloadFile, errorText } from "../services/desktop";
+import { claimListeningState, listeningStateId, listeningVocabularyStorageKey, normalizeWord, readLegacyListeningVocabulary } from "../domain/listeningVocabulary";
+import { trackWorkspaceWrite } from "../services/workspaceWrites";
+import { useWorkspace } from "../components/WorkspaceGuard";
 // 2026-11-23：删除和编辑保存共用本地查询缓存的更新逻辑。
 // import { applyVocabularyEdits, vocabularyEditsKey, vocabularyRemovals } from "../services/vocabularyRemovals";
 // import type { ReadingWord } from "./reading/ReadingDictionary";
@@ -56,7 +61,10 @@ export function Vocabulary() {
   const requested = params.get("list");
   // 2026-12-01：词表直接由地址参数决定，侧栏或链接切换时自动同步。
   const list = vocabularyListIds.find((id) => id === requested) ?? "ielts_core";
-  const [reviewing, setReviewing] = useState(false);
+  // const [reviewing, setReviewing] = useState(false);
+  // 2026-12-20：从总览进入时仅复习到期词，返回词表恢复原有新词和复习混排。
+  const scheduledOnly = params.get("review") === "due" && requested === list;
+  const [reviewing, setReviewing] = useState(scheduledOnly);
   const [editing, setEditing] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [rounds, setRounds] = useState<Record<string, Round>>({});
@@ -86,6 +94,27 @@ export function Vocabulary() {
   // const { available, listening, loading, error: listError, editsReady, editsError } = useVocabularyEntries(list);
   // 2026-12-03：写作动态词表提供本地刷新入口。
   const { available, listening, writing, loading, error: listError, editsReady, editsError } = useVocabularyEntries(list);
+  // 2026-12-19：只在词表页读取隔离旧数据。明确选择同名词，保留旧键原文，认领操作可重复检查。
+  const workspace = useWorkspace();
+  const [legacyKey, setLegacyKey] = useState("");
+  const legacy = useMemo(() => list === "listening" ? readLegacyListeningVocabulary().words : [], [list]);
+  const current = new Set(available.map((entry) => entry.id));
+  const claimed = new Set(listening.states.map(({ key }) => key));
+  const claimable = new Map(legacy.map((item) => [normalizeWord(item.word), item]));
+  const matches = legacy.length ? listening.words.filter(({ word, key }) =>
+    current.has(`listening:${word}`) && !claimed.has(key) && claimable.has(key)) : [];
+  const claim = useMutation({
+    mutationFn: async (key: string) => {
+      const source = claimable.get(key);
+      if (!source || !matches.some((word) => word.key === key)) return;
+      const states = claimListeningState(listening.states, source);
+      await desktop.put("settings", listeningStateId, states, null, { generation: workspace.generation });
+    },
+    onSuccess: async () => {
+      setLegacyKey("");
+      await cache.invalidateQueries({ queryKey: documentsKey("settings") });
+    },
+  });
   useEffect(() => () => { void vocabularyRemovals.flush(cache); }, [cache]);
   const update = useMutation({
     mutationFn: ({ id, value }: { id: string; value: VocabularyEdit }) => desktop.put("vocabulary-edits", id, value),
@@ -106,7 +135,9 @@ export function Vocabulary() {
   const available = useMemo(() => pendingRemovals.size
     ? savedEntries.filter(({ id }) => !pendingRemovals.has(id)) : savedEntries, [savedEntries, pendingRemovals]);
   */
-  const due = available.filter((item) => rounds[item.id] || !next(item.id) || Date.parse(next(item.id)) <= Date.now());
+  // const due = available.filter((item) => rounds[item.id] || !next(item.id) || Date.parse(next(item.id)) <= Date.now());
+  const now = Date.now();
+  const due = available.filter(({ id }) => rounds[id] || (!scheduledOnly && !next(id)) || Date.parse(next(id)) <= now);
   // 2026-11-19：尚未进入轮内复习的词从普通队列取。
   const word = due.find((item) => (rounds[item.id]?.due ?? Infinity) <= turn)
     ?? due.find((item) => !rounds[item.id]) ?? [...due].sort((a, b) => rounds[a.id].due - rounds[b.id].due)[0];
@@ -161,12 +192,14 @@ export function Vocabulary() {
   });
   // 2026-12-01：词表随地址切换时退出复习和编辑，避免沿用上一张词表的卡片。
   useEffect(() => {
-    setReviewing(false);
+    // setReviewing(false);
+    setReviewing(scheduledOnly);
     setEditing(false);
     update.reset();
     resetCard();
+  // }, [list]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list]);
+  }, [list, scheduledOnly]);
   const canSpeak = "speechSynthesis" in window;
   // 2026-11-20：初次读取编辑记录时等待，避免先显示已删除的词。
   // 2026-12-01：听力真题生词已有本机结果时立即展示，后台继续整理新记录。
@@ -201,11 +234,17 @@ export function Vocabulary() {
       {vocabularyListIds.map((id) => <option value={id} key={id}>{vocabularyListLabels[id]}</option>)}
     </select>
       {/* 2026-11-20：分别标明待复习词数和当前词表总数。 */}
-      <span>待复习 {due.length} · 共 {available.length} 词</span>
+      {/* <span>待复习 {due.length} · 共 {available.length} 词</span> */}
+      <span>{scheduledOnly ? "已到期" : "待复习"} {due.length} · 共 {available.length} 词</span>
       <div className="table-actions">
         {list === "reading" && <button type="button" className="button secondary" disabled={loading || !available.length} onClick={() =>
           downloadFile("ietls4pass-reading-words.txt", available.map((item) => `${item.word}\t${item.meaning}\t${item.title ?? ""}`).join("\n"), "text/plain;charset=utf-8")
         }>导出阅读生词</button>}
+        {/* 2026-12-20：另提供显式的含出处导出，保留原三列文本导出。 */}
+        {list === "reading" && <button type="button" className="button secondary" disabled={loading || !available.length} onClick={() =>
+          downloadFile("ietls4pass-reading-sources.json", JSON.stringify(available.map(({ id, word, meaning, readingSources }) =>
+            ({ id, word, meaning, sources: readingSources })), null, 2), "application/json;charset=utf-8")
+        }>导出含出处 JSON</button>}
         {list === "listening" && <>
           <span className="muted">{listening.refreshedAt ? `上次刷新 ${new Date(listening.refreshedAt).toLocaleString("zh-CN")}` : "尚未刷新"}</span>
           <button type="button" className="button secondary" disabled={listening.isLoading} onClick={() => listening.refresh()}>
@@ -225,9 +264,37 @@ export function Vocabulary() {
         {/* <button type="button" className="button primary" disabled={editing || update.isPending || store.isPending || (!reviewing && (loading || progress.isLoading || !due.length || Boolean(edits.error)))} */}
         {/* 2026-12-03：继续沿用原复习按钮的可用条件。 */}
         <button type="button" className="button primary" disabled={editing || update.isPending || store.isPending || (!reviewing && (loading || progress.isLoading || !due.length || Boolean(editsError)))}
-          onClick={() => { resetCard(); setReviewing(!reviewing); }}>{reviewing ? "返回词表" : "开始复习"}</button>
+          /* onClick={() => { resetCard(); setReviewing(!reviewing); }}>{reviewing ? "返回词表" : "开始复习"}</button> */
+          onClick={() => {
+            if (scheduledOnly) setParams({ list }, { replace: true });
+            resetCard();
+            setReviewing(!reviewing);
+          }}>{reviewing ? "返回词表" : "开始复习"}</button>
       </div>
     </div>
+    {legacy.length > 0 && !reviewing && <details className="notice">
+      <summary>本机旧听力词表共 {legacy.length} 条，未自动并入本工作区</summary>
+      <div className="table-actions">
+        <button type="button" className="button secondary" onClick={() => {
+          const raw = localStorage.getItem(listeningVocabularyStorageKey);
+          if (raw) downloadFile("listening-vocabulary-legacy.json", raw, "application/json");
+        }}>导出旧词表</button>
+        {matches.length > 0 && <>
+          <select aria-label="选择本工作区已有的同名词" value={legacyKey} onChange={(event) => setLegacyKey(event.target.value)}>
+            <option value="">选择同名词</option>
+            {matches.map(({ key, word }) => <option key={key} value={key}>{word}</option>)}
+          </select>
+          <button type="button" className="button secondary" disabled={!legacyKey || claim.isPending}
+            onClick={async () => {
+              if (await workspace.confirm(`将 ${legacyKey} 的旧累计次数、掌握状态和练习次数导入当前工作区？不会带入旧错答或上下文。`, "确认认领")) {
+                void trackWorkspaceWrite(claim.mutateAsync(legacyKey)).catch(() => {});
+              }
+            }}>认领学习状态</button>
+        </>}
+        {claim.error && <span role="alert">{errorText(claim.error)}</span>}
+        {claim.isSuccess && <span role="status">已导入所选词的学习状态，旧词表仍保留。</span>}
+      </div>
+    </details>}
     {!desktopAvailable() && <p className="notice">词表修改和复习进度需在桌面应用中保存。</p>}
     {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
     {/* 2026-11-20：词表区域在工具栏和提示下伸展，切换复习时仍保留分页。 */}

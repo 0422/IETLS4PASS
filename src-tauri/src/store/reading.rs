@@ -64,6 +64,16 @@ pub(super) fn stored_record(connection: &Connection, id: &Value) -> CommandResul
     entry.map(read_json).transpose()
 }
 
+// 2026-12-19：发送前和写报告的事务中都核对原交卷记录，旧成绩只读，不补造题面摘要。
+pub(crate) fn check_analysis_source(connection: &Connection, record_id: &str, source_hash: &str) -> CommandResult<()> {
+    let record = stored_record(connection, &json!(record_id))?.ok_or("关联的阅读成绩已不存在。")?;
+    if record["kind"] != "reading" || source_hash.is_empty() || record["readingSourceHash"] != source_hash
+        || record["details"].as_array().is_none_or(Vec::is_empty) {
+        return Err("本次交卷的阅读题面或判分无法核验，请查看历史成绩。".into());
+    }
+    Ok(())
+}
+
 // 2026-11-28：重复提交只能回传已通过历史来源校验的成绩。
 pub(super) fn accepted_record(connection: &Connection, id: &Value) -> CommandResult<Value> {
     super::read_records(connection)?.into_iter().find(|record| record["id"] == *id)
@@ -81,13 +91,15 @@ pub(super) fn has_replay_source(connection: &Connection, id: &Value) -> CommandR
     Ok(super::read_records(connection)?.iter().any(|record| record["kind"] == "reading" && record["id"] == *id))
 }
 
-pub(super) fn remove_replay_data(connection: &Connection, id: &str) -> CommandResult<()> {
-    connection.execute(
-        "DELETE FROM workspace_documents WHERE (collection = 'annotations' AND id = ?1)
-         OR (collection = 'review-plans' AND json_extract(document_json, '$.recordId') = ?1)", [id],
-    ).map_err(message)?;
-    Ok(())
-}
+// pub(super) fn remove_replay_data(connection: &Connection, id: &str) -> CommandResult<()> {
+// connection.execute(
+// "DELETE FROM workspace_documents WHERE (collection = 'annotations' AND id = ?1)
+// OR (collection = 'review-plans' AND json_extract(document_json, '$.recordId') = ?1)", [id],
+// ).map_err(message)?;
+// Ok(())
+// }
+// 2026-12-20：批删已退役，停用仅该命令使用的关联回放删除逻辑。
+// 2026-12-20：旧批删不再受理回放删除。
 
 pub(super) fn remove_writer(connection: &Connection, id: &str) -> CommandResult<()> {
     connection.execute("DELETE FROM reading_draft_writers WHERE draft_id = ?1", [id]).map_err(message)?;

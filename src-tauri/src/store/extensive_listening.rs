@@ -14,7 +14,9 @@ pub(super) const KIND: &str = "extensive-listening";
 const TRANSCRIPT_LIMIT: u64 = 2 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 32 * 1024 * 1024;
 const MEDIA_CHUNK: u64 = 8 * 1024 * 1024;
-static CARD_LOCK: Mutex<()> = Mutex::new(());
+// static CARD_LOCK: Mutex<()> = Mutex::new(());
+// 2026-12-20：切换泛听素材根与卡片操作共用锁，避免核对路径后绑定被替换。
+pub(super) static CARD_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,8 +33,14 @@ struct MaterialFile { path: String, kind: FileKind }
 // 2026-12-11：同时返回子目录列表，让文件树保留空目录和原有层级。
 struct Person { name: String, files: Vec<MaterialFile>, folders: Vec<String>, has_folder: bool }
 
+// 2026-12-20：隐藏项只返回一级目录名称和可用状态，不扫描隐藏目录中的素材。
 #[derive(Serialize)]
-pub struct Catalog { directory: String, people: Vec<Person> }
+#[serde(rename_all = "camelCase")]
+struct HiddenPerson { name: String, has_folder: bool }
+
+#[derive(Serialize)]
+// pub struct Catalog { directory: String, people: Vec<Person> }
+pub struct Catalog { directory: String, people: Vec<Person>, hidden: Vec<HiddenPerson> }
 
 fn material_type(path: &Path) -> Option<(FileKind, &'static str)> {
     use FileKind::*;
@@ -97,7 +105,10 @@ fn set_hidden(app: &AppHandle, root: &Path, name: &str, hide: bool) -> CommandRe
     let id = preferences_id(root);
     let mut hidden = hidden_people(&connection, &id)?;
     let key = name_key(name);
-    if hide { hidden.insert(key); } else { hidden.remove(&key); }
+    // if hide { hidden.insert(key); } else { hidden.remove(&key); }
+    // 2026-12-20：只解除当前根中仍存在于名单的隐藏项，失效操作不写设置。
+    if hide { hidden.insert(key); }
+    else if !hidden.remove(&key) { return Err("该人物已不在当前隐藏名单中，请刷新列表。".into()); }
     reading::write_document(&connection, "settings", &id, &serde_json::to_value(hidden).map_err(message)?)
 }
 
@@ -139,21 +150,36 @@ pub async fn list_extensive_listening(app: AppHandle) -> CommandResult<Catalog> 
         let db = app.state::<Database>();
         let hidden = { let connection = db.lock()?; hidden_people(&connection, &preferences_id(&root))? };
         // 2026-12-11：卡片只来自泛听目录下真实存在的一级文件夹，不再注入默认人物。
-        let people = if exists { scan_people(&root, &hidden)? } else { Vec::new() };
-        Ok(Catalog { directory: resources::desktop_path(&root), people })
+        // let people = if exists { scan_people(&root, &hidden)? } else { Vec::new() };
+        // Ok(Catalog { directory: resources::desktop_path(&root), people })
+        // 2026-12-20：按原隐藏键匹配实际名称，保留当前缺失的目录供用户核对。
+        let mut names = std::collections::BTreeMap::new();
+        let people = if exists { scan_people(&root, &hidden, &mut names)? } else { Vec::new() };
+        let hidden = hidden.into_iter().map(|key| match names.remove(&key) {
+            Some(name) => HiddenPerson { name, has_folder: true },
+            None => HiddenPerson { name: key, has_folder: false },
+        }).collect();
+        Ok(Catalog { directory: resources::desktop_path(&root), people, hidden })
     }).await.map_err(message)?
 }
 
 // 2026-12-11：已移除的卡片在枚举人物文件夹时直接过滤。
-fn scan_people(root: &Path, hidden: &BTreeSet<String>) -> CommandResult<Vec<Person>> {
+// fn scan_people(root: &Path, hidden: &BTreeSet<String>) -> CommandResult<Vec<Person>> {
+fn scan_people(root: &Path, hidden: &BTreeSet<String>, names: &mut std::collections::BTreeMap<String, String>) -> CommandResult<Vec<Person>> {
     let mut people = Vec::new();
     for entry in fs::read_dir(root).map_err(message)? {
         let entry = entry.map_err(message)?;
         let Ok(name) = entry.file_name().into_string() else { continue; };
         // if name.starts_with('.') || !entry.file_type().map_err(message)?.is_dir() { continue; }
-        if !notes::valid_folder_name(&name) || hidden.contains(&name_key(&name)) || !entry.file_type().map_err(message)?.is_dir() { continue; }
+        // if !notes::valid_folder_name(&name) || hidden.contains(&name_key(&name)) || !entry.file_type().map_err(message)?.is_dir() { continue; }
+        if !notes::valid_folder_name(&name) || !entry.file_type().map_err(message)?.is_dir() { continue; }
         let path = entry.path();
         if fs::canonicalize(&path).ok().as_ref() != Some(&path) { continue; }
+        let key = name_key(&name);
+        if hidden.contains(&key) {
+            names.insert(key, name);
+            continue;
+        }
         /* let mut files = Vec::new();
         for file in fs::read_dir(path).map_err(message)? {
             let file = file.map_err(message)?;
@@ -214,6 +240,20 @@ pub async fn add_extensive_listening_person(app: AppHandle, name: String, expect
     }).await.map_err(message)?
 }
 */
+
+// 2026-12-20：恢复只解除隐藏，不调用旧的添加、建目录或删除流程。
+#[tauri::command]
+pub async fn restore_extensive_listening_person(app: AppHandle, name: String, expected_directory: String) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CARD_LOCK.lock().map_err(|_| "泛听卡片暂不可用。")?;
+        if !notes::valid_folder_name(&name) { return Err("人物名称无效。".into()); }
+        let (root, exists) = confirmed_directory(&app, &expected_directory)?;
+        if !exists || checked_folder(&root, &root.join(&name))?.is_none() {
+            return Err("当前素材目录中找不到该人物文件夹，无法恢复显示。".into());
+        }
+        set_hidden(&app, &root, &name, false)
+    }).await.map_err(message)?
+}
 
 // 2026-12-11：按用户在弹窗选择，仅隐藏入口或删除已核验的人物文件夹和素材。
 #[tauri::command]
@@ -335,6 +375,39 @@ mod tests {
     // 2026-12-11：验证目录越界在访问文件系统之前被拒绝。
     // use super::{byte_range, checked_folder, material_type, FileKind, Path, MEDIA_CHUNK};
     use super::{byte_range, checked_folder, material_filename, material_type, FileKind, Path, MEDIA_CHUNK};
+
+    // 2026-12-20：同名目录的隐藏偏好按根隔离，恢复仅改变下次扫描的可见性。
+    #[test]
+    fn hidden_cards_keep_directory_identity_and_files() {
+        use super::{name_key, preferences_id, scan_people};
+        use std::{fs, collections::{BTreeMap, BTreeSet}};
+        let base = std::env::temp_dir().join(format!("extensive-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(base).unwrap();
+        let a = base.join("a");
+        let b = base.join("b");
+        for root in [&a, &b] { fs::create_dir_all(root.join("River")).unwrap(); }
+        let file = a.join("River").join("note.txt");
+        fs::write(&file, "synthetic").unwrap();
+        let key = name_key("River");
+        let hidden = BTreeSet::from([key.clone(), name_key("Missing")]);
+        let mut names = BTreeMap::new();
+        assert_ne!(preferences_id(&a), preferences_id(&b));
+        assert!(scan_people(&a, &hidden, &mut names).unwrap().is_empty());
+        assert_eq!(names, BTreeMap::from([(key, "River".to_owned())]));
+        assert!(checked_folder(&a, &a.join("Missing")).unwrap().is_none());
+        assert!(checked_folder(&a, &b.join("River")).is_err());
+        assert_eq!(scan_people(&b, &BTreeSet::new(), &mut BTreeMap::new()).unwrap()[0].name, "River");
+        let shown = scan_people(&a, &BTreeSet::new(), &mut BTreeMap::new()).unwrap();
+        assert_eq!(shown[0].files[0].path, "River/note.txt");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "synthetic");
+        fs::remove_file(file).unwrap();
+        for root in [&a, &b] {
+            fs::remove_dir(root.join("River")).unwrap();
+            fs::remove_dir(root).unwrap();
+        }
+        fs::remove_dir(base).unwrap();
+    }
 
     #[test]
     fn nested_material_paths_reject_hidden_and_parent_segments() {

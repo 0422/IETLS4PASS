@@ -73,6 +73,8 @@ pub struct ModelCall {
 #[serde(rename_all = "camelCase")]
 pub struct Started { pub job: Job, pub reused: bool }
 pub struct Lease {
+    // 2026-12-19：复用教师任务租约，不让新工作区接收上次模型结果。
+    pub generation: String,
     pub job: Job, pub request: Prepared, pub token: String, pub run_count: i64
 }
 const JOB_FIELDS: &str = "job_id,attempt_id,snapshot_id,state,phase,version_no,revision,error_code,next_run_at_ms,
@@ -258,8 +260,10 @@ pub fn claim(connection: &mut Connection, now: i64) -> Result<Option<Lease>> {
         lease_token=?2,lease_until_ms=?3,next_run_at_ms=NULL,revision=revision+1,updated_at_ms=?4,error_code=NULL WHERE job_id=?1",
         params![id,token,now+30_000,now]))?;
     let job = get_job(&tx, &attempt, &id)?;
+    let generation = crate::store::generation_of(&tx)?;
     db(tx.commit())?;
-    Ok(Some(Lease { job, request, token, run_count:count+1 }))
+    // Ok(Some(Lease { job, request, token, run_count:count+1 }))
+    Ok(Some(Lease { generation, job, request, token, run_count:count+1 }))
 }
 
 pub fn phase(connection: &Connection, lease: &Lease, name: &str, now: i64) -> Result<bool> {
@@ -332,6 +336,7 @@ pub fn commit_report(connection: &mut Connection, lease: &Lease, snapshot: &Snap
         return Err("REPORT_REQUEST_MISMATCH".into());
     }
     let tx = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+    crate::store::require_generation(&tx, &lease.generation)?;
     verify_native(&tx, &lease.request.attempt)?;
     let actual = get_job(&tx,&lease.job.attempt_id,&lease.job.job_id)?;
     if report.provenance.repair_used != actual.repair_attempted { return Err("REPORT_REQUEST_MISMATCH".into()); }
@@ -412,6 +417,23 @@ pub fn get_report(connection: &Connection, attempt: &str, id: &str) -> Result<Se
     let report: SessionAnalysisReport = decode(&text)?;
     if hash::json(&json!(report)) != checksum { return Err("TEACHER_REPORT_HASH_INVALID".into()); }
     Ok(report)
+}
+
+// 2026-12-20：从本次作答已发布的模型报告中选最高版本，独立于全模式历史分页。
+pub fn latest_listening_model(connection: &Connection, attempt: &str) -> Result<Option<SessionAnalysisReport>> {
+    let row = db(connection.query_row(
+        "SELECT r.report_id, r.snapshot_id, r.version_no FROM ai_session_reports r
+         JOIN ai_analysis_jobs j ON j.job_id = r.job_id AND j.attempt_id = r.attempt_id
+         WHERE r.attempt_id = ?1 AND j.mode = 'model' ORDER BY r.version_no DESC LIMIT 1",
+        [attempt], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,i64>(2)?)),
+    ).optional())?;
+    let Some((id, snapshot, version)) = row else { return Ok(None); };
+    let report = get_report(connection, attempt, &id)?;
+    if report.subject != Subject::Listening || report.mode != Mode::Model || report.attempt_id != attempt
+        || report.report_id != id || report.snapshot_id != snapshot || report.version != version {
+        return Err("REPORT_PROVENANCE_INVALID".into());
+    }
+    Ok(Some(report))
 }
 
 #[derive(Serialize)]

@@ -26,15 +26,21 @@ function legacyKind(raw: Record<string, unknown>, metadata: Record<string, unkno
 }
 
 // 2026-11-28：在原版数据投影前判断旧标记及明确的关联 ID。
-const childFields = ["children", "suiteEntries", "suiteRecords", "subRecords", "suiteResults", "suiteEntrySummaries"];
-const wrappers = ["raw", "realData", "metadata", "readingTiming", "pendingResult"];
+// const childFields = ["children", "suiteEntries", "suiteRecords", "subRecords", "suiteResults", "suiteEntrySummaries"];
+// const wrappers = ["raw", "realData", "metadata", "readingTiming", "pendingResult"];
+// 2026-12-20：两种入口共用套题识别字段，独立同号记录按题源和交卷信息判定。
+import suite from "../../shared/contracts/backup/retired-suite.json" with { type: "json" };
+const { childFields, wrappers } = suite;
 const retiredId = (id: string) => /^(?:legacy:)?suite:/.test(id);
-const sourceId = (item: Record<string, unknown>) => [item.id, item.recordId, item.sessionId, item.attemptId].map(string).find(Boolean) ?? "";
+// const sourceId = (item: Record<string, unknown>) => [item.id, item.recordId, item.sessionId, item.attemptId].map(string).find(Boolean) ?? "";
+const sourceId = (item: Record<string, unknown>) => suite.idFields.map((field) => string(item[field])).find(Boolean) ?? "";
 
 export function legacyRetired(value: unknown): boolean {
   const item = object(value);
-  return [item.type, item.examType, item.kind, item.pageType].map(string).some((kind) => /suite|套题/i.test(kind))
-    || retiredId(sourceId(item)) || item.suiteId != null || item.suitePosition != null
+  // return [item.type, item.examType, item.kind, item.pageType].map(string).some((kind) => /suite|套题/i.test(kind))
+  // || retiredId(sourceId(item)) || item.suiteId != null || item.suitePosition != null
+  return [item.type, item.examType, item.kind, item.pageType].map(string).some((kind) => suite.kinds.includes(kind.toLowerCase()))
+    || suite.idFields.some((field) => retiredId(string(item[field]))) || item.suiteId != null || item.suitePosition != null
     || childFields.some((field) => array(item[field]).length > 0)
     || wrappers.some((field) => item[field] != null && legacyRetired(item[field]));
 }
@@ -197,9 +203,15 @@ export function legacyPracticeRecords(value: unknown, allowEmpty = false) {
       object(root.exam_system_practice_records).data, object(nested.exam_system_practice_records).data,
     ].flatMap(array);
   }
+  // const children = new Map<string, Record<string, unknown>[]>();
+  const retiredRecord = (value: unknown) => legacyRetired(value)
+    || (object(value).children != null && !Array.isArray(object(value).children));
+  const skipped: Record<string, number> = {};
+  const skip = (reason: string) => { skipped[reason] = (skipped[reason] ?? 0) + 1; };
   const children = new Map<string, Record<string, unknown>[]>();
   const discarded = new Set<string>();
-  for (const row of [...candidates, ...layers].filter(legacyRetired)) {
+  // for (const row of [...candidates, ...layers].filter(legacyRetired)) {
+  for (const row of [...candidates, ...layers].filter(retiredRecord)) {
     const id = sourceId(object(row));
     if (id) discarded.add(id);
     collectChildren(row, children);
@@ -209,15 +221,21 @@ export function legacyPracticeRecords(value: unknown, allowEmpty = false) {
   const accepted = candidates.flatMap((row) => {
     const item = object(row);
     const id = sourceId(item);
-    if (legacyRetired(row) || (layers.length > 0 && explicitlyRetired.has(id)) || children.get(id)?.some((child) =>
-      !["kind", "bankId", "examId", "submittedAt"].some((field) => typeof child[field] === "string"
-        && typeof item[field] === "string" && child[field] !== item[field]))) return [];
+    // if (legacyRetired(row) || (layers.length > 0 && explicitlyRetired.has(id)) || children.get(id)?.some((child) =>
+    // !["kind", "bankId", "examId", "submittedAt"].some((field) => typeof child[field] === "string"
+    // && typeof item[field] === "string" && child[field] !== item[field]))) return [];
+    if (retiredRecord(row) || (layers.length > 0 && explicitlyRetired.has(id))) { skip("suite"); return []; }
+    if (children.get(id)?.some((child) => !suite.identityFields.some((field) => typeof child[field] === "string"
+      && typeof item[field] === "string" && child[field] !== item[field]))) { skip("suiteChild"); return []; }
     const record = normalize(row);
-    if (!record) return [];
+    // if (!record) return [];
+    if (!record) { skip("invalidRecord"); return []; }
     discarded.delete(id);
     return [record];
   });
   const records = [...new Map(accepted.map((record) => [record.id, record])).values()];
   if (!allowEmpty && !records.length) throw new Error("没有找到有原始标识的正式历史记录。");
-  return { records, ignored: candidates.length - records.length, discarded };
+  // return { records, ignored: candidates.length - records.length, discarded };
+  if (accepted.length > records.length) skipped.duplicate = accepted.length - records.length;
+  return { records, ignored: candidates.length - records.length, skipped, discarded };
 }

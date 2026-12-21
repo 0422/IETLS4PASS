@@ -57,30 +57,32 @@ export interface WritingDiagnosisScope {
 
 const dimensions: WritingDimension[] = ["TA", "TR", "CC", "LR", "GRA"];
 
-export function writingDiagnosisSkill(task: WritingTask, mode: WritingDiagnosisMode) {
-  if (task === "1") return mode === "overall" ? "写作Task1-整体汇总分析.md" : "写作Task1-题型汇总分析.md";
-  if (mode === "overall") return "写作Task2-整体汇总分析.md";
-  return mode === "by_question_type" ? "写作Task2-题型汇总分析.md" : "写作Task2-话题汇总分析.md";
-}
+// export function writingDiagnosisSkill(task: WritingTask, mode: WritingDiagnosisMode) {
+// if (task === "1") return mode === "overall" ? "写作Task1-整体汇总分析.md" : "写作Task1-题型汇总分析.md";
+// if (mode === "overall") return "写作Task2-整体汇总分析.md";
+// return mode === "by_question_type" ? "写作Task2-题型汇总分析.md" : "写作Task2-话题汇总分析.md";
+// }
+//
+// // 2026-12-02：同一筛选范围的报告共用一个键，用于读取最新一份。
+// export function writingDiagnosisKey(scope: WritingDiagnosisScope) {
+// return `${scope.task}:${scope.mode}:${scope.mode === "overall" ? "" : scope.category}`;
+// }
+//
+// // 2026-12-02：题型与话题按题库既有顺序排列，未知分类排在后面。
+// const task1Types = ["柱状图", "表格", "曲线图", "饼状图", "混合图", "地图", "流程图"];
+// const task2Types = ["同意与否题", "利弊比较题", "双边讨论题", "报告类"];
+// const task2Topics = ["教育类", "科技类", "传统与文化类", "城市化与全球化", "政府类", "环境类", "媒体类", "社会生活类", "抽象类"];
+//
+// export function writingDiagnosisCategories(task: WritingTask, mode: WritingDiagnosisMode, available: readonly string[]) {
+// if (mode === "overall") return [];
+// const order = mode === "by_topic" ? task2Topics : task === "1" ? task1Types : task2Types;
+// const values = new Set(available.filter(Boolean));
+// const known = order.filter((value) => values.has(value));
+// const extra = [...values].filter((value) => !order.includes(value)).sort((left, right) => left.localeCompare(right, "zh-CN"));
+// return [...known, ...extra];
+// }
+// 2026-12-20：保留历史数据结构和统计格式测试，冻结旧模板选择、筛选和请求拼装。
 
-// 2026-12-02：同一筛选范围的报告共用一个键，用于读取最新一份。
-export function writingDiagnosisKey(scope: WritingDiagnosisScope) {
-  return `${scope.task}:${scope.mode}:${scope.mode === "overall" ? "" : scope.category}`;
-}
-
-// 2026-12-02：题型与话题按题库既有顺序排列，未知分类排在后面。
-const task1Types = ["柱状图", "表格", "曲线图", "饼状图", "混合图", "地图", "流程图"];
-const task2Types = ["同意与否题", "利弊比较题", "双边讨论题", "报告类"];
-const task2Topics = ["教育类", "科技类", "传统与文化类", "城市化与全球化", "政府类", "环境类", "媒体类", "社会生活类", "抽象类"];
-
-export function writingDiagnosisCategories(task: WritingTask, mode: WritingDiagnosisMode, available: readonly string[]) {
-  if (mode === "overall") return [];
-  const order = mode === "by_topic" ? task2Topics : task === "1" ? task1Types : task2Types;
-  const values = new Set(available.filter(Boolean));
-  const known = order.filter((value) => values.has(value));
-  const extra = [...values].filter((value) => !order.includes(value)).sort((left, right) => left.localeCompare(right, "zh-CN"));
-  return [...known, ...extra];
-}
 
 function band(value: string | undefined) {
   if (!value) return undefined;
@@ -166,25 +168,25 @@ export function writingDiagnosisPayload(scope: WritingDiagnosisScope, records: W
 }
 
 // 2026-12-02：Skill 文档放系统提示，筛选结果和统一指令放这一条用户消息。
-export function writingDiagnosisPrompt(payload: unknown) {
-  return [
-    "请根据随请求提供的写作历史汇总分析 Skill，对当前筛选范围内的全部单次作文 AI 分析结果进行学习诊断。",
-    "",
-    "要求：",
-    "1. 严格遵守当前 Task、分析模式及分类范围。",
-    "2. 综合分析所有有效练习，不逐篇复述历史报告。",
-    "3. 提炼有证据支持的共性问题、核心薄弱点及有效写作经验。",
-    "4. 区分真实错误、能力不足、可选表达优化和无法验证的问题。",
-    "5. 对核心薄弱点提供历史练习证据、具体解释及可执行的改进方法。",
-    "6. 汇总值得积累的词汇、搭配、句式或论证方法。",
-    "7. 根据实际问题给出针对性的下一阶段提升建议。",
-    "8. 不重新批改单篇作文，不重新评分，不生成完整范文或专项练习题。",
-    "9. 严格按照 Skill 规定的报告结构输出 Markdown，内容精炼、准确、清晰。",
-    "",
-    "以下为当前筛选范围内的练习记录及单次 AI 分析结果：",
-    "",
-    "```json",
-    JSON.stringify(payload, null, 2),
-    "```",
-  ].join("\n");
-}
+// export function writingDiagnosisPrompt(payload: unknown) {
+// return [
+// "请根据随请求提供的写作历史汇总分析 Skill，对当前筛选范围内的全部单次作文 AI 分析结果进行学习诊断。",
+// "",
+// "要求：",
+// "1. 严格遵守当前 Task、分析模式及分类范围。",
+// "2. 综合分析所有有效练习，不逐篇复述历史报告。",
+// "3. 提炼有证据支持的共性问题、核心薄弱点及有效写作经验。",
+// "4. 区分真实错误、能力不足、可选表达优化和无法验证的问题。",
+// "5. 对核心薄弱点提供历史练习证据、具体解释及可执行的改进方法。",
+// "6. 汇总值得积累的词汇、搭配、句式或论证方法。",
+// "7. 根据实际问题给出针对性的下一阶段提升建议。",
+// "8. 不重新批改单篇作文，不重新评分，不生成完整范文或专项练习题。",
+// "9. 严格按照 Skill 规定的报告结构输出 Markdown，内容精炼、准确、清晰。",
+// "",
+// "以下为当前筛选范围内的练习记录及单次 AI 分析结果：",
+// "",
+// "```json",
+// JSON.stringify(payload, null, 2),
+// "```",
+// ].join("\n");
+// }

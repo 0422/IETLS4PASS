@@ -5,7 +5,10 @@ import type { Answer, Answers, Explanation, PracticeRecord, ReadingExam } from "
 export type AssistantAttempt =
   // | { kind: "reading" | "listening"; bankId: string; examId: string; recordId?: string }
   // 2026-12-08：听力旧版题库 ID 仍能匹配同一节的历史提交。
-  | { kind: "reading" | "listening"; bankId: string; examId: string; legacyExamId?: string; recordId?: string }
+  // | { kind: "reading" | "listening"; bankId: string; examId: string; legacyExamId?: string; recordId?: string }
+  // 2026-12-19：阅读比较只允许附加同版历史判分。
+  | { kind: "reading"; bankId: string; examId: string; recordId?: string; readingSourceHash?: string }
+  | { kind: "listening"; bankId: string; examId: string; legacyExamId?: string; recordId?: string }
   | { kind: "writing"; task: "1" | "2"; questionId: string; bankId: string; recordId?: string }
   | { kind: "speaking"; topicId: string; recordId?: string };
 

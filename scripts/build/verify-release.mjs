@@ -129,6 +129,10 @@ async function verifyDist(directory) {
 
 const binaryName = "ietls4pass.exe";
 const nsisPlugins = new Set(["nsdialogs.dll", "system.dll", "nsis_tauri_utils.dll", "inetc.dll", "shelllink.dll", "startmenu.dll"]);
+// 2026-12-20：NSIS 3.13 的语言选择、WebView2 下载和默认向导图片只允许出现在安装器插件目录。
+nsisPlugins.add("langdll.dll");
+nsisPlugins.add("nsisdl.dll");
+nsisPlugins.add("modern-wizard.bmp");
 
 export function verifyInstallerPaths(paths) {
   const rejected = paths.filter((path) => {

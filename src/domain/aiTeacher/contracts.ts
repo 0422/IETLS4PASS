@@ -17,6 +17,7 @@ export interface Objective {
   basis: "stored_desktop" | "stored_legacy" | "unknown";
   items: { questionId: string; points: number; possible: number; questionType: string | null }[];
 }
+
 export interface SpeakingMessage {
   role: "user" | "assistant";
   content: string;
@@ -200,9 +201,41 @@ export interface ListeningTeacherStatus {
 export interface ListeningSourceRequest { bankId: string; examId: string; section: number; relative?: string }
 export interface OpenedListeningSource { text: string; token: string; sourceHash: string }
 export interface ListeningTeacherOverview {
+  // 2026-12-20：模型版和 stale 指向同一份报告，history 保持全模式分页。
+  nativeId: string;
+  modelReport: SessionAnalysisReport | null;
   attemptId: string; quality: Quality; evidenceCount: number; markCount: number; stale: boolean;
   shareable: Partial<Record<EvidenceKind, number>>; history: TeacherHistory;
 }
+
+// 2026-12-20：词汇、学情和助手按各自范围选作答，再核对同一作答的有效模型版。
+export function currentListeningReport(nativeId: string, overview?: ListeningTeacherOverview) {
+  const report = overview?.modelReport;
+  if (!overview || overview.nativeId !== nativeId || overview.stale || !report || !report.snapshotId
+    || report.attemptId !== overview.attemptId || report.mode !== "model"
+    || report.subject !== "listening" || report.subjectData.subject !== "listening") return undefined;
+  return report;
+}
+// 2026-12-20：按使用场景声明听力批量返回字段。详情、证据和历史列表只在回放时读取。
+export interface ListeningReportFields {
+  diagnosis: Pick<SessionAnalysisReport, "reportId" | "createdAt" | "mode"> & {
+    findings: Pick<Finding, "kind" | "statement">[];
+    subjectData: {
+      subject: "listening";
+      tips: Pick<TeacherTip, "action" | "successCriterion">[];
+      narrative?: {
+        summary: { statement: string } | null;
+        highlights: Pick<ListeningNarrative["highlights"][number], "explanation" | "practice">[];
+      } | null;
+    };
+  };
+  vocabulary: { weaknesses: Pick<WeaknessObservation, "code">[] };
+  assistant: Pick<SessionAnalysisReport, "reportId" | "version" | "createdAt" | "findings" | "weaknesses"> & {
+    model: string | null;
+    objective: Objective | null;
+  };
+}
+
 export interface ListeningReportManifest {
   items: { evidenceId: string; kind: EvidenceKind; questionIds: string[]; clipCandidate: boolean }[];
   sourceVersion: string | null; markCount: number | null;

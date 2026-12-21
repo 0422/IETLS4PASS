@@ -4,6 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { desktopAvailable, errorText } from "../../services/desktop";
+// 2026-12-19：将提交、复练和改判的实际写入登记到统一等待集合。
+import { trackWorkspaceWrite } from "../../services/workspaceWrites";
+import { useWorkspaceDraft } from "../../components/WorkspaceGuard";
 import { resourceFile } from "../../services/resourceDirectories";
 // import { answerWordAttemptsKey, saveAnswerWordAttempt, useAnswerWordAttempts } from "./attempts";
 // import type { AnswerWordAnswer, AnswerWordAttempt } from "./attempts";
@@ -231,12 +234,19 @@ export function Dictation({ kind, code, speed, mode }: {
   function persist(attempt: AnswerWordAttempt) {
     const next = updateAnswerWordPractice(beforeSubmission.current, attempt, replay);
     setSaved("saving");
-    void saveAnswerWordPractice(next).then(async () => {
+    // void saveAnswerWordPractice(next).then(async () => {
+    // 2026-12-19：沿用同一首答基准和提交标识，缓存更新后才结束等待。
+    const write = trackWorkspaceWrite(saveAnswerWordPractice(next).then(async () => {
       await cache.cancelQueries({ queryKey: answerWordAttemptsKey });
       cache.setQueryData<Map<string, AnswerWordPractice>>(answerWordAttemptsKey, (previous) => new Map(previous).set(key, next));
       setSaved("ok");
-    }, () => setSaved("error"));
+    // }, () => setSaved("error"));
+    }));
+    void write.catch(() => setSaved("error"));
+    return write;
   }
+  const failed = saved === "error" ? record.current : undefined;
+  useWorkspaceDraft(failed ? { label: "9988 听写记录保存失败", save: () => persist(failed) } : undefined);
 
   // 音频结束：等「间隔 + 该词的额外时长」再放下一词，最后一词结束后进入缓冲。
   function ended() {
@@ -345,6 +355,9 @@ export function Dictation({ kind, code, speed, mode }: {
       </span>
       {/* {phase === "ready" && <button type="button" className="button primary" onClick={start}>开始</button>} */}
       {/* 2026-12-04：查看已提交结果时隐藏开始按钮。 */}
+      {/* 2026-12-19：交卷结果显示和数据库确认分别反馈。 */}
+      {submitted && !viewing && (saved === "saving" || saved === "ok") &&
+        <span className="muted" role="status">{saved === "saving" ? "保存中…" : "已保存"}</span>}
       {!submitted && phase === "ready" && <button type="button" className="button primary" onClick={start}>开始</button>}
       {/* 2026-12-07：提示距离首题播放还有几秒。 */}
       {/* {phase === "countdown" && <span className="listening-time" role="status">{startRemaining} 秒后播放</span>} */}

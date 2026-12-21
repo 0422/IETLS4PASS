@@ -18,6 +18,8 @@ import {
 // import { trackWorkspaceWrite } from "../../services/workspaceWrites";
 // 2026-12-13：关窗与工作区操作也等待侧栏的最新笔记。
 import { registerWorkspaceWriter, trackWorkspaceWrite } from "../../services/workspaceWrites";
+// 2026-12-19：侧栏继续自动保存，失败后放弃草稿必须明确确认。
+import { saveStatus, useWorkspaceLeave } from "../../components/WorkspaceGuard";
 import { NoteMarkdown } from "../../components/NoteMarkdown";
 // 2026-12-13：题目关联由用户在笔记侧栏主动添加。
 // import { linkPracticeNote, practiceReference, readPracticeNote } from "../../domain/practiceNote";
@@ -93,6 +95,7 @@ export function flushNote(cache: ReturnType<typeof useQueryClient>, id: string):
 }
 
 export function useNoteEditor() {
+  const leave = useWorkspaceLeave();
   const cache = useQueryClient();
   const [selected, setSelected] = useState<CourseNoteTreeEntry>();
   // const [draft, setDraft] = useState<NoteDraft>();
@@ -209,7 +212,9 @@ export function useNoteEditor() {
     cache.setQueryData(courseNoteDraftKey(id), true);
     cache.setQueryData<PendingNote>(noteBufferKey(id), { ...value, content, error: undefined });
     // 2026-12-13：保留失败草稿的关窗检查，直至保存成功或用户明确放弃。
-    if (!noteWriters.has(id)) noteWriters.set(id, registerWorkspaceWriter(() => flushNote(cache, id)));
+    // if (!noteWriters.has(id)) noteWriters.set(id, registerWorkspaceWriter(() => flushNote(cache, id)));
+    // 2026-12-19：离开路由时也等到最后一次编辑已写入。
+    if (!noteWriters.has(id)) noteWriters.set(id, registerWorkspaceWriter(() => flushNote(cache, id), true));
   }
 
   function finish() {
@@ -221,9 +226,12 @@ export function useNoteEditor() {
   }
 
   // 2026-12-13：遇到外部修改时可先复制内容，再明确放弃冲突草稿并读取磁盘版本。
-  function discard() {
+  // function discard() {
+  // 2026-12-19：确认放弃前保持失败缓冲与原始版本。
+  async function discard() {
     if (!pending?.error || pending.saving || noteWrites.has(id)
-      || !window.confirm("放弃尚未保存的草稿并重新读取笔记？如需保留这段文字，请先复制。")) return;
+      // || !window.confirm("放弃尚未保存的草稿并重新读取笔记？如需保留这段文字，请先复制。")) return;
+      || !await leave([{ label: "侧栏笔记保存失败，仍有未保存的草稿" }])) return;
     cache.setQueryData(noteBufferKey(id), null);
     clearNoteWriter(cache, id);
     setEditing(false);
@@ -280,8 +288,8 @@ export function NoteEditorPanel({ editor, attempt }: { editor: ReturnType<typeof
           <button type="button" className="button primary" disabled={save.isPending || assistantWriting || draft.content === draft.originalContent}
             onClick={() => save.mutate(draft)}>{save.isPending ? "保存中…" : "保存"}</button> */}
           {/* 2026-12-13：完成编辑会等待最后一段输入保存后再渲染 Markdown。 */}
-          <span className="muted" role="status">{save.isPending ? "保存中…" : editor.error ? "未保存"
-            : draft.content === draft.originalContent ? "已保存" : "待保存"}</span>
+          {/* 2026-12-19：只有实际写入成功后才报告已保存。 */}
+          <span className="muted" role="status">{saveStatus(draft.content !== draft.originalContent, save.isPending, !!editor.error)}</span>
           <button type="button" className="button secondary" disabled={save.isPending || assistantWriting} onClick={finish}>
             {editor.error ? "重试保存" : "完成编辑"}
           </button>

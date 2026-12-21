@@ -1,0 +1,13 @@
+{
+  "description": "2026-12-13：真题资料查询与题库界面使用同一份听力题型清单。",
+  "kinds": ["progress", "attempts", "detail", "notes", "vocabulary", "diagnosis"],
+  "subjects": ["listening", "reading", "speaking", "writing"],
+  "listeningQuestionTypes": {
+    "填空": "fill",
+    "单选": "single-choice",
+    "多选": "multiple-choice",
+    "匹配": "matching",
+    "地图": "map"
+  },
+  "maxQueries": 4
+}

@@ -3,12 +3,7 @@
     "whale-girl-assistant.png",
     "fonts/source-sans-3/LICENSE.md",
     "fonts/source-sans-3/SourceSans3VF-Upright.ttf.woff2",
-    "fonts/source-sans-3/SourceSans3VF-Italic.ttf.woff2",
-    "pronunciation-audio/photograph.wav",
-    "pronunciation-audio/photography.wav",
-    "pronunciation-audio/sheep.wav",
-    "pronunciation-audio/ship.wav",
-    "pronunciation-audio/weak-to.wav"
+    "fonts/source-sans-3/SourceSans3VF-Italic.ttf.woff2"
   ],
   "runtime": ["ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"],
   "vocabulary": ["ielts_core.json", "ielts_538.json", "awl.json", "ecdict.json", "ECDICT_LICENSE.txt"],

@@ -39,17 +39,19 @@ test("仅支持且已验证的能力可以用于当前题，离线或未启用�
   assert.deepEqual(assessmentAvailability({ ...model, capabilities: { reduction: "supported" } }, required), { state: "ready" });
 });
 
-test("示范素材是可读的 WAV 音频，最小对立词使用不同音频", () => {
-  const audio = new Map();
-  for (const exercise of exercises.filter(({ audio }) => audio)) {
-    const file = readFileSync(new URL(".." + exercise.audio.replace("/pronunciation-audio/", "/public/pronunciation-audio/"), import.meta.url));
-    assert.equal(file.toString("ascii", 0, 4), "RIFF");
-    assert.equal(file.toString("ascii", 8, 12), "WAVE");
-    assert.equal(file.readUInt32LE(24), 16000);
-    assert(file.length > 1000);
-    audio.set(exercise.id, file);
+// 2026-12-20：移除静态示范后仍按原题 ID 朗读，辨音词与判分选项必须对应。
+test("发音练习保留原题和朗读文本，不依赖静态音频", () => {
+  const spoken = exercises.filter(({ kind }) => kind !== "knowledge");
+  assert.deepEqual(Object.fromEntries(spoken.map(({ id, reference }) => [id, reference])), {
+    "vowel-ship": "ship", "vowel-sheep": "sheep",
+    "stress-photograph": "photograph", "stress-photography": "photography",
+    "weak-to-listen": "I need to leave.", "weak-to-assess": "I need to leave.",
+  });
+  for (const item of spoken) {
+    assert.equal(item.locale, "en-US");
+    assert.equal("audio" in item, false);
+    if (item.kind === "listening") assert.equal(item.options[item.correctOption].split(" ")[0], item.reference);
   }
-  assert.notDeepEqual(audio.get("vowel-ship"), audio.get("vowel-sheep"));
 });
 
 test("在内存工作区测试新命名空间及备份过滤查询，不访问用户数据库", () => {
@@ -63,7 +65,15 @@ test("在内存工作区测试新命名空间及备份过滤查询，不访问�
     insertDocument.run("pronunciation-attempts", "attempt-1", '{"exerciseId":"weak-to-assess"}');
     insertDocument.run("pronunciation-private", "model-a", '"ciphertext-fixture"');
     const rust = readFileSync(new URL("../src-tauri/src/store.rs", import.meta.url), "utf8");
-    const backupQuery = rust.match(/"SELECT collection, id, document_json FROM workspace_documents\s+WHERE collection <> \?2 AND \(\?1 IS NULL OR collection = \?1\) ORDER BY collection, id"/)?.[0];
+    // const backupQuery = rust.match(/"SELECT collection, id, document_json FROM workspace_documents\s+WHERE collection <> \?2 AND \(\?1 IS NULL OR collection = \?1\) ORDER BY collection, id"/)?.[0];
+    // 2026-12-20：按集合的索引查询与完整备份均须排除私有凭据。
+    const backupQuery = rust.match(/"SELECT collection, id, document_json FROM workspace_documents\s+WHERE \?1 IS NULL AND collection <> \?2 ORDER BY collection, id"/)?.[0];
+    const byCollection = rust.match(/"SELECT collection, id, document_json FROM workspace_documents\s+WHERE collection = \?1 AND collection <> \?2 ORDER BY collection, id"/)?.[0];
+    assert(byCollection);
+    const read = db.prepare(byCollection.slice(1, -1).replaceAll(/\?[12]/g, (param) => "$arg" + param[1]));
+    assert.deepEqual(read.all({ $arg1: "pronunciation-private", $arg2: "pronunciation-private" }), []);
+    assert.deepEqual(read.all({ $arg1: "settings", $arg2: "pronunciation-private" }).map(({ id }) => id),
+      ["existing", "pronunciation-models"]);
     assert(backupQuery);
     const rows = db.prepare(backupQuery.slice(1, -1).replaceAll(/\?[12]/g, (param) => "$arg" + param[1]))
       .all({ $arg1: null, $arg2: "pronunciation-private" });

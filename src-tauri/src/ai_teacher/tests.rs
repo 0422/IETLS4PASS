@@ -46,6 +46,51 @@ fn insert(db: &Database, id: &str, subject: Subject) {
     }
 }
 
+// 2026-12-20：点查与旧列表过滤逐项比对，覆盖父项单边引用、同号不同库和不同连接的写入。
+#[test]
+fn listening_point_read_matches_retired_suite_filter() {
+    let fixture = Fixture::new();
+    let db = fixture.database();
+    let mut rows = Vec::new();
+    for id in ["child", "separate", "active", "marked", "only-id", "empty-children", "suite:old"] {
+        rows.push(native(id, Subject::Listening));
+    }
+    rows[3]["metadata"] = json!({"suitePosition":1});
+    rows[5]["children"] = json!([]);
+    rows.push(json!({"kind":"suite","id":"parent","raw":{"suiteResults":[
+        {"recordId":"child","bankId":"fixture"}, {"id":"separate","bankId":"other"}, "only-id"
+    ]}}));
+    rows.push(native("reading", Subject::Reading));
+    let check = || {
+        let accepted = crate::store::read_records(&db.lock().unwrap()).unwrap();
+        for row in &rows {
+            let id = row["id"].as_str().unwrap();
+            let valid = accepted.iter().any(|r| r["id"] == id && r["kind"] == "listening");
+            assert_eq!(commands::listening_overview(&db, id).is_ok(), valid, "{id}");
+            let conn = db.lock().unwrap();
+            assert_eq!(repo::native_attempt(&conn, Subject::Listening, id).is_ok(), valid, "{id}");
+        }
+    };
+    for row in &rows {
+        db.lock().unwrap().execute("INSERT INTO practice_records VALUES (?1,?2,?3)",
+            params![row["id"].as_str(), stamp(), row.to_string().replace("suiteResults", "suite\\u0052esults")]).unwrap();
+    }
+    check();
+    let ids = ["child", "active", "separate", "missing", "active"].map(str::to_owned);
+    let batch = commands::listening_reports(&db, &ids, commands::ListeningPurpose::Vocabulary).unwrap();
+    assert_eq!(batch.as_object().unwrap().len(), 4);
+    assert!(batch["child"].is_null() && batch["missing"].is_null());
+    assert_eq!(batch["separate"], json!({"stale":false,"report":null}));
+    assert_eq!(batch["active"], batch["separate"]);
+    assert!(commands::listening_reports(&db, &vec!["active".into(); 65], commands::ListeningPurpose::Diagnosis).is_err());
+    let other = Connection::open(fixture.path().join("ietls4pass.db")).unwrap();
+    other.execute("DELETE FROM practice_records WHERE id='parent'", []).unwrap();
+    assert!(commands::listening_overview(&db, "child").is_ok());
+    db.lock().unwrap().execute("INSERT INTO practice_records VALUES ('parent',?1,?2)",
+        params![stamp(), json!({"id":"parent","children":["active"]}).to_string()]).unwrap();
+    assert!(commands::listening_overview(&db, "active").is_err());
+}
+
 fn empty_candidate() -> String { json!({"findings":[],"weaknesses":[]}).to_string() }
 fn destination() -> Destination { Destination { model:"fixture-only".into(),origin:"mock://local".into(),fingerprint:hash::bytes(b"mock") } }
 
@@ -254,6 +299,64 @@ fn migration_is_opt_in_preserves_native_rows_and_rolls_back_conflicts() {
     assert_eq!(conn.query_row("SELECT count(*) FROM sqlite_schema WHERE name='learning_attempts'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
 }
 
+// 2026-12-20：模拟已发布的 010 库，触发器替换和命名迁移登记必须原子提交。
+#[test]
+fn teacher_cleanup_migration_defers_rolls_back_and_runs_once() {
+    let fixture = Fixture::new();
+    let marker = |db: &Connection| db.query_row(
+        "SELECT count(*) FROM workspace_schema_migrations WHERE name='016_teacher_evidence_cleanup'",
+        [], |row| row.get::<_, i64>(0)).unwrap();
+    let triggers = |db: &Connection| db.query_row(
+        "SELECT group_concat(sql) FROM (SELECT sql FROM sqlite_schema
+         WHERE type='trigger' AND name LIKE 'teacher_%' ORDER BY name)",
+        [], |row| row.get::<_, String>(0)).unwrap();
+    let original = Database::open_with_teacher(fixture.path(), false).unwrap();
+    {
+        let db = original.lock().unwrap();
+        assert_eq!(marker(&db), 0);
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 9);
+    }
+    drop(original);
+    let enabled = fixture.database();
+    assert_eq!(marker(&enabled.lock().unwrap()), 1);
+    drop(enabled);
+
+    let old = Fixture::new();
+    let previous = Database::open_with_teacher(old.path(), false).unwrap();
+    let before = {
+        let db = previous.lock().unwrap();
+        db.execute_batch(repo::MIGRATION).unwrap();
+        db.execute_batch("PRAGMA user_version=10;
+            INSERT INTO learning_evidence_blobs VALUES (lower(hex(zeroblob(32))),1,X'AB',1);
+            CREATE TRIGGER fail_016 BEFORE INSERT ON workspace_schema_migrations
+            WHEN NEW.name='016_teacher_evidence_cleanup'
+            BEGIN SELECT RAISE(ABORT,'synthetic registration failure'); END;").unwrap();
+        triggers(&db)
+    };
+    drop(previous);
+    assert!(Database::open_with_teacher(old.path(), false).is_err());
+    {
+        let db = Connection::open(old.path().join("ietls4pass.db")).unwrap();
+        assert_eq!(triggers(&db), before);
+        assert_eq!(marker(&db), 0);
+        db.execute_batch("DROP TRIGGER fail_016").unwrap();
+    }
+    let schema_version = |db: &Connection| db.pragma_query_value(None, "schema_version", |r| r.get::<_, i64>(0)).unwrap();
+    let version = {
+        let migrated = Database::open_with_teacher(old.path(), false).unwrap();
+        let db = migrated.lock().unwrap();
+        assert_eq!(marker(&db), 1);
+        assert_ne!(triggers(&db), before);
+        schema_version(&db)
+    };
+    let reopened = old.database();
+    let db = reopened.lock().unwrap();
+    assert_eq!(schema_version(&db), version);
+    assert_eq!(marker(&db), 1);
+    assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 10);
+    assert_eq!(db.query_row("SELECT hex(data) FROM learning_evidence_blobs", [], |r| r.get::<_, String>(0)).unwrap(), "AB");
+}
+
 fn prepared(db: &Database, id: &str, mode: Mode, bound: Option<model::BoundPrompts>) -> repo::Prepared {
     let (attempt,snapshot)=commands::prepare(db,Subject::Listening,id,None).unwrap();
     let granted = if mode == Mode::Model {
@@ -327,6 +430,70 @@ impl Provider for Mock {
     }
 }
 
+// 2026-12-20：同一题的不同作答互不借版，模型报告的过期状态只取它自身的证据快照。
+#[test]
+fn listening_model_selection_is_scoped_and_independent_of_history_order() {
+    let fixture = Fixture::new();
+    prompts::initialize(fixture.path()).unwrap();
+    let db = fixture.database();
+    let bound = model::assemble_teacher_prompts(prompts::teacher_templates_at(fixture.path()).unwrap()).unwrap();
+    let publish = |id: &str, mode: Mode, request_id: &str| {
+        let request = prepared(&db, id, mode, (mode == Mode::Model).then(|| bound.clone()));
+        let job = enqueue(&db, &request, request_id).job;
+        let provider = Mock::new(vec![Reply::Text(empty_candidate())]);
+        run(&db, claim(&db), if mode == Mode::Model { Some(&provider) } else { None });
+        latest(&db, &job).report_id.unwrap()
+    };
+    let overview = |id| commands::listening_overview(&db, id).unwrap();
+    // 2026-12-20：每种顺序都将批量输出与该作答的完整详情逐一核对。
+    let check_batch = || {
+        let ids = ["model-first", "rules-first", "no-report"].map(str::to_owned);
+        let batch = commands::listening_reports(&db, &ids, commands::ListeningPurpose::Assistant).unwrap();
+        for id in &ids {
+            let full = commands::listening_overview(&db, id).unwrap();
+            assert_eq!(batch[id]["stale"], full["stale"]);
+            if full["stale"] == true || full["modelReport"].is_null() {
+                assert!(batch[id]["report"].is_null());
+            } else {
+                assert_eq!(batch[id]["report"]["reportId"], full["modelReport"]["reportId"]);
+                assert_eq!(batch[id]["report"]["version"], full["modelReport"]["version"]);
+            }
+        }
+    };
+    for id in ["model-first", "rules-first", "no-report"] { insert(&db, id, Subject::Listening); }
+    let one = publish("model-first", Mode::Model, "first");
+    assert_eq!(overview("model-first")["modelReport"]["reportId"], one);
+    assert!(overview("no-report")["modelReport"].is_null());
+    let local = publish("rules-first", Mode::LocalRules, "first");
+    let rules = overview("rules-first");
+    assert!(rules["modelReport"].is_null());
+    assert_eq!(rules["history"]["reports"][0]["reportId"], local);
+    check_batch();
+    let two = publish("rules-first", Mode::Model, "second");
+    assert_eq!(overview("rules-first")["modelReport"]["reportId"], two);
+    db.lock().unwrap().execute("INSERT INTO workspace_documents VALUES('listening-highlights','question:model-first',?1)",
+        [json!([{"text":"new mark"}]).to_string()]).unwrap();
+    let later = publish("model-first", Mode::LocalRules, "second");
+    let mixed = overview("model-first");
+    assert_eq!(mixed["history"]["reports"][0]["reportId"], later);
+    assert_eq!(mixed["modelReport"]["reportId"], one);
+    assert_ne!(mixed["history"]["reports"][0]["snapshotId"], mixed["modelReport"]["snapshotId"]);
+    assert_eq!(mixed["stale"], true);
+    check_batch();
+    let history = repo::history(&db.lock().unwrap(), mixed["attemptId"].as_str().unwrap(),
+        mixed["history"]["nextCursor"].as_i64(), 1).unwrap();
+    assert_eq!(history.reports[0].report_id, one);
+    let newer = publish("model-first", Mode::Model, "third");
+    publish("model-first", Mode::LocalRules, "fourth");
+    let updated = overview("model-first");
+    assert_eq!(updated["modelReport"]["reportId"], newer);
+    assert_eq!(updated["modelReport"]["version"], 3);
+    assert_eq!(updated["stale"], false);
+    check_batch();
+    assert!(overview("no-report")["modelReport"].is_null());
+    assert_eq!(repo::listening_states(&db.lock().unwrap()).unwrap()["model-first"]["hasReport"], true);
+}
+
 // 2026-11-29：一份混合好坏项目的回复仅派发一次，保存合格内容及略过原因。
 #[test]
 fn listening_job_commits_valid_parts_and_explains_omissions() {
@@ -380,6 +547,22 @@ fn listening_job_commits_valid_parts_and_explains_omissions() {
     assert_eq!(saved.findings.len(), 1);
     assert_eq!(saved.weaknesses.len(), 1);
     assert_eq!(saved.weaknesses[0].code, "L_SPELLING_FORM");
+    // 2026-12-20：词表只得弱项编码，学情保留原文摘要，助手不带快照、原始作答和历史。
+    drop(conn);
+    let projection = |purpose| commands::listening_reports(&db, &["partial-reply".into()], purpose)
+        .unwrap()["partial-reply"]["report"].clone();
+    let words = projection(commands::ListeningPurpose::Vocabulary);
+    assert_eq!(words, json!({"weaknesses":[{"code":"L_SPELLING_FORM"}]}));
+    let summary = projection(commands::ListeningPurpose::Diagnosis);
+    assert_eq!(summary["findings"][0]["statement"], saved.findings[0].statement);
+    assert_eq!(summary["subjectData"]["narrative"]["summary"]["statement"], "Review the answer spelling.");
+    assert_eq!(summary["reportId"], saved.report_id);
+    assert!(summary.get("facts").is_none() && summary["findings"][0].get("evidenceIds").is_none());
+    let assistant = projection(commands::ListeningPurpose::Assistant);
+    assert_eq!(assistant["findings"], json!(saved.findings));
+    assert_eq!(assistant["weaknesses"], json!(saved.weaknesses));
+    assert_eq!(assistant["objective"], json!(saved.facts.objective));
+    assert_eq!(assistant.as_object().unwrap().len(), 7);
     assert!(saved.provenance.omissions.iter().any(|item| {
         item.section == ReportSection::Weaknesses && item.reason == "TAXONOMY_EVIDENCE_INSUFFICIENT" && item.count == 1
     }));
@@ -389,6 +572,42 @@ fn listening_job_commits_valid_parts_and_explains_omissions() {
     assert!(narrative.summary.is_some());
     assert_eq!(narrative.tips.len(), 1);
     assert!(narrative.highlights.is_empty());
+}
+
+// 2026-12-20：沿用隔离目录验证同名遮蔽、旧版名称、个人文档和实际加载的内容版本。
+#[test]
+fn prompt_paths_are_distinct_and_only_the_resolved_template_is_effective() {
+    let fixture = Fixture::new();
+    let root = fixture.path();
+    let name = "study-summary.md";
+    fs::write(root.join(name), "personal root").unwrap();
+    fs::write(root.join("writing-coach.md"), "old").unwrap();
+    fs::write(root.join("写作Task1-题型汇总分析.md"), "old report").unwrap();
+    fs::write(root.join("mine.md"), "mine").unwrap();
+    prompts::initialize(root).unwrap();
+    let original = prompts::load_template(root, name).unwrap();
+    assert_eq!(original.content, "personal root");
+    fs::create_dir_all(root.join("汇总分析")).unwrap();
+    fs::write(root.join("汇总分析").join(name), "group").unwrap();
+    fs::write(root.join("写作").join(name), "wrong group").unwrap();
+    let entries = json!(prompts::list_prompt_at(root).unwrap());
+    let get = |id: &str| entries.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(get(name)["kind"], "active");
+    assert_eq!(get("./study-summary.md")["kind"], "shadowed");
+    assert_eq!(get("写作/study-summary.md")["activePath"], get(name)["path"]);
+    assert_eq!(get("writing-coach.md")["kind"], "legacy");
+    assert_eq!(get("写作Task1-题型汇总分析.md")["kind"], "legacy");
+    assert_eq!(get("mine.md")["kind"], "personal");
+    let active = prompts::load_template(root, name).unwrap();
+    assert_eq!(active.content, "group");
+    prompts::save_prompt_at(root, name, "new version", &active.revision).unwrap();
+    prompts::initialize(root).unwrap();
+    let updated = prompts::load_template(root, name).unwrap();
+    assert_eq!(updated.content, "new version");
+    assert_ne!(updated.revision, active.revision);
+    assert_eq!(prompts::load_template(root, "./study-summary.md").unwrap().content, "personal root");
+    assert_eq!(fs::read_to_string(root.join("写作").join(name)).unwrap(), "wrong group");
+    assert_eq!(fs::read_to_string(root.join("mine.md")).unwrap(), "mine");
 }
 
 #[test]

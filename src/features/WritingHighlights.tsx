@@ -2,7 +2,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // import { useLayoutEffect, useState, type RefObject } from "react";
 // 2026-12-03：等题面 HTML 写入后再定位保存的范围。
+// 2026-12-20：复用标注区间与更新，保留题面、范文、解析及词汇来源信息。
 import { useEffect, useState, type RefObject } from "react";
+import { sameHighlightRange, updateHighlight } from "../domain/highlights";
 import { writingHighlightAttribute, writingHighlightCollection, writingVocabularySelection,
   type WritingHighlights, type WritingHighlightSurface } from "../domain/writingHighlights";
 import { writingVocabularyEntryId } from "../domain/writingVocabulary";
@@ -61,7 +63,9 @@ export function WritingHighlightActions({ root, question, bankId, mountedContent
     const end = start + text.length;
     const raw = block.textContent ?? "";
     if (raw.slice(start, end) !== text) { setMessage("请选择同一区域内的一段文字。"); return; }
-    const selected = marks.find((mark) => mark.blockId === range.blockId && mark.start === start && mark.end === end && mark.text === text);
+    // const selected = marks.find((mark) => mark.blockId === range.blockId && mark.start === start && mark.end === end && mark.text === text);
+    const position = { blockId: range.blockId, start, end, text };
+    const selected = marks.find((mark) => sameHighlightRange(mark, position));
     const overlapping = (mark: WritingHighlights["marks"][number]) => mark.blockId === range.blockId && mark.start < end && mark.end > start;
     setMessage("");
     if (action === "remove") { save.mutate(marks.filter((mark) => !overlapping(mark))); return; }
@@ -69,9 +73,12 @@ export function WritingHighlightActions({ root, question, bankId, mountedContent
     const submissionId = block.closest<HTMLElement>("[data-typing-submission]")?.dataset.typingSubmission;
     const left = raw.slice(0, start).match(/[^.!?。！？\n]*$/u)?.[0] ?? "";
     const right = raw.slice(end).match(/^[^.!?。！？\n]*[.!?。！？]?/u)?.[0] ?? "";
-    save.mutate([...marks.filter((mark) => mark !== selected), { ...range, start, end, text, surface, submissionId,
+    // save.mutate([...marks.filter((mark) => mark !== selected), { ...range, start, end, text, surface, submissionId,
+    // vocabulary: action === "word", context: `${left.slice(-250)}${text}${right.slice(0, 250)}`.trim(),
+    // createdAt: selected?.createdAt ?? new Date().toISOString() }]);
+    save.mutate(updateHighlight(marks, { ...position, surface, submissionId,
       vocabulary: action === "word", context: `${left.slice(-250)}${text}${right.slice(0, 250)}`.trim(),
-      createdAt: selected?.createdAt ?? new Date().toISOString() }]);
+      createdAt: selected?.createdAt ?? new Date().toISOString() }));
   }
 
   // return <div className="table-actions listening-annotation-actions" role="group" aria-label="写作高亮">

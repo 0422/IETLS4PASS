@@ -1,5 +1,8 @@
 // 2026-12-03：打字大厅连接有效词表、本机轮次、按模式统计和错词复练。
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+// 2026-12-19：只等当前打字记录落盘和刷新缓存，重试继续使用同一份轮次快照。
+import { trackWorkspaceWrite } from "../services/workspaceWrites";
+import { useWorkspaceDraft } from "../components/WorkspaceGuard";
 // 2026-12-03：主操作和记录入口沿用应用的线性图标。
 // import { ArrowRight, ClipboardList, History } from "lucide-react";
 // 2026-12-08：题面用扬声器按钮播放当前词。
@@ -260,6 +263,8 @@ export function TypingPractice() {
   // const core = useVocabularyEntries("ielts_core", config.mode === "meaning" && (config.source !== "vocabulary" || config.listId !== "ielts_core"));
   const busy = useIsMutating({ mutationKey: typingWriteKey }) > 0;
   const writing = useRef(false);
+  // 2026-12-19：重试成功也要执行本次提交原有的进入练习或查看结果操作。
+  const afterWrite = useRef<() => void>();
   const write = useMutation({ mutationKey: typingWriteKey, mutationFn: async ({ collection, value }: TypingWrite) => {
     await desktop.put(collection, value.id, value);
     const queryKey = documentsKey(collection);
@@ -332,8 +337,14 @@ export function TypingPractice() {
   function persist(payload: TypingWrite, done?: () => void) {
     if (writing.current || busy) return;
     writing.current = true;
-    write.mutate(payload, { onSuccess: () => done?.(), onSettled: () => { writing.current = false; } });
+    afterWrite.current = done;
+    // write.mutate(payload, { onSuccess: () => done?.(), onSettled: () => { writing.current = false; } });
+    // 2026-12-19：在点击时同步登记，防止快速离页或备份早于 mutationFn。
+    void trackWorkspaceWrite(write.mutateAsync(payload, { onSuccess: () => done?.(),
+      onSettled: () => { writing.current = false; } })).catch(() => {});
   }
+  const failedWrite = write.isError ? write.variables : undefined;
+  useWorkspaceDraft(failedWrite ? { label: "打字练习记录保存失败", save: () => write.mutateAsync(failedWrite) } : undefined);
 
   function begin(settings: TypingConfig, words: TypingWord[], previous: string[] = []) {
     if (disabled || active || !words.length) return;
@@ -359,6 +370,9 @@ export function TypingPractice() {
 
   const returnHome = () => setView("home");
   return <div className="typing-page" aria-label="打字练习">
+    {/* 2026-12-19：失败时继续提交同一条记录，不生成第二次作答。 */}
+    {failedWrite && <button className="button secondary" type="button" disabled={busy}
+      onClick={() => persist(failedWrite, afterWrite.current)}>重试保存</button>}
     {problem && <p className="notice danger" role="alert">{errorText(problem)}</p>}
     {!desktopAvailable() && <p className="notice" role="status">请在桌面应用中练习。</p>}
     {/* {view === "exercise" && viewed && !viewed.finishedAt ? <Exercise key={`${viewed.id}:${viewed.cursor}`} session={viewed}

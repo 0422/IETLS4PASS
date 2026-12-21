@@ -1,0 +1,53 @@
+{
+  "commands": [
+    "pronunciada_runtime_available", "pronunciation_settings", "save_pronunciation_model",
+    "delete_pronunciation_model", "select_pronunciation_model", "test_pronunciation_model",
+    "list_documents", "save_pronunciation_attempt", "read_pronunciation_audio",
+    "assess_pronunciation", "cancel_pronunciation_assessment", "teacher_listening_status",
+    "teacher_open_listening_source", "teacher_capture_listening_evidence", "teacher_listening_overview",
+    "teacher_listening_reports",
+    "teacher_list_reports", "teacher_listening_states", "teacher_prepare_analysis",
+    "teacher_start_analysis", "teacher_get_job", "teacher_cancel_job",
+    "list_records", "save_listening_draft", "commit_listening_section",
+    "save_record", "commit_writing_submission", "begin_report",
+    "save_writing_failure", "open_reading_draft", "save_reading_draft",
+    "apply_review_feedback", "put_document", "remove_vocabulary_words",
+    "delete_document", "preview_workspace_restore", "apply_workspace_restore",
+    "choose_workspace_backup_file", "preview_workspace_backup_location", "apply_workspace_backup_location",
+    "export_workspace_backup_file", "list_workspace_backups", "create_workspace_backup",
+    "delete_workspace_backup", "workspace_info", "workspace_generation",
+    "reset_workspace", "retry_default_library", "list_ai_models",
+    "save_ai_model", "select_ai_model", "delete_ai_model",
+    "set_ai_model_variant", "test_ai_model", "generate_llm_text",
+    "grade_writing_task1", "save_writing_task1_analysis", "list_assistant_sessions",
+    "list_assistant_turns", "send_assistant_message", "list_assistant_folders",
+    "manage_assistant_history", "apply_assistant_append", "create_assistant_note",
+    "save_speaking_session", "read_speaking_audio", "prepare_speaking_pronunciation",
+    "assess_speaking_reply", "transcribe_speaking_audio", "list_course_notes",
+    "read_course_note", "create_course_note", "save_course_note",
+    "rename_course_note", "move_course_note", "delete_course_note",
+    "create_course_note_folder", "rename_course_note_folder", "delete_course_note_folder",
+    "list_prompt_documents", "read_prompt_document", "save_prompt_document",
+    "list_resource_directories", "choose_resource_directory", "reset_resource_directory",
+    "list_extensive_listening", "remove_extensive_listening_person", "list_bank_folders",
+    "restore_extensive_listening_person",
+    "list_unbound_backup_banks", "reconnect_backup_bank", "scan_bank_folder",
+    "read_bank_text", "save_writing_explanation", "read_bank_media",
+    "open_bank_pdf"
+  ],
+  "events": [
+    "startup", "page_render", "window_error",
+    "unhandled_rejection", "backup_file"
+  ],
+  "ignored": [
+    "record_diagnostic", "diagnostic_report", "configure_diagnostics",
+    "clear_diagnostics", "delete_records", "export_workspace",
+    "read_workspace_backup", "teacher_get_report", "teacher_get_evidence",
+    "teacher_listening_manifest", "teacher_listening_clip"
+  ],
+  "errorCodes": [
+    "cancelled", "timeout", "conflict",
+    "denied", "invalid", "network",
+    "storage", "unavailable", "unknown"
+  ]
+}

@@ -56,7 +56,9 @@ fn folder_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BankFolder> {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct BackupBankSource { id: String, kind: String, title: String }
 
-const RESTORE_SOURCE_PREFIX: &str = "restore-bank:";
+// const RESTORE_SOURCE_PREFIX: &str = "restore-bank:";
+// 2026-12-20：通用写入须与题库恢复共用保留键前缀。
+pub(super) const RESTORE_SOURCE_PREFIX: &str = "restore-bank:";
 
 pub(super) fn backup_sources(connection: &Connection) -> CommandResult<Vec<BackupBankSource>> {
     let mut query = connection.prepare("SELECT id, kind, title FROM bank_folders ORDER BY id").map_err(message)?;
@@ -429,6 +431,8 @@ pub async fn read_bank_text(db: State<'_, Database>, id: String, relative: Strin
 #[tauri::command]
 pub fn save_writing_explanation(
     db: State<'_, Database>, id: String, relative: String, document: String,
+    // 2026-12-19：要求编辑开始时的完整题源指纹，不能用保存时读到的版本代替。
+    expected_revision: String,
 ) -> CommandResult<()> {
     let _lock = WRITING_WRITES.lock().map_err(|_| "写作题库暂不可用。".to_string())?;
     let folder = { let connection = db.lock()?; lookup(&connection, &id)? };
@@ -437,25 +441,60 @@ pub fn save_writing_explanation(
     let root = fs::canonicalize(&folder.root).map_err(message)?;
     let path = relative_file(&root, &relative)?;
     if extension(&path) != "json" { return Err("写作讲解只能保存在题目 JSON 中。".into()); }
-    let original = fs::read_to_string(&path).map_err(message)?;
+    // 2026-12-19：在同一写锁内核对原件、写临时文件并发布，失败时不再直接写原件。
+    let directory = path.parent().ok_or("找不到写作题源所在目录。")?;
+    write_writing_document(directory, &path, document, &expected_revision)
+}
+
+// 2026-12-19：只允许修改同一版本的讲解，原件决定是否保留一个 UTF-8 BOM。
+fn write_writing_document(directory: &Path, path: &Path, document: String, expected_revision: &str) -> CommandResult<()> {
+    const CONFLICT: &str = "题源已在其他位置修改，未覆盖原文件。请先复制草稿，再重新加载。";
+    // let original = fs::read_to_string(&path).map_err(message)?;
+    let original = fs::read_to_string(path).map_err(message)?;
+    if super::notes::revision(&original) != expected_revision { return Err(CONFLICT.into()); }
+    if original.starts_with("\u{feff}\u{feff}") {
+        return Err("题源含重复的 UTF-8 BOM，已停止写入。请先备份并检查原文件。".into());
+    }
     let before: Value = serde_json::from_str(original.strip_prefix('\u{feff}').unwrap_or(&original))
         .map_err(|_| "写作题源不是有效的 JSON。".to_owned())?;
-    let after: Value = serde_json::from_str(document.strip_prefix('\u{feff}').unwrap_or(&document))
+    // let after: Value = serde_json::from_str(document.strip_prefix('\u{feff}').unwrap_or(&document))
+    // 2026-12-19：前端只提交 JSON 正文，拒绝携带前缀的来件。
+    let after: Value = serde_json::from_str(&document)
         .map_err(|error| format!("写作讲解内容无效：{error}"))?;
     let text = after.get("explanation").and_then(Value::as_str)
         .ok_or("题目讲解正文必须是 Markdown 文本。")?;
-    let mut expected = before.clone();
+    // let mut expected = before.clone();
+    // 2026-12-19：直接复用已解析的原始对象校验非讲解字段。
+    let mut expected = before;
     expected.as_object_mut().ok_or("写作题源格式无效。")?
         .insert("explanation".to_owned(), Value::String(text.to_owned()));
-    if expected != after { return Err("写作题源已在外部修改，请刷新后重新保存。".into()); }
+    // if expected != after { return Err("写作题源已在外部修改，请刷新后重新保存。".into()); }
+    // 2026-12-19：原件版本已核对，区分非目标字段变动与版本冲突。
+    if expected != after { return Err("保存内容改变了讲解以外的题源字段，未写入文件。".into()); }
     let mut content = document;
     if original.starts_with('\u{feff}') { content.insert(0, '\u{feff}'); }
-    let directory = path.parent().ok_or("找不到写作题源所在目录。")?;
-    // 2026-12-17：优先写临时文件后原子替换；目录禁止替换子文件时退回覆盖原题源。
-    if let Err(error) = super::notes::write_markdown(directory, &path, &content) {
-        fs::write(&path, content.as_bytes()).map_err(|fallback| format!("{error}；{fallback}"))?;
-    }
-    Ok(())
+    // 2026-12-19：按最终字节数限制，刷盘后回读并在替换前复核原件，任何失败仅清理临时文件。
+    if content.len() as u64 > TEXT_LIMIT { return Err("写作题源超过保存上限。".into()); }
+    super::notes::write_markdown_with(directory, path, &content, |temporary, target| {
+        let saved = fs::read_to_string(temporary)?;
+        if saved != content { return Err(std::io::Error::other("写作题源临时文件校验失败。")); }
+        serde_json::from_str::<Value>(saved.strip_prefix('\u{feff}').unwrap_or(&saved))?;
+        if fs::read(target)? != original.as_bytes() { return Err(std::io::Error::other(CONFLICT)); }
+        fs::rename(temporary, target)
+    })
+}
+
+// 2026-12-19：让临时文件路径不可写，但原文件仍可直接写，防止恢复截断回退。
+#[test]
+fn writing_temp_creation_failure_keeps_original() {
+    let path = std::env::temp_dir().join(format!("writing-{}.json", uuid::Uuid::new_v4()));
+    let original = r#"{"explanation":"原讲解"}"#;
+    fs::write(&path, original).unwrap();
+    // 普通文件不能充当临时目录。
+    let result = write_writing_document(&path, &path, r#"{"explanation":"新讲解"}"#.into(), &super::notes::revision(original));
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::remove_file(path).unwrap();
 }
 
 // 2026-11-28：教师证据从已绑定的听力目录读取，沿用原资源边界与大小限制。

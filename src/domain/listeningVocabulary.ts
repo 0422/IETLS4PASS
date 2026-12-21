@@ -49,7 +49,10 @@ export interface ListeningVocabularyMeta {
   reviews: number;
 }
 
+// 2026-12-19：来源时间按当前库每个出处计算，刷新不会增加出现次数。
 export interface ListeningVocabularyCandidate {
+  firstSeen?: string;
+  lastSeen?: string;
   word: string;
   source: "spelling" | "highlight";
   sourceTitle: string;
@@ -110,7 +113,9 @@ function likelySpellingError(wrong: string, correct: string) {
   return editDistance(user, answer) <= (answer.length >= 6 ? 3 : 2);
 }
 
-export function readListeningVocabulary(): ListeningVocabularyStore {
+// export function readListeningVocabulary(): ListeningVocabularyStore {
+// 2026-12-19：不明归属的全局旧词表仅供用户确认认领。
+export function readLegacyListeningVocabulary(): ListeningVocabularyStore {
   try {
     if (typeof localStorage === "undefined") return { words: [] };
     const raw = localStorage.getItem(listeningVocabularyStorageKey);
@@ -133,12 +138,42 @@ export function readListeningVocabulary(): ListeningVocabularyStore {
   }
 }
 
-export function saveListeningVocabulary(store: ListeningVocabularyStore) {
-  try {
-    if (typeof localStorage !== "undefined") localStorage.setItem(listeningVocabularyStorageKey, JSON.stringify(store));
-  } catch {
-    // 本机存储不可用时只保留本次会话。
+// export function saveListeningVocabulary(store: ListeningVocabularyStore) {
+// try {
+// if (typeof localStorage !== "undefined") localStorage.setItem(listeningVocabularyStorageKey, JSON.stringify(store));
+// } catch {
+// // 本机存储不可用时只保留本次会话。
+// }
+// }
+// 2026-12-19：只有用户确认的学习状态随工作区备份。错答、上下文与释义永远取自当前库。
+export const listeningStateId = "listening-vocabulary-state-v1";
+export type ListeningLearningState = Pick<ListeningVocabularyWord, "key" | "mastered" | "reviews" | "legacyTimes">;
+
+export function listeningState(documents: readonly { id: string; value: unknown }[] = []): ListeningLearningState[] {
+  const saved = documents.find(({ id }) => id === listeningStateId)?.value;
+  return Array.isArray(saved) ? saved.filter((entry) => typeof entry?.key === "string") : [];
+}
+
+export function claimListeningState(states: ListeningLearningState[], legacy: ListeningVocabularyWord) {
+  const key = normalizeWord(legacy.word);
+  if (!key || states.some((state) => state.key === key)) return states;
+  return [...states, { key, mastered: legacy.mastered, reviews: legacy.reviews,
+    legacyTimes: legacy.legacyTimes ?? (legacy.times !== legacy.occurrenceIds?.length ? legacy.times : undefined) }];
+}
+
+export function rebuildListeningWords(candidates: ListeningVocabularyCandidate[], states: ListeningLearningState[], now: string) {
+  const byWord = new Map(states.map((item) => [item.key, item]));
+  const words = mergeListeningWords([], candidates, now).words;
+  for (const word of words) {
+    const saved = byWord.get(word.key);
+    if (!saved) continue;
+    word.mastered = saved.mastered;
+    word.reviews = saved.reviews;
+    word.status = "seen";
+    word.legacyTimes = saved.legacyTimes;
+    word.times = Math.max(word.times, saved.legacyTimes ?? 0);
   }
+  return words;
 }
 
 // 2026-12-01：拼写错误只取与正确答案接近的作答，高亮生词读取题目和原文标注。
@@ -161,7 +196,10 @@ export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
     } */
     const preferred = !previous || (candidate.source === "spelling" && previous.source !== "spelling")
       ? { ...candidate, word: displayWord(candidate.word) } : previous;
-    found.set(key, { ...preferred, occurrenceIds: [...new Set([...(previous?.occurrenceIds ?? []), occurrenceId])] });
+    // found.set(key, { ...preferred, occurrenceIds: [...new Set([...(previous?.occurrenceIds ?? []), occurrenceId])] });
+    const dates = [previous?.firstSeen, previous?.lastSeen, candidate.firstSeen].filter((date): date is string => !!date).sort();
+    found.set(key, { ...preferred, firstSeen: dates[0], lastSeen: dates.at(-1),
+      occurrenceIds: [...new Set([...(previous?.occurrenceIds ?? []), occurrenceId])] });
   };
   for (const entry of entries) {
     const { record, report } = entry;
@@ -174,7 +212,8 @@ export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
       for (const answer of answerText(detail.correctAnswer).split("、")) {
         if (!isWord(answer)) continue;
         if (!likelySpellingError(wrong, answer) && !spellingWeakness) continue;
-        add({ word: answer, source: "spelling", sourceTitle: record.title,
+        // add({ word: answer, source: "spelling", sourceTitle: record.title,
+        add({ word: answer, source: "spelling", sourceTitle: record.title, firstSeen: record.submittedAt,
           context: `第 ${detail.label} 题 · 你写过 ${wrong}`, wrongAnswer: wrong }, `spelling:${record.id}:${detail.label}`);
       }
     }
@@ -215,7 +254,8 @@ export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
       const unknown = reasons.includes("word") || reasons.includes("unknown") || (singleWord && !reasons.length && !note.trim())
         || /生词|不认识|不熟|拼写|拼错|词汇/i.test(note);
       if (!unknown) continue;
-      add({ word: highlight.text, source: "highlight", sourceTitle: title, context: learning.context || note, note },
+      // add({ word: highlight.text, source: "highlight", sourceTitle: title, context: learning.context || note, note },
+      add({ word: highlight.text, source: "highlight", sourceTitle: title, context: learning.context || note, note, firstSeen: learning.createdAt },
         `highlight:${learning.id ?? `${id}:${highlight.blockId}:${highlight.start}:${highlight.end}`}`);
     }
   };
@@ -268,7 +308,8 @@ export function mergeListeningWords(previous: ListeningVocabularyWord[], candida
       map.set(key, { key, word: candidate.word, normalized: key, phonetic: candidate.phonetic,
         meaning: candidate.meaning, example: candidate.example, source: candidate.source,
         sourceTitle: candidate.sourceTitle, context: candidate.context, wrongAnswer: candidate.wrongAnswer,
-        note: candidate.note, firstSeen: now, lastSeen: now, times: candidate.occurrenceIds?.length || 1,
+        // note: candidate.note, firstSeen: now, lastSeen: now, times: candidate.occurrenceIds?.length || 1,
+        note: candidate.note, firstSeen: candidate.firstSeen ?? now, lastSeen: candidate.lastSeen ?? now, times: candidate.occurrenceIds?.length || 1,
         occurrenceIds: candidate.occurrenceIds, status: "new", mastered: false, reviews: 0 });
       added += 1;
     }

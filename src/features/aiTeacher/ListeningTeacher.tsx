@@ -1,6 +1,9 @@
 // 2027-01-11?????????????????????
 // 2026-11-29：只保留听力结果页的 AI 分析面板和内联报告，旧版完整报告页已删除。
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+// import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+// 2026-12-20：历史按需翻页，只读旧作答；当前展示由后端选定的模型版本。
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { dateText } from "../../domain/records";
 // 2026-12-16：限制为本节最新作答，单击展开后最多自动请求一次。
 import { useRef } from "react";
 import { recordsKey } from "../../services/desktop";
@@ -10,7 +13,9 @@ import { desktop, desktopAvailable, documentsKey, errorText } from "../../servic
 import { listeningRows, latestListeningResult } from "../../domain/listening";
 import type { ListeningDocument, ListeningRow } from "../../domain/listening";
 import type { PracticeRecord } from "../../domain/types";
-import type { EvidenceKind, Job, ListeningSourceRequest, ModelCall, SessionAnalysisReport, SubjectData } from "../../domain/aiTeacher/contracts";
+// 2026-12-20：分析和作答共用相同的题源身份及文件路径。
+import { sourceRequest } from "../../services/listeningBank";
+import type { EvidenceKind, Job, ModelCall, SessionAnalysisReport, SubjectData } from "../../domain/aiTeacher/contracts";
 import baseline from "../../../shared/contracts/ai-teacher/taxonomy/listening.v1.json";
 import additions from "../../../shared/contracts/ai-teacher/taxonomy/listening.v2.json";
 
@@ -35,13 +40,6 @@ export function useListeningTeacherStates(enabled: boolean) {
   });
 }
 
-export function sourceRequest(row: ListeningRow): ListeningSourceRequest {
-  return {
-    bankId: row.bankId, examId: row.examId, section: row.section,
-    relative: row.source.type === "folder" ? row.source.entry.file : undefined,
-  };
-}
-
 function useReplayRow(record: PracticeRecord, enabled: boolean) {
   const list = useQuery({
     queryKey: documentsKey("listening"),
@@ -54,6 +52,28 @@ function useReplayRow(record: PracticeRecord, enabled: boolean) {
 
 function reportSource(report: SessionAnalysisReport) {
   return report.mode === "model" ? "AI 教师报告" : "本机规则报告";
+}
+
+// 2026-12-20：概览只带一条全模式历史，展开后继续读取更早的版本。
+function ListeningHistory({ attemptId, firstVersion }: { attemptId: string; firstVersion: number }) {
+  const [open, setOpen] = useState(false);
+  const history = useInfiniteQuery({
+    queryKey: ["teacher-listening", "reports", attemptId, firstVersion],
+    initialPageParam: null as number | null,
+    queryFn: ({ pageParam }) => desktop.teacher.reports(attemptId, pageParam),
+    getNextPageParam: (page) => page.nextCursor, enabled: open,
+  });
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>本次作答的报告历史</summary>
+    {history.data?.pages.flatMap((page) => page.reports).map((item) =>
+      item.attemptId === attemptId && item.subjectData.subject === "listening" && <details key={item.reportId}>
+        <summary>第 {item.version} 版 · {reportSource(item)} · {dateText(item.createdAt)}</summary>
+        <ListeningReportInline report={item} data={item.subjectData} />
+      </details>)}
+    {history.error && <p role="alert">{errorText(history.error)}</p>}
+    {history.isFetching ? <p role="status">正在读取历史报告…</p> : history.hasNextPage &&
+      <button type="button" className="text-button" onClick={() => void history.fetchNextPage()}>查看更早版本</button>}
+  </details>;
 }
 
 const highlightFocus = { vocabulary: "词汇", phrase: "搭配", grammar: "语法", meaning: "语义", pronunciation: "发音", listening_strategy: "听力策略" } as const;
@@ -196,8 +216,18 @@ export function ListeningAnalysisPanel(props: {
   if (records.error) return <p className="notice danger" role="alert">{errorText(records.error)}</p>;
   if (!records.data) return <p role="status">正在核对交卷记录…</p>;
   const latest = latestListeningResult(props.row, [...records.data].sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt)));
-  if (latest?.id !== props.record.id) return <p className="muted">请打开本节最新一次作答查看 AI 分析。</p>;
+  // if (latest?.id !== props.record.id) return <p className="muted">请打开本节最新一次作答查看 AI 分析。</p>;
+  if (latest?.id !== props.record.id) return <PastListeningReports recordId={props.record.id} />;
   return <CurrentListeningAnalysis key={props.record.id} {...props} />;
+}
+
+// 2026-12-20：早期作答只允许查看该次已有报告，不进入生成流程。
+function PastListeningReports({ recordId }: { recordId: string }) {
+  const overview = useQuery({ queryKey: overviewKey(recordId), queryFn: () => desktop.teacher.overview(recordId) });
+  if (overview.error) return <p role="alert">{errorText(overview.error)}</p>;
+  const first = overview.data?.history.reports[0];
+  return first ? <ListeningHistory attemptId={first.attemptId} firstVersion={first.version} /> :
+    <p className="muted">{overview.isLoading ? "正在读取历史报告…" : "本次作答没有已保存的报告。"}</p>;
 }
 
 function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, embedded = false }: {
@@ -215,7 +245,8 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
   const [sourceProblem, setSourceProblem] = useState("");
   const [captured, setCaptured] = useState("");
   const reports = overview.data?.history.reports ?? [];
-  const latest = reports.find((item) => reportSource(item) === "AI 教师报告");
+  // const latest = reports.find((item) => reportSource(item) === "AI 教师报告");
+  const latest = overview.data?.modelReport;
   const report = latest?.subjectData.subject === "listening" ? latest.subjectData : undefined;
   const job = overview.data?.history.activeJob ?? overview.data?.history.lastJob;
   const available = (Object.keys(kinds) as EvidenceKind[])
@@ -225,6 +256,8 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
   const invalidate = async () => {
     await Promise.all([
       cache.invalidateQueries({ queryKey: overviewKey(record.id) }),
+      // 2026-12-20：模型报告更新时同步重新定位词表内的多次作答。
+      cache.invalidateQueries({ queryKey: ["teacher-listening", "overview", "vocabulary"] }),
       cache.invalidateQueries({ queryKey: statesKey }),
     ]);
   };
@@ -237,6 +270,8 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
       const token = sourceToken ?? (row ? (await desktop.teacher.openListeningSource(sourceRequest(row))).token : undefined);
       if (token) await desktop.teacher.captureListening(record.id, token);
       await cache.invalidateQueries({ queryKey: overviewKey(record.id) });
+      // 2026-12-20：补齐题源见证可能改变原模型报告的有效性。
+      await cache.invalidateQueries({ queryKey: ["teacher-listening", "overview", "vocabulary"] });
     })().catch(() => setSourceProblem("题源见证不可用，分析会复用已保存证据或已存事实。"));
   }, [cache, captured, enabled, overview.data?.quality, overview.isLoading, record.id, row, sourceLoading, sourceToken]);
   useEffect(() => {
@@ -277,8 +312,9 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
   const busy = active(job?.state);
   const tokens = tokenSummary(job?.modelCalls);
   const notices = [run.error, cancel.error, overview.error].filter(Boolean);
-  const previousReport = Boolean(report && latest && job && latest.jobId !== job.jobId);
+  // const previousReport = Boolean(report && latest && job && latest.jobId !== job.jobId);
   const failed = job?.state === "failed" || job?.state === "interrupted" || job?.state === "canceled";
+  const previousReport = Boolean(report && latest && job && latest.jobId !== job.jobId && (busy || failed));
   const hasResult = Boolean(report && latest) || Boolean(tokens) || Boolean(job?.errorCode);
   return <>
     <section className={embedded ? "listening-teacher-panel listening-teacher-embedded" : "card listening-teacher-panel"}
@@ -298,7 +334,8 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
         {" "}<Link to="/settings/ai-models">打开 AI 模型设置</Link></p>}
       {sourceLoading && <p className="muted" role="status">正在保存本次题源证据…</p>}
       {sourceProblem && <p className="notice" role="status">{sourceProblem}</p>}
-      {overview.data?.stale && <p className="muted">学习标注或题源已变化，重新分析会生成新版本。</p>}
+      {/* {overview.data?.stale && <p className="muted">学习标注或题源已变化，重新分析会生成新版本。</p>} */}
+      {overview.data?.stale && <p className="notice">作答、标注或题源已变化。下方模型报告已过期，仅供回看。</p>}
       {notices.map((error, index) => <p className="notice danger" role="alert" key={index}>{taskError(errorText(error))}</p>)}
       <fieldset className="teacher-scope" aria-label={embedded ? "使用数据" : undefined}>
         {!embedded && <legend>使用数据</legend>}
@@ -319,5 +356,6 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
       {previousReport && <p className="muted" role="status">以下为上次保存的分析结果{failed ? "，本次分析未保存" : ""}。</p>}
       {report && latest && <ListeningReportInline report={latest} data={report} />}
     </section>}
+    {reports[0] && <ListeningHistory attemptId={reports[0].attemptId} firstVersion={reports[0].version} />}
   </>;
 }

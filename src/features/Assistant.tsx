@@ -1,4 +1,4 @@
-// 2027-01-11?????????????????????
+// 2026-12-19：助手侧栏处理当前对话，独立的 AI 会话入口用于浏览历史。
 // 2026-12-08：虚拟形象提供全局对话入口，备忘录内以列表浏览同一份会话。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // import { MessageCircle, Plus, Send, X } from "lucide-react";
@@ -11,7 +11,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // import { ChevronDown, ChevronRight, FileText, History, Plus, Send, X } from "lucide-react";
 // 2026-12-10：图钉按钮区分停靠和浮窗两种状态。
 import { ChevronDown, ChevronRight, FileText, History, Pin, PinOff, Plus, Send, X } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+// import { useCallback, useEffect, useId, useRef, useState } from "react";
+// 2026-12-20：口语作答区出现、校对或调整尺寸时，浮窗在绘制前避开作答区。
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 // import type { FormEvent, ReactNode } from "react";
 // 2026-12-08：标题栏和右下角用指针事件移动或调整对话框。
 // import type { FormEvent, PointerEvent, ReactNode } from "react";
@@ -45,12 +47,17 @@ import { readAssistantPageContext, useAssistantPageProvider } from "../services/
 // 2026-12-10：发送前用明确选取的一次性页面快照授权资料共享。
 import type { AssistantPageContext } from "../services/assistantContext";
 // 2026-12-10：备份和重置不与正在归档的助手对话交错。
+// 2026-12-19：授权限定到当前工作区，页面附件与请求随工作区卸载。
 import { trackWorkspaceWrite } from "../services/workspaceWrites";
+import { practiceGrantKey, practiceModelKey } from "../services/workspaceWrites";
+import { useWorkspace } from "../components/WorkspaceGuard";
 // 2026-12-13：真题权限独立于当前题页附件，并随接收模型连接保存。
 // import { createPracticeReader, maxPracticeQueries } from "../services/assistantPractice";
 // 2026-12-13：限制单轮随模型传输的资料量。
 import { boundPracticeResult, createPracticeReader, maxPracticeQueries } from "../services/assistantPractice";
-import type { AiModelConnection } from "../services/desktop";
+// import type { AiModelConnection } from "../services/desktop";
+// 2026-12-19：授权标识的类型约束已移至 workspaceWrites。
+// 由 practiceModelKey 校验模型字段。
 // 2026-12-13：助手的文档选择器与备忘录共用相对路径和树分组。
 import { courseNoteAncestors, courseNoteFolderName, courseNoteParent, indexCourseNoteTree } from "../domain/courseNoteTree";
 
@@ -59,14 +66,19 @@ const avatarHeight = 100;
 const margin = 12;
 const positionKey = "ietls4pass-assistant-position";
 // 2026-12-13：本机记住用户已授权的连接地址和模型。
-const practiceGrantKey = "ietls4pass-assistant-practice-grants";
-const practiceModelKey = ({ id, baseUrl, model }: Pick<AiModelConnection, "id" | "baseUrl" | "model">) =>
-  JSON.stringify([id, baseUrl, model]);
+// const practiceGrantKey = "ietls4pass-assistant-practice-grants";
+// const practiceModelKey = ({ id, baseUrl, model }: Pick<AiModelConnection, "id" | "baseUrl" | "model">) =>
+// JSON.stringify([id, baseUrl, model]);
+// 2026-12-19：旧版仅按模型识别的授权不再匹配。
 
-function readPracticeGrants(): string[] {
+// function readPracticeGrants(): string[] {
+// 2026-12-19：旧授权和非本工作区授权不进入新会话的内存列表。
+function readPracticeGrants(generation: string): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(practiceGrantKey) ?? "[]");
-    return Array.isArray(value) ? value.filter((key): key is string => typeof key === "string") : [];
+    // return Array.isArray(value) ? value.filter((key): key is string => typeof key === "string") : [];
+    const prefix = "[" + JSON.stringify(generation) + ",";
+    return Array.isArray(value) ? value.filter((key): key is string => typeof key === "string" && key.startsWith(prefix)) : [];
   } catch { return []; }
 }
 type Position = { x: number; y: number };
@@ -136,14 +148,18 @@ export function Transcript({ turns, actions }: { turns: AssistantTurn[]; actions
 }
 
 // 2026-12-08：窗口变小或重启时把面板限制在可见区域。
-function fitPanel(rect: PanelRect): PanelRect {
+// function fitPanel(rect: PanelRect): PanelRect {
+// 2026-12-20：仅在口语答复区可见时限制浮窗下沿，沿用原有尺寸和拖动规则。
+function fitPanel(rect: PanelRect, bottom = window.innerHeight): PanelRect {
   const availableWidth = Math.max(1, window.innerWidth - margin * 2);
-  const availableHeight = Math.max(1, window.innerHeight - margin * 2);
+  // const availableHeight = Math.max(1, window.innerHeight - margin * 2);
+  const availableHeight = Math.max(1, bottom - margin * 2);
   const width = Math.min(availableWidth, Math.max(minPanelWidth, rect.width));
   const height = Math.min(availableHeight, Math.max(minPanelHeight, rect.height));
   return {
     x: Math.max(margin, Math.min(window.innerWidth - width - margin, rect.x)),
-    y: Math.max(margin, Math.min(window.innerHeight - height - margin, rect.y)),
+    // y: Math.max(margin, Math.min(window.innerHeight - height - margin, rect.y)),
+    y: Math.max(margin, Math.min(bottom - height - margin, rect.y)),
     width, height,
   };
 }
@@ -275,11 +291,14 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   newSessionRequest?: NewSessionRequest;
 }) {
   // 2026-12-12：全局助手随路由更新首条消息可归入的模块。
-  const { pathname } = useLocation();
+  // const { pathname } = useLocation();
+  // 2026-12-20：口语列表与练习共用路径，切换话题后需重新观察新挂载的正文。
+  const { pathname, search } = useLocation();
   // 2026-12-12：AI 会话页保留全部历史入口，学习页使用所在模块的上下文。
   const module = assistantSessionModuleForPath(pathname);
   const viewKey: AssistantViewKey = pathname.replace(/\/+$/, "") === "/assistant-history" ? "history" : module;
   const cache = useQueryClient();
+  const workspace = useWorkspace();
   const heading = useId();
   const panelId = useId();
   // 2026-12-08：历史切换菜单独立控制，不影响当前对话的输入状态。
@@ -314,15 +333,23 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   const modelConnections = useQuery({ queryKey: ["ai-model-connections"], queryFn: desktop.aiModels, enabled: open });
   const activeConnection = modelConnections.data?.find((connection) => connection.active);
   // 2026-12-13：可以在任何模块提问，本轮仅向已授权的当前模型提供查询结果。
-  const [practiceGrants, setPracticeGrants] = useState(readPracticeGrants);
-  const grant = activeConnection && practiceModelKey(activeConnection);
+  // const [practiceGrants, setPracticeGrants] = useState(readPracticeGrants);
+  const [practiceGrants, setPracticeGrants] = useState(() => readPracticeGrants(workspace.generation));
+  // const grant = activeConnection && practiceModelKey(activeConnection);
+  const grant = workspace.generation && activeConnection && practiceModelKey(workspace.generation, activeConnection);
   const practiceDestination = activeConnection && grant && practiceGrants.includes(grant) ? activeConnection : undefined;
 
-  function togglePracticeAccess() {
+  // function togglePracticeAccess() {
+  async function togglePracticeAccess() {
     if (!activeConnection || !grant) return;
     const { name, model } = activeConnection;
-    if (!practiceDestination && !window.confirm(
-      `允许 ${name}（${model}）在你提问时读取四科真题资料？相关题库内容、练习记录和做题笔记会发给此模型。`,
+    // if (!practiceDestination && !window.confirm(
+    // `允许 ${name}（${model}）在你提问时读取四科真题资料？相关题库内容、练习记录和做题笔记会发给此模型。`,
+    // )) return;
+    if (!practiceDestination && !await workspace.confirm(
+      // `允许 ${name}（${model}）按需读取本工作区的四科题库、练习记录、复盘笔记和生词？提问时会向此模型发送相关资料。仅在本工作区记住此授权。`, "允许查询",
+      // 2026-12-20：授权前说明新增报告范围、接收服务和阅读摘要限制。
+      `允许 ${name}（${model} · ${activeConnection.baseUrl}）按提问查询并接收本工作区的四科题库、练习记录、复盘笔记、生词和分析摘要？包括进行中的口语反馈、阅读本机正确率和每份最多 1600 字的阅读 AI 反馈。查询报告不附带整篇阅读原文。仅在本工作区记住此授权。`, "允许查询",
     )) return;
     const next = practiceDestination ? practiceGrants.filter((key) => key !== grant) : [...practiceGrants, grant];
     try { localStorage.setItem(practiceGrantKey, JSON.stringify(next)); } catch { /* 当前打开的应用内仍可使用。 */ }
@@ -351,6 +378,39 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   const [position, setPosition] = useState(readPosition);
   // 2026-12-08：拖动过的窗口独立保留，不跟随形象重新定位。
   const [panelRect, setPanelRect] = useState(readPanel);
+  // 2026-12-20：作答表单按练习阶段挂载，监测其实际边界，不改变口语输入状态或持久化的浮窗偏好。
+  const [answerTop, setAnswerTop] = useState<number>();
+  useLayoutEffect(() => {
+    const main = mainContent.current;
+    if (!main || module !== "speaking" || docked) {
+      setAnswerTop(undefined);
+      return;
+    }
+    let answer: HTMLElement | null | undefined;
+    function measure() {
+      const rect = answer?.getBoundingClientRect();
+      setAnswerTop(rect && rect.bottom > 0 && rect.top < window.innerHeight ? Math.floor(rect.top) : undefined);
+    }
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(main);
+    function watchAnswer() {
+      const form = main?.querySelector<HTMLElement>(".speaking-answer") ?? null;
+      if (form === answer) return;
+      if (answer) sizes.unobserve(answer);
+      answer = form;
+      if (answer) sizes.observe(answer);
+      measure();
+    }
+    watchAnswer();
+    const changes = new MutationObserver(watchAnswer);
+    changes.observe(main, { childList: true, subtree: true });
+    main.addEventListener("scroll", measure, true);
+    return () => {
+      sizes.disconnect();
+      changes.disconnect();
+      main.removeEventListener("scroll", measure, true);
+    };
+  }, [mainContent, module, pathname, search, docked]);
   const panelGesture = useRef<PanelGesture | undefined>(undefined);
   // const [sessionId, setSessionId] = useState("");
   // const [draft, setDraft] = useState("");
@@ -417,7 +477,9 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       if (cache.getQueryData(courseNoteDraftKey(noteId))) {
         throw new Error("此文档正在编辑。请先保存或取消草稿，再重试写入。");
       }
-      return desktop.applyAssistantAppend(sessionId, turnId, noteId);
+      // return desktop.applyAssistantAppend(sessionId, turnId, noteId);
+      // 2026-12-19：只等待用户已确认的本地笔记写入。
+      return trackWorkspaceWrite(desktop.applyAssistantAppend(sessionId, turnId, noteId));
     },
   });
   // const busy = sending || append.isPending;
@@ -629,7 +691,8 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       // 2026-12-13：模型提出查询时在本机读资料，最终只保存用户的一条消息和助手的正式回复。
       const destination = practiceDestination && { id: practiceDestination.id, baseUrl: practiceDestination.baseUrl, model: practiceDestination.model };
       const results: Record<string, unknown>[] = [];
-      const requestTurn = () => desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId,
+      // const requestTurn = () => desktop.sendAssistantMessage(activeId, id, text, Boolean(sessionId), newFolderId,
+      const requestTurn = () => desktop.sendAssistantMessage(workspace.generation, activeId, id, text, Boolean(sessionId), newFolderId,
         page, sharedPage?.destination, originModule, destination, results);
       let turn = await requestTurn();
       if ("practiceQuery" in turn) {
@@ -692,7 +755,9 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       if ("noteId" in target) {
         await apply(sessionId, turn, target.noteId);
       } else {
-        const result = await desktop.createAssistantNote(sessionId, turn.id, target.title, target.folder);
+        // const result = await desktop.createAssistantNote(sessionId, turn.id, target.title, target.folder);
+        // 2026-12-19：创建笔记也登记为本地写入。
+        const result = await trackWorkspaceWrite(desktop.createAssistantNote(sessionId, turn.id, target.title, target.folder));
         await updateTurn(sessionId, result);
         await cache.invalidateQueries({ queryKey: courseNotesKey });
         if (result.targetId) await cache.invalidateQueries({ queryKey: courseNoteKey(result.targetId) });
@@ -719,12 +784,36 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
   // });
   // 2026-12-10：默认高度取模块可见高度的五分之三，并维持浮窗和形象之间的间距。
   const defaultHeight = Math.max(minPanelHeight, (mainContent.current?.clientHeight || window.innerHeight) * 3 / 5);
-  const geometry = panelRect ?? fitPanel({
-    x: position.x + avatarWidth - defaultPanelWidth,
-    y: position.y - defaultHeight - 4,
-    width: defaultPanelWidth,
-    height: defaultHeight,
-  });
+  // const geometry = panelRect ?? fitPanel({
+  //   x: position.x + avatarWidth - defaultPanelWidth,
+  //   y: position.y - defaultHeight - 4,
+  //   width: defaultPanelWidth,
+  //   height: defaultHeight,
+  // });
+  // 2026-12-20：只修正当前显示位置。拖动从实际位置起步，离开作答页恢复原位置。
+  const anchor = answerTop === undefined ? position : {
+    x: position.x, y: Math.max(0, Math.min(position.y, answerTop - avatarHeight - margin)),
+  };
+  const height = answerTop === undefined ? defaultHeight : Math.min(defaultHeight, answerTop - avatarHeight - margin * 2 - 4);
+  const geometry = fitPanel(panelRect ?? {
+    x: anchor.x + avatarWidth - defaultPanelWidth, y: anchor.y - height - 4,
+    width: defaultPanelWidth, height,
+  }, answerTop);
+  // 2026-12-20：拖动或录音校对使头像与面板重叠时，临时让到侧边，保留头像收起入口。
+  const shown = { ...anchor };
+  if (answerTop !== undefined && open && !docked &&
+      anchor.y < geometry.y + geometry.height && anchor.y + avatarHeight > geometry.y &&
+      anchor.x < geometry.x + geometry.width && anchor.x + avatarWidth > geometry.x) {
+    const left = geometry.x - avatarWidth - 4;
+    const right = geometry.x + geometry.width + 4;
+    if (left >= 0) shown.x = left;
+    else if (right + avatarWidth <= window.innerWidth) shown.x = right;
+    else {
+      // 2026-12-20：面板拉到接近全宽时为头像留出可拖动的位置，不改保存的尺寸。
+      shown.x = window.innerWidth - avatarWidth - margin;
+      geometry.width = shown.x - 4 - geometry.x;
+    }
+  }
 
   function savePanel(next: PanelRect) {
     setPanelRect(next);
@@ -917,10 +1006,11 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
         <button className="button secondary assistant-context-toggle" type="button"
           aria-pressed={Boolean(practiceDestination)} disabled={busy || !activeConnection}
           title={practiceDestination ? `已允许 ${practiceDestination.name} 按需查询四科真题，点击关闭`
-            : "允许当前模型按需查询四科题源、练习历史、复盘笔记和生词"}
+            // : "允许当前模型按需查询四科题源、练习历史、复盘笔记和生词"}
+            : "允许当前模型按需查询四科题源、练习历史、复盘笔记、生词和已有分析摘要"}
           onClick={togglePracticeAccess}>真题资料{practiceDestination ? " · 已开启" : ""}</button>
       {(pageLabel || sharedPage) && <button className="button secondary assistant-context-toggle" type="button" aria-pressed={Boolean(sharedPage)}
-        disabled={busy || (!sharedPage && !activeConnection)} onClick={() => {
+        disabled={busy || (!sharedPage && !activeConnection)} onClick={async () => {
           if (sharedPage) { setSharedPage(undefined); return; }
           // const page = readAssistantPageContext();
           // 2026-12-12：选择并绑定当前题页，防止导航后发送上一页资料。
@@ -931,7 +1021,8 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
           // 2026-12-10：附带资料前记录目的地址，发送时可识别连接切换。
           if (!page || !activeConnection) return;
           const { id, name, baseUrl, model } = activeConnection;
-          if (page.module === "notes" && !window.confirm(`将「${page.title}」的笔记内容发送给 ${name}（${model}）？当前编辑草稿也可能包含在内。`)) return;
+          // if (page.module === "notes" && !window.confirm(`将「${page.title}」的笔记内容发送给 ${name}（${model}）？当前编辑草稿也可能包含在内。`)) return;
+          if (page.module === "notes" && !await workspace.confirm(`将「${page.title}」的笔记内容发送给 ${name}（${model}）？当前编辑草稿也可能包含在内。`, "附带笔记")) return;
           // setSharedPage({ page, destination: { id, name, baseUrl, model } });
           // 2026-12-12：记住本次选择的题页和目的地。
           setSharedPage({ page, provider: pageProvider, destination: { id, name, baseUrl, model } });
@@ -956,7 +1047,9 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       </div>
       {/* <form className="assistant-compose" onSubmit={(event) => void send(event)}> */}
       {/* 2026-12-10：等待助手回复归档及本轮笔记追加完成。 */}
-      <form className="assistant-compose" onSubmit={(event) => void trackWorkspaceWrite(send(event))}>
+      {/* <form className="assistant-compose" onSubmit={(event) => void trackWorkspaceWrite(send(event))}> */}
+      {/* 2026-12-19：多轮模型请求与资料查询不占用数据库写入等待。 */}
+      <form className="assistant-compose" onSubmit={(event) => void send(event)}>
         {/* <textarea ref={input} aria-label="消息" placeholder="输入消息" value={draft} rows={2} maxLength={4000}
           readOnly={busy} onChange={(event) => setDraft(event.currentTarget.value)} onKeyDown={(event) => { ... }} /> */}
         {/* 2026-12-12：在当前模块的输入区编辑并保存本地草稿。 */}
@@ -989,7 +1082,8 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
     <button ref={avatar} className="assistant-avatar" type="button" aria-label="AI 助手" title="AI 助手"
       hidden={docked}
       aria-expanded={open} aria-controls={open ? panelId : undefined}
-      style={{ left: position.x, top: position.y, width: avatarWidth, height: avatarHeight }}
+      /* style={{ left: position.x, top: position.y, width: avatarWidth, height: avatarHeight }} */
+      style={{ left: shown.x, top: shown.y, width: avatarWidth, height: avatarHeight }}
       onClick={(event) => {
         if (event.detail > 0 && dragged.current) return;
         // setOpen((current) => !current);
@@ -1000,7 +1094,8 @@ export function AssistantOverlay({ mainContent, newSessionRequest }: {
       onPointerDown={(event) => {
         if (event.button !== 0 || !event.isPrimary) return;
         dragged.current = false;
-        drag.current = { pointerId: event.pointerId, origin: position, start: { x: event.clientX, y: event.clientY }, moved: false };
+        // drag.current = { pointerId: event.pointerId, origin: position, start: { x: event.clientX, y: event.clientY }, moved: false };
+        drag.current = { pointerId: event.pointerId, origin: shown, start: { x: event.clientX, y: event.clientY }, moved: false };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {

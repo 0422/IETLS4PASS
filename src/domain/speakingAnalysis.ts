@@ -5,6 +5,10 @@ import type { SpeakingMode, SpeakingSession } from "./speakingPractice";
 import { speakingMode, speakingTurns } from "./speakingPractice";
 
 export interface SpeakingAnalysis {
+  // 2026-12-20：按会话版本和本次请求发布，旧报告仍可回看。
+  sessionRevision?: number;
+  requestId?: string;
+  previousVersions?: Omit<SpeakingAnalysis, "previousVersions">[];
   // 2026-11-29：分析文档按会话标识保存，重新分析覆盖同一次练习的旧结果。
   id: string;
   sessionId: string;
@@ -28,6 +32,8 @@ export function speakingAnalysisDocument(topic: SpeakingTopic, session: Speaking
     mode: speakingMode(session), startedAt: session.startedAt, createdAt, model,
     rounds: speakingTurns(session).filter(({ answer }) => answer.trim()).length,
     messages: session.messages.length, content,
+    // 2026-12-20：冻结分析请求实际使用的会话修订号。
+    sessionRevision: session.revision,
   };
 }
 

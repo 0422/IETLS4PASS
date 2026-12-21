@@ -1,7 +1,9 @@
 // 2026-12-01：读取 9988 答案词的目录、章节清单和单个单元/专项，音频与听写共用同一资料目录。
 import { useQuery } from "@tanstack/react-query";
 import { desktopAvailable } from "../../services/desktop";
-import { resourceFile } from "../../services/resourceDirectories";
+// import { resourceFile } from "../../services/resourceDirectories";
+// 2026-12-20：区分可缺省的答案词清单与练习中必须存在的单元文件。
+import { optionalResourceIndex, resourceFile } from "../../services/resourceDirectories";
 
 export interface AnswerWordEntry {
   code: string;
@@ -87,7 +89,15 @@ async function json<T>(url: string): Promise<T> {
 export function useAnswerWordIndex() {
   return useQuery({
     queryKey: answerWordIndexKey,
-    queryFn: () => json<AnswerWordIndex>(resourceFile("answer-words", "index.json")),
+    // queryFn: () => json<AnswerWordIndex>(resourceFile("answer-words", "index.json")),
+    // 2026-12-20：无资料时允许保留本机记录，损坏的清单仍报告错误。
+    queryFn: async () => {
+      const index = await optionalResourceIndex<AnswerWordIndex>(resourceFile("answer-words", "index.json"));
+      if (index !== null && (!Array.isArray(index.units) || !Array.isArray(index.categories))) {
+        throw new Error("9988 答案词索引缺少单元或专项列表。");
+      }
+      return index;
+    },
     staleTime: Infinity,
     enabled: desktopAvailable(),
   });
@@ -105,7 +115,15 @@ export function useAnswerWordChapters() {
 export function useAnswerWordSummary() {
   return useQuery({
     queryKey: answerWordSummaryKey,
-    queryFn: () => json<AnswerWordSummary>(resourceFile("answer-words", "summary.json")),
+    // queryFn: () => json<AnswerWordSummary>(resourceFile("answer-words", "summary.json")),
+    // 2026-12-20：缺少汇总时仅词数分母未知，不能将损坏的汇总当成空数据。
+    queryFn: async () => {
+      const summary = await optionalResourceIndex<AnswerWordSummary>(resourceFile("answer-words", "summary.json"));
+      if (summary !== null && (!Number.isFinite(summary.units?.words) || !Number.isFinite(summary.categories?.words))) {
+        throw new Error("9988 答案词汇总缺少单元或专项词数。");
+      }
+      return summary;
+    },
     staleTime: Infinity,
     enabled: desktopAvailable(),
   });

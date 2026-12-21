@@ -9,7 +9,9 @@ import { vocabularyRemovals } from "../services/vocabularyRemovals";
 // 2026-12-10：重置前等待各练习页写完，避免过期写入在重置后恢复。
 // import { flushWorkspaceWrites } from "../services/workspaceWrites";
 // 2026-12-13：关窗前等待题库展示开关写入。
+// 2026-12-19：重置提交即切换缓存，默认题库绑定有独立的错误与重试入口。
 import { flushWorkspaceWrites, trackWorkspaceWrite } from "../services/workspaceWrites";
+import { useWorkspace } from "../components/WorkspaceGuard";
 import { showCambridgeBooks5To9Setting, useShowCambridgeBooks5To9 } from "../services/practiceCatalogSettings";
 import { Backups } from "./Backups";
 import { Diagnostics } from "./Diagnostics";
@@ -56,6 +58,7 @@ export function ThemeEffect() {
 // 2026-11-21：系统页集合外观、备份与恢复和本机数据重置。
 export function SystemSettings() {
   const cache = useQueryClient();
+  const workspace = useWorkspace();
   const settings = useTheme();
   const background = useBackground();
   // 2026-12-13：没有保存过此设置时继续展示剑雅 5–9。
@@ -86,9 +89,19 @@ export function SystemSettings() {
       if (!await vocabularyRemovals.flush(cache)) throw new Error("词条变更未能保存，请检查后重试。");
       return desktop.reset();
     },
+    // onSuccess: async () => {
+    // cache.removeQueries({ queryKey: ["reading-asset"] });
+    // cache.removeQueries({ queryKey: ["listening-asset"] });
+    // await cache.invalidateQueries();
+    // },
+    // });
+    onSuccess: (result) => workspace.change({ ...result, notice: "已重置本机学习数据。" }),
+  });
+  // 2026-12-19：重试只重新登记缺失的默认目录，期间新增的学习记录保持不变。
+  const rebind = useMutation({
+    mutationFn: desktop.retryDefaultLibrary,
     onSuccess: async () => {
-      cache.removeQueries({ queryKey: ["reading-asset"] });
-      cache.removeQueries({ queryKey: ["listening-asset"] });
+      workspace.change({ generation: workspace.generation, notice: "默认题库已重新绑定。" });
       await cache.invalidateQueries();
     },
   });
@@ -102,7 +115,9 @@ export function SystemSettings() {
     {/* 2026-11-19：移除设置模块页头，直接显示设置卡片。 */}
     {!enabled && <p className="notice">本机数据备份与恢复在桌面应用中可用。</p>}
     {error && <p className="notice danger" role="alert">{errorText(error)}</p>}
-    {reset.isSuccess && <p className="notice" role="status">已重置本机学习数据。</p>}
+    {/* {reset.isSuccess && <p className="notice" role="status">已重置本机学习数据。</p>} */}
+    {/* 2026-12-19：错误或绑定警告只显示当前操作的反馈。 */}
+    {workspace.notice && !reset.error && workspace.bindingError == null && <p className="notice" role="status">{workspace.notice}</p>}
     <section className="card settings-card">
       {/* 2026-11-21：外观区块直接显示标题和选项。 */}
       <h2>外观</h2>
@@ -133,11 +148,20 @@ export function SystemSettings() {
     <section className="card settings-card">
       {/* 2026-11-21：重置范围在操作的确认弹窗中说明。 */}
       <h2>重置本机数据</h2>
-      <button type="button" className="button dangerous" disabled={!enabled || reset.isPending} onClick={() => {
+      {/* <button type="button" className="button dangerous" disabled={!enabled || reset.isPending} onClick={() => {
         // if (window.confirm("确认清空学习数据、导入资料、AI 模型连接及密钥和本机回退点？")) reset.mutate();
         // 2026-12-10：重置确认提示同步说明 AI 会话和 Markdown 文件的处理范围。
         if (window.confirm("确认清空学习记录、AI 会话、目录绑定、模型连接及密钥和本机回退点？备忘录和 Prompt 文件会保留。")) reset.mutate();
-      }}>重置学习数据</button>
+      }}>重置学习数据</button> */}
+      {workspace.bindingError != null ? <>
+        <p className="notice danger" role="alert">学习数据已清空，默认题库绑定失败。{rebind.error ? errorText(rebind.error) : workspace.bindingError}</p>
+        <button type="button" className="button secondary" disabled={rebind.isPending}
+          onClick={() => rebind.mutate()}>{rebind.isPending ? "绑定中…" : "重试绑定默认题库"}</button>
+      </> : <button type="button" className="button dangerous" disabled={!enabled || reset.isPending} onClick={async () => {
+        if (!await workspace.confirm("确认清空学习记录、AI 会话、目录绑定、模型连接及密钥和本机回退点？备忘录和 Prompt 文件会保留。", "确认重置")) return;
+        workspace.change({ generation: workspace.generation });
+        reset.mutate();
+      }}>重置学习数据</button>}
     </section>
   </>;
 }

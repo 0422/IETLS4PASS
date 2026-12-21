@@ -74,10 +74,13 @@ export function PronunciationModelSettings() {
           <option value="">离线练习</option>
           {/* {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)} */}
           {/* 2026-12-10：缺少运行环境的本机选项显示明确状态。 */}
-          {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}
+          {/* {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}
             disabled={model.providerId === "pronunciada" && settings.runtime.data === false}>
             {model.name}{model.providerId === "pronunciada" && settings.runtime.data === false ? " · 需运行环境" : ""}
-          </option>)}
+          </option>)} */}
+          {/* 2026-12-20：设置和训练页显示同一组可用选项与检测状态。 */}
+          {settings.options.map(({ id, label, disabled }) =>
+            <option key={id} value={id} disabled={disabled}>{label}</option>)}
         </select></label>
       </div>
       <button className="button primary" disabled={busy || !settings.data} onClick={() => edit(createModel())}>添加模型</button>
@@ -110,7 +113,8 @@ export function PronunciationModelSettings() {
       </div></details>
       {/* 2026-12-10：在实际录音前说明本机依赖与首次使用状态。 */}
       {model.providerId === "pronunciada" && <p className="muted" role="status">
-        {settings.runtime.isPending ? "正在查看本机运行环境…" : settings.runtime.data
+        {/* {settings.runtime.isPending ? "正在查看本机运行环境…" : settings.runtime.data */}
+        {settings.runtimeAvailable === undefined ? "正在查看本机运行环境…" : settings.runtimeAvailable
           ? "已找到本机运行环境，首次评估可能需要下载模型。"
           : "请按项目 README 准备 third_party/pronunciada 运行环境。"}
       </p>}

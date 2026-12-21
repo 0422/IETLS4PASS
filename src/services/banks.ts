@@ -13,9 +13,17 @@ import { desktop, desktopAvailable, documentsKey } from "./desktop";
 import type { FolderCatalog } from "../domain/bankSource";
 import { folderReadingAsset } from "./folderBanks";
 // 2026-11-23：阅读与词汇统一通过桌面资源目录读取。
-import { resourceFile } from "./resourceDirectories";
+// import { resourceFile } from "./resourceDirectories";
+// 2026-12-20：总览与题库共享可缺省的主阅读索引，具体篇目仍严格读取。
+import { optionalResourceIndex, resourceFile } from "./resourceDirectories";
 
 export const MAIN_BANK = "main";
+
+// 2026-12-20：诊断与同题历史只用原作答的题库、题号和提交 ID 构造回放地址。
+export function readingReplayPath(record: PracticeRecord) {
+  if (!record.id || !record.examId) return undefined;
+  return `/reading/${encodeURIComponent(record.bankId ?? MAIN_BANK)}/${encodeURIComponent(record.examId)}?mode=replay&record=${encodeURIComponent(record.id)}`;
+}
 // 2026-11-21：内置阅读和词汇分别从 data 子目录按需读取。
 // 2026-11-23：图片、正式题目和词表随各自的生效目录一起切换。
 export const mainMedia = (file: string) => resourceFile("reading", file);
@@ -45,15 +53,28 @@ async function json<T>(url: string): Promise<T> {
 }
 
 // 2026-12-13：助手与阅读题库共用内置索引的读取入口。
-export function readBankIndex() {
-  return json<ReadingIndex>(mainMedia("index.json"));
+// export function readBankIndex() {
+//   return json<ReadingIndex>(mainMedia("index.json"));
+// 2026-12-20：索引缺失时允许页面展示空态，助手等主动查询保留明确的缺资料提示。
+async function readingIndex() {
+  const index = await optionalResourceIndex<ReadingIndex>(mainMedia("index.json"));
+  if (index !== null && !Array.isArray(index.entries)) throw new Error("阅读题库索引缺少篇目列表。");
+  return index;
+}
+
+export async function readBankIndex() {
+  const index = await readingIndex();
+  if (index === null) throw new Error("尚未提供阅读题库，请在设置中配置资源目录。");
+  return index;
 }
 
 export function useBankIndex() {
   // 2026-11-23：索引与题目读取保持同一个根目录。
   // return useQuery({ queryKey: ["reading-index"], queryFn: () => json<ReadingIndex>(mainMedia("index.json")), staleTime: Infinity });
   // 2026-12-13：通过共用读取入口取得内置题库索引。
-  return useQuery({ queryKey: ["reading-index"], queryFn: readBankIndex, staleTime: Infinity });
+  // return useQuery({ queryKey: ["reading-index"], queryFn: readBankIndex, staleTime: Infinity });
+  // 2026-12-20：缓存 null 表示确认缺失，对原有消费者仍提供可选的索引。
+  return useQuery({ queryKey: ["reading-index"], queryFn: readingIndex, select: (index) => index ?? undefined, staleTime: Infinity });
 }
 
 export function useCustomBanks() {

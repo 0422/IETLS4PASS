@@ -16,6 +16,21 @@ const { projectAchievements } = await import("../src/domain/achievements");
 const { readBackupInput } = await import("../src/domain/legacyWorkspace");
 hooks.deregister();
 
+// 2026-12-20：总览精简成绩与原始明细必须在同一时间解锁同一批成就。
+test("overview reading types preserve achievement dates across repeated and cross-bank attempts", () => {
+  const records = ["east", "west", "east"].map((bankId, i) => ({
+    id: String(i), bankId, kind: "reading" as const, title: "legacy", source: "legacy" as const, examId: "same",
+    submittedAt: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(), elapsedMs: 42000, points: 3, possible: 3,
+    details: ["word", "word", "type" + i].map((type, index) => ({
+      type, questionId: String(index), label: String(index), userAnswer: "a", correctAnswer: "a", points: 1, possible: 1,
+    })),
+  }));
+  const compact = records.map(({ details, ...rest }) => ({ ...rest, readingTypes: [...new Set(details.map(d => d.type))] }));
+  const full = projectAchievements(records);
+  assert(full.has("reading_types_3"));
+  assert.deepEqual(projectAchievements(compact), full);
+});
+
 const time = "2026-11-28T00:00:00Z";
 const passage = (id: string) => ({ id, examId: `p1-${id}`, type: "reading", submittedAt: time, libraryConfigurationId: null });
 const draft = (id: string) => ({ id, kind: "reading_draft", examId: `p1-${id}`, libraryConfigurationId: null, answers: { q1: "clock" }, updatedAt: time });
@@ -28,7 +43,28 @@ test("legacy v1 excludes the parent and its flat child and keeps independent res
   assert.equal(input.source, "legacy-records");
   assert.equal(input.ignored, 2);
   assert.deepEqual(input.backup.records.map((item) => item.id), ["legacy:separate"]);
-  assert.throws(() => readBackupInput({ records: [parent, child] }));
+  // assert.throws(() => readBackupInput({ records: [parent, child] }));
+  // 2026-12-20：全略过仍可预览，并核对原版和桌面端共有的套题信号。
+  const retired = readBackupInput({ records: [parent, child] });
+  assert.deepEqual(retired.recordSkips, { suite: 1, suiteChild: 1 });
+  assert.equal(retired.backup.records.length, 0);
+  const mixed = readBackupInput({ records: [
+    { ...passage("keep"), children: [] }, { ...passage("a"), type: "SUITE" },
+    { ...passage("b"), sessionId: "suite:b" }, { ...passage("c"), raw: { pendingResult: { suiteId: "s" } } },
+  ] });
+  assert.deepEqual(mixed.backup.records.map(r => r.id), ["legacy:keep"]);
+  assert.deepEqual(mixed.recordSkips, { suite: 3 });
+});
+
+// 2026-12-19：验证原版同题号跨库导入时只有内置题库使用搬迁别名。
+test("legacy reading aliases preserve the original bank and record identity", () => {
+  const main = passage("old");
+  const other = { ...main, id: "other", libraryConfigurationId: "external" };
+  const { backup } = readBackupInput({ records: [main, other] }, { [main.examId]: "p1-new" });
+  assert.deepEqual(backup.records.map(({ id, bankId, examId }) => [id, bankId, examId]), [
+    ["legacy:old", "main", "p1-new"],
+    ["legacy:other", "legacy-bank:external", main.examId],
+  ]);
 });
 
 test("retired copies do not change statistics for the accepted practice records", () => {
@@ -73,6 +109,8 @@ test("legacy v2 verifies the source and restores only current records and resuma
   const input = readBackupInput(root);
   assert.equal(input.source, "legacy-v2");
   assert.equal(input.ignored, 2);
+  assert.deepEqual(input.documentSkips, { retiredCollection: 1, retiredDraft: 2 });
+  assert.deepEqual(input.recordSkips, { suite: 1, suiteChild: 1 });
   assert.deepEqual(input.backup.records.map((item) => item.id), ["legacy:good-record"]);
   assert.deepEqual(input.backup.documents.filter((item) => item.collection === "drafts").map((item) => item.id), ["main:p1-good-draft"]);
   assert.deepEqual(input.backup.documents.find((item) => item.id === "legacy-import:recovery.drafts")?.value, [good]);

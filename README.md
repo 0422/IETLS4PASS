@@ -1,9 +1,16 @@
-﻿<!-- 2027-01-11：入口说明与长期目录架构规范分开维护。 -->
+﻿<!-- 2026-12-19：按当前导航说明入口，将初版截图标为历史参考。 -->
 # IETLS4PASS
 
 IETLS4PASS 是一款以本地题库为基础的 Windows 雅思备考应用，覆盖听、说、读、写四科练习，并提供逐句精听、泛听、AI 陪练、发音训练和错词复练。学习记录保存在本机。
 
-![应用总览](docs/assets/screenshots/overview.jpg)
+## 学习入口
+
+- 从「真题练习」进入听力、阅读、口语或写作题库。从「总览」查看学习活动与成就。旧的「练习记录」链接会回到总览。
+- 「诊断与提高 → AI分析」按听力、口语、阅读、小作文和大作文五个视图汇总已有的单次分析。
+- 「专项练习」包含 9988 答案词、发音纠正、泛听磨耳和打字练习。9988 的「累计错题」按单元或专项查看。
+- 「笔记」下有备忘录和 AI 会话。词汇和设置在侧栏底部。
+
+[初版总览截图](docs/assets/screenshots/overview.jpg) 来自 2026-11-23 的 `a0a1a49`，仅供历史参考。图中的独立练习记录等入口已调整。
 
 ## 运行
 
@@ -36,4 +43,4 @@ pnpm tauri dev
 
 设置页可以导出工作区备份。Markdown 笔记、Prompt 和题库媒体应另外保管。单独更换音频目录时，历史记录仍通过题源关联。
 
-`pnpm test:domain` 运行 Node 回归。`pnpm verify:dist` 检查现有前端产物。桌面验收和分发边界见 [验收指南](docs/ops/desktop-acceptance.md) 与 [构建资源检查](docs/ops/release.md)。
+`pnpm test:domain` 运行 Node 回归，`pnpm test:desktop` 运行 Rust 测试。`pnpm build` 检查类型、构建前端并验证发布资源，`pnpm verify:dist` 可单独检查已有产物。历史兼容基线和桌面验收见[验收指南](docs/ops/desktop-acceptance.md)，分发边界见[构建资源检查](docs/ops/release.md)。

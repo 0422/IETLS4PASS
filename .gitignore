@@ -30,6 +30,8 @@ IELTS-practice-main/
 # 2027-01-11：维护中的工程文档随源码，历史本机报告和生成报告保留在本机。
 /docs/reports/history/
 /docs/reports/generated/
+# 2026-12-19：仅排除旧模板归档，保留 Rust 实际嵌入的系统模板和协议。
+/src-tauri/default-prompts/legacy/
 
 # 含模型密钥的数据库
 ietls4pass.db

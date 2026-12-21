@@ -211,7 +211,9 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
         <div><dt>例句</dt><dd>{selected.example || "—"}</dd></div>
         {!selected.listening && <div><dt>词频</dt><dd>{selected.freq ?? "—"}</dd></div>}
         <div><dt>音标</dt><dd>{selected.phonetic || "—"}</dd></div>
-        {selected.title && <div><dt>{selected.listening ? "来源题目" : "来源"}</dt><dd>{selected.title}</dd></div>}
+        {/* {selected.title && <div><dt>{selected.listening ? "来源题目" : "来源"}</dt><dd>{selected.title}</dd></div>} */}
+        {/* 2026-12-20：阅读词条逐条展示原始收录出处，题号仅在所属题库内定位。 */}
+        {selected.title && !selected.readingSources?.length && <div><dt>{selected.listening ? "来源题目" : "来源"}</dt><dd>{selected.title}</dd></div>}
         {/* 2026-12-01：听力真题生词显示专项训练原有的来源、状态和练习信息。 */}
         {selected.listening && <>
           <div><dt>生词类型</dt><dd>{selected.listening.source === "spelling" ? "拼写错误" : "高亮生词"}</dd></div>
@@ -242,6 +244,16 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
           {study.relatedWords?.length ? <div><dt>关联主词</dt><dd>{study.relatedWords.join("、")}</dd></div> : null}
         </>}
       </dl>}
+      {!draft && !!selected?.readingSources?.length && <section className="vocabulary-study" aria-label="阅读出处">
+        <h3>阅读出处（{selected.readingSources.length}）</h3>
+        {selected.readingSources.map((source) => <div key={source.id} data-source-id={source.id}>
+          {source.bankId && source.examId
+            ? <Link to={`/reading/${encodeURIComponent(source.bankId)}/${encodeURIComponent(source.examId)}?mode=study&from=vocabulary`}>
+              {source.title || source.examId} · 查看原文</Link>
+            : <span>{source.title} · 缺少题库或篇目编号，无法定位</span>}
+          <p className="muted">{source.bankId} / {source.examId} · {timeText(source.savedAt)}</p>
+        </div>)}
+      </section>}
       {/* 2026-12-03：展示每次写作收录的原始信息，词条编辑不改写出处。 */}
       {!!selected?.origins?.length && <section className="vocabulary-study" aria-label="收录出处">
         <h3>收录出处（{selected.origins.length}）</h3>

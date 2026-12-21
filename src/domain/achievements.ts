@@ -316,7 +316,9 @@ export interface AchievementFacts {
 }
 
 // 2026-11-29：口语、写作的提交时间与阅读、听力一起用于练习次数和连续天数，判分相关成就仍只看有分数的记录。
-export function projectAchievements(records: PracticeRecord[], extra: AchievementFacts = {}) {
+// export function projectAchievements(records: PracticeRecord[], extra: AchievementFacts = {}) {
+// 2026-12-20：总览按成绩传递去重后的阅读题型，完整成绩仍支持原始明细。
+export function projectAchievements(records: (PracticeRecord & { readingTypes?: string[] })[], extra: AchievementFacts = {}) {
   const candidates = new Map<string, Unlock>();
   const set = (id: string, timestamp: string | null) => {
     if (!candidates.has(id)) candidates.set(id, { unlockedAt: timestamp });
@@ -362,7 +364,8 @@ export function projectAchievements(records: PracticeRecord[], extra: Achievemen
   let readingCount = 0;
   let readingSum = 0;
   reading.forEach(({ record, date }) => {
-    for (const detail of record.details ?? []) if (detail.type) readingTypes.add(detail.type);
+    // for (const detail of record.details ?? []) if (detail.type) readingTypes.add(detail.type);
+    for (const type of record.readingTypes ?? (record.details ?? []).map((detail) => detail.type)) if (type) readingTypes.add(type);
     if (readingTypes.size >= 3) set("reading_types_3", date);
     if (readingTypes.size >= 6) set("reading_types_6", date);
     if (readingTypes.size >= 10) set("reading_types_10", date);

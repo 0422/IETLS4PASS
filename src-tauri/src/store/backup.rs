@@ -7,7 +7,9 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql, TransactionBehavior
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+// 2026-12-20：预览与执行共用同一份按来源筛选的恢复数据，先验原包再统计并发冲突。
 use std::collections::HashSet;
+use std::collections::{HashMap, BTreeMap};
 use tauri::State;
 // 2026-12-10：桌面备份使用原生文件选择和 Rust 缓冲读写，避免在 WebView 反复复制大文件。
 use std::{fs::{self, File, OpenOptions}, io::{BufRead, BufReader, BufWriter, Write}, path::PathBuf, sync::Mutex};
@@ -388,42 +390,122 @@ fn validate_models(models: &[ModelConnectionBackup]) -> CommandResult<()> {
 }
 
 // 2026-11-28：先核对旧备份原件的校验值，再选取本项目仍支持的记录。
-fn prepare_restore(mut backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup> {
+// fn prepare_restore(mut backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup> {
+// 2026-12-20：先统计不合格输入，再单列可接纳项中保留本机版本的同键冲突。
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Counts {
+    original: usize,
+    accepted: usize,
+    skipped: usize,
+    conflicts: usize,
+    planned: usize,
+    reasons: BTreeMap<&'static str, usize>,
+    conflict_reasons: BTreeMap<&'static str, usize>,
+}
+
+impl Counts {
+    fn skip(&mut self, reason: &'static str) {
+        self.skipped += 1;
+        *self.reasons.entry(reason).or_default() += 1;
+    }
+    fn include(&mut self, conflict: Option<&'static str>, blocked: Option<&'static str>) -> bool {
+        if let Some(reason) = conflict {
+            self.conflicts += 1;
+            *self.conflict_reasons.entry(reason).or_default() += 1;
+        } else if let Some(reason) = blocked {
+            self.skip(reason);
+        } else {
+            self.planned += 1;
+            self.accepted += 1;
+            return true;
+        }
+        if conflict.is_some() { self.accepted += 1; }
+        false
+    }
+}
+
+// fn prepare_restore(mut backup: WorkspaceBackup, records: &mut Counts, documents: &mut Counts) -> CommandResult<WorkspaceBackup> {
+// 2026-12-20：原包校验与当前数据库无关，预览、执行均在获取连接前完成。
+fn verify_archive(backup: &WorkspaceBackup) -> CommandResult<()> {
     if backup.format != FORMAT { return Err("备份格式不受支持".into()); }
     // 2026-12-10：识别旧版与完整校验，避免未知版本误按旧规则通过。
     if backup.checksum_version.is_some() && (backup.checksum_version != Some(2) || backup.checksum.is_none()) {
         return Err("备份校验版本不受支持或缺少校验值。".into());
     }
     if let Some(checksum) = &backup.checksum {
-        if checksum != &content_hash(&backup) { return Err("备份校验失败，文件内容可能发生过变化".into()); }
+        // if checksum != &content_hash(&backup) { return Err("备份校验失败，文件内容可能发生过变化".into()); }
+        if checksum != &content_hash(backup) { return Err("备份校验失败，文件内容可能发生过变化".into()); }
     }
     validate_teacher(&backup.teacher)?;
     validate_models(&backup.models)?;
     // 2026-12-10：助手会话和文件夹在恢复预览之前完成结构校验。
     if let Some(archive) = &backup.assistant { assistant::validate(archive)?; }
     // 2026-12-10：旧档没有题库清单时，从明确带题库号的已有记录恢复重连选项。
-    if backup.checksum_version.is_none() && backup.bank_sources.is_empty() {
-        backup.bank_sources = super::bank::legacy_backup_sources(&backup);
-    }
+    // if backup.checksum_version.is_none() && backup.bank_sources.is_empty() {
+    // backup.bank_sources = super::bank::legacy_backup_sources(&backup);
+    // }
+    // 2026-12-20：只根据最终接纳的旧档资料推断待重连题库，避免被拒绝的组产生额外写入。
+    // 对未携带题库清单的旧档，在分组核验结束后再推断。
     // 2026-12-10：确认题库来源元数据支持安全重连。
     super::bank::validate_backup_sources(&backup.bank_sources)?;
-    let original_counts = (backup.records.len(), backup.documents.len());
-    // 2026-11-28：保留合法混合备份，同时清除退役子成绩及其资料的显式引用。
+    Ok(())
+}
+
+// 2026-12-20：令牌仍绑定过滤前的完整输入，包括没有校验值的旧档。
+fn verified_source_hash(backup: &WorkspaceBackup) -> CommandResult<String> {
+    verify_archive(backup)?;
+    Ok(hash(&json!(backup)))
+}
+
+// 2026-12-20：只过滤已经验证过的原包，预览及恢复不再重算随即失效的中间校验值。
+fn filter_restore(mut backup: WorkspaceBackup, records: &mut Counts, documents: &mut Counts) -> CommandResult<WorkspaceBackup> {
+    // let original_counts = (backup.records.len(), backup.documents.len());
+    // // 2026-11-28：保留合法混合备份，同时清除退役子成绩及其资料的显式引用。
+    // let retired_ids = super::legacy::retain_records(&mut backup.records);
+    // backup.documents.retain_mut(|document| super::legacy::retain_document(document, &retired_ids));
+    // let counts = (backup.records.len(), backup.documents.len());
+    // if original_counts != (0, 0) && counts == (0, 0) {
+    // return Err("此备份没有可恢复的当前练习记录或资料。".into());
+    // }
+    // 2026-12-20：在校验原文件后区分退役主体、关联子项和资料，保留同号异题。
+    let parents = backup.records.iter().filter(|r| super::legacy::retired_record(r)).count();
+    let before = backup.records.len();
     let retired_ids = super::legacy::retain_records(&mut backup.records);
-    backup.documents.retain_mut(|document| super::legacy::retain_document(document, &retired_ids));
-    let counts = (backup.records.len(), backup.documents.len());
-    if original_counts != (0, 0) && counts == (0, 0) {
-        return Err("此备份没有可恢复的当前练习记录或资料。".into());
-    }
+    for _ in 0..parents { records.skip("suite"); }
+    for _ in parents..before - backup.records.len() { records.skip("suiteChild"); }
+    backup.documents.retain_mut(|d| {
+        // 2026-12-20：损坏或空的录音不作为可用附件，后续归属核验会同时阻止缺录音的主体。
+        if super::audio::is_audio(&d.collection) && validate_document(d).is_err() {
+            documents.skip("invalidAudio");
+            return false;
+        }
+        if super::legacy::retain_document(d, &retired_ids) { return true; }
+        documents.skip(match d.collection.as_str() {
+            "suites" | "interrupted" => "retiredCollection",
+            "settings" => "retiredArchive",
+            "drafts" | "listening-drafts" => "retiredDraft",
+            _ => "retiredLink",
+        });
+        false
+    });
     let mut ids = HashSet::new();
     for record in &backup.records {
         if !ids.insert(validate_record(record)?) { return Err("备份中有重复的成绩标识".into()); }
     }
     let mut ids = HashSet::new();
     for document in &backup.documents {
-        validate_document(document)?;
+        // validate_document(document)?;
+        if !super::audio::is_audio(&document.collection) { validate_document(document)?; }
         if !ids.insert((&document.collection, &document.id)) { return Err("备份中有重复的资料标识".into()); }
     }
+    Ok(backup)
+}
+
+// 2026-12-20：只有读取或导出回退点时才需要给清理后的完整档案重新生成校验值。
+fn prepare_stored_backup(backup: WorkspaceBackup) -> CommandResult<WorkspaceBackup> {
+    verify_archive(&backup)?;
+    let mut backup = filter_restore(backup, &mut Counts::default(), &mut Counts::default())?;
     if backup.checksum.is_some() {
         backup.checksum = Some(content_hash(&backup));
     }
@@ -437,6 +519,11 @@ pub enum Mode { Merge, Replace }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
+    can_apply: bool,
+    records: Counts,
+    documents: Counts,
+    teachers: Counts,
+    omitted_documents: BTreeMap<String, usize>,
     token: String,
     verified: bool,
     // 2026-12-10：预览准确说明校验和及助手会话的覆盖范围。
@@ -454,25 +541,265 @@ pub struct Preview {
     conflicting_documents: usize,
 }
 
-fn preview(current: &WorkspaceBackup, backup: &WorkspaceBackup, mode: Mode) -> Preview {
-    let records: HashSet<_> = current.records.iter().filter_map(|record| record["id"].as_str()).collect();
-    let documents: HashSet<_> = current.documents.iter().map(|item| (&item.collection, &item.id)).collect();
-    Preview {
-        // token: hash(&json!([&current.checksum, content_hash(backup), mode,
-        //     &current.teacher, &backup.teacher, &current.models, &backup.models])),
-        // 2026-12-10：预览令牌在旧备份中也纳入新增数据段，防止预览后内容变化。
-        token: hash(&json!([&current.checksum, content_hash(backup), mode,
-            &current.teacher, &backup.teacher, &current.models, &backup.models, &backup.assistant, &backup.bank_sources])),
-        verified: backup.checksum.is_some(),
-        checksum_version: backup.checksum_version,
+// fn preview(current: &WorkspaceBackup, backup: &WorkspaceBackup, mode: Mode) -> Preview {
+// let records: HashSet<_> = current.records.iter().filter_map(|record| record["id"].as_str()).collect();
+// let documents: HashSet<_> = current.documents.iter().map(|item| (&item.collection, &item.id)).collect();
+// Preview {
+// // token: hash(&json!([&current.checksum, content_hash(backup), mode,
+// //     &current.teacher, &backup.teacher, &current.models, &backup.models])),
+// // 2026-12-10：预览令牌在旧备份中也纳入新增数据段，防止预览后内容变化。
+// token: hash(&json!([&current.checksum, content_hash(backup), mode,
+// &current.teacher, &backup.teacher, &current.models, &backup.models, &backup.assistant, &backup.bank_sources])),
+// verified: backup.checksum.is_some(),
+// checksum_version: backup.checksum_version,
+// incoming_assistant_sessions: backup.assistant.as_ref().map(assistant::AssistantArchive::session_count),
+// existing_assistant_sessions: current.assistant.as_ref().map_or(0, assistant::AssistantArchive::session_count),
+// incoming_records: backup.records.len(), incoming_documents: backup.documents.len(),
+// incoming_teacher_attempts: backup.teacher.attempts.len(), incoming_models: backup.models.len(),
+// existing_records: current.records.len(), existing_documents: current.documents.len(),
+// conflicting_records: backup.records.iter().filter_map(|record| record["id"].as_str()).filter(|id| records.contains(id)).count(),
+// conflicting_documents: backup.documents.iter().filter(|item| documents.contains(&(&item.collection, &item.id))).count(),
+// }
+// }
+// 2026-12-20：按原始成绩或会话归属建立关联，库级标注、独立设置及历史汇总沿用原键。
+const RECORDS: &str = "practice_records";
+type Source<'a> = (&'a str, &'a str);
+
+fn source_of<'a>(d: &'a Document, recordings: &HashMap<&str, &'a str>) -> Option<Source<'a>> {
+    let id = d.id.as_str();
+    Some(match d.collection.as_str() {
+        "annotations" | "reading-analyses" => (RECORDS, id),
+        "review-plans" => (RECORDS, d.value["recordId"].as_str()?),
+        "listening-highlights" => (RECORDS, super::legacy::listening_attempt(id)?),
+        "writing-analyses" => ("writing-submissions", d.value["submissionId"].as_str()?),
+        "speaking-analyses" | "speaking-audio" => ("speaking-sessions", d.value["sessionId"].as_str()?),
+        super::pronunciation::AUDIO => (super::pronunciation::ATTEMPTS, recordings.get(id).copied().unwrap_or(id)),
+        "speaking-sessions" | "writing-submissions" | super::pronunciation::ATTEMPTS => (&d.collection, id),
+        _ => return None,
+    })
+}
+
+fn contents(backup: &WorkspaceBackup) -> HashMap<Source<'_>, &Value> {
+    backup.records.iter().filter_map(|r| Some(((RECORDS, r["id"].as_str()?), r)))
+        .chain(backup.documents.iter().map(|d| ((d.collection.as_str(), d.id.as_str()), &d.value))).collect()
+}
+
+fn teacher_source(bundle: &TeacherAttemptBackup) -> Source<'_> {
+    (bundle.attempt["nativeStore"].as_str().unwrap_or_default(), bundle.attempt["nativeId"].as_str().unwrap_or_default())
+}
+
+// 2026-12-20：只在原始来源可核对时补缺；内容不一致的报告、录音或正文使整组停止合并。
+// fn plan_restore(connection: &Connection, current: &WorkspaceBackup, mut backup: WorkspaceBackup, mode: Mode)
+// 2026-12-20：锁内只比较本次事务的工作区快照，原包摘要由调用方在锁外计算。
+fn plan_restore(connection: &Connection, current: &WorkspaceBackup, mut backup: WorkspaceBackup, mode: Mode, raw_hash: String)
+    -> CommandResult<(Preview, WorkspaceBackup)> {
+    let merging = matches!(mode, Mode::Merge);
+    let mut records = Counts { original: backup.records.len(), ..Counts::default() };
+    let mut documents = Counts { original: backup.documents.len(), ..Counts::default() };
+    let mut teachers = Counts { original: backup.teacher.attempts.len(), ..Counts::default() };
+    let mut omitted = BTreeMap::new();
+    // 绑定未筛选的原始输入，连被排除的行也不能在预览后悄悄改变。
+    // let raw_hash = hash(&json!(backup));
+    // backup = prepare_restore(backup, &mut records, &mut documents)?;
+    backup = filter_restore(backup, &mut records, &mut documents)?;
+    let incoming = contents(&backup);
+    let local = if merging { contents(current) } else { HashMap::new() };
+    let mut conflicts = HashMap::new();
+    let mut blocked = HashMap::new();
+    if merging {
+        // snapshot 不包括已退役行或失去来源的批注，但其主键仍实际占用。
+        let mut occupied = connection.prepare("SELECT 'practice_records', id FROM practice_records
+            UNION ALL SELECT collection, id FROM workspace_documents
+            UNION ALL SELECT 'plan-source', json_extract(document_json,'$.recordId') FROM workspace_documents
+             WHERE collection='review-plans' AND json_type(document_json,'$.recordId')='text'").map_err(message)?;
+        let rows = occupied.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(message)?;
+        // 2026-12-20：比对真实占用的键，避免仅凭已筛选的导出数据误判空位。
+        let keys = rows.collect::<Result<Vec<_>, _>>().map_err(message)?;
+        let keys: HashSet<_> = keys.iter().map(|(c, id)| (c.as_str(), id.as_str())).collect();
+        for (&key, value) in &incoming {
+            if keys.contains(&key) {
+                conflicts.insert(key, match local.get(&key) {
+                    Some(old) if old == value => "identical",
+                    Some(_) => "different",
+                    None => "hidden",
+                });
+            }
+            // 本机孤立批注和复习计划不会进入导出，不能让同号新成绩重新认领。
+            if key.0 == RECORDS && !local.contains_key(&key)
+                && (keys.contains(&("annotations", key.1)) || keys.contains(&("plan-source", key.1))) {
+                blocked.insert(key, "groupConflict");
+            }
+        }
+    }
+    let mut recordings = HashMap::new();
+    for d in &backup.documents {
+        let owner = (d.collection.as_str(), d.id.as_str());
+        let value = &d.value;
+        if d.collection == super::pronunciation::ATTEMPTS {
+            if let Some(id) = value["audioId"].as_str() {
+                if let Some(previous) = recordings.insert(id, d.id.as_str()) {
+                    blocked.insert((super::pronunciation::ATTEMPTS, previous), "audioMismatch");
+                    blocked.insert(owner, "audioMismatch");
+                }
+                if !incoming.contains_key(&(super::pronunciation::AUDIO, id)) { blocked.insert(owner, "missingAudio"); }
+            }
+        } else if d.collection == "speaking-sessions" {
+            for id in value["messages"].as_array().into_iter().flatten().filter_map(|m| m["audioId"].as_str()) {
+                match incoming.get(&(super::speaking::AUDIO_COLLECTION, id)) {
+                    None => { blocked.insert(owner, "missingAudio"); }
+                    Some(audio) if audio["sessionId"] != d.id => { blocked.insert(owner, "audioMismatch"); }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for d in &backup.documents {
+        let Some(source) = source_of(d, &recordings) else { continue };
+        let Some(original) = incoming.get(&source) else {
+            blocked.insert(source, "missingSource");
+            continue;
+        };
+        let value = &d.value;
+        let mismatch = match d.collection.as_str() {
+            "speaking-analyses" => {
+                let compatible = super::speaking::analysis_current(original, value);
+                // 覆盖时允许原包自带、可识别为历史的旧反馈，不与本机不同版本拼接。
+                value["topicId"] != original["topicId"] || value["part"] != original["part"]
+                    || value["startedAt"] != original["startedAt"] || (merging && !compatible)
+            }
+            // 2026-12-20：批改按文档键读取，引用与文档键都必须指向同一份提交。
+            "writing-analyses" => value["submissionId"] != d.id || value["task"] != original["task"]
+                || value["questionId"] != original["questionId"]
+                || (!value["submittedAt"].is_null() && value["submittedAt"] != original["submittedAt"]),
+            "reading-analyses" => original["kind"] != "reading"
+                || (!value["readingSourceHash"].is_null() && value["readingSourceHash"] != original["readingSourceHash"]),
+            "annotations" | "review-plans" => original["kind"] != "reading",
+            "listening-highlights" => original["kind"] != "listening",
+            "speaking-audio" => {
+                if !original["messages"].as_array().is_some_and(|ms| ms.iter().any(|m| m["audioId"] == d.id)) {
+                    blocked.insert(source, "audioMismatch");
+                }
+                false
+            }
+            super::pronunciation::AUDIO => {
+                if original["audioId"] != d.id { blocked.insert(source, "audioMismatch"); }
+                false
+            }
+            _ => false,
+        };
+        if mismatch { blocked.insert(source, "version"); }
+        if conflicts.get(&(d.collection.as_str(), d.id.as_str())).is_some_and(|r| *r != "identical") {
+            blocked.insert(source, "groupConflict");
+        }
+    }
+    for (&source, &reason) in &conflicts {
+        if reason != "identical" { blocked.insert(source, "groupConflict"); }
+    }
+    // 旧库可能仅存报告；不能让后来导入的同号主体意外认领它。
+    if merging {
+        for d in &current.documents {
+            if let Some(source) = source_of(d, &recordings) {
+                if !local.contains_key(&source) && incoming.contains_key(&source)
+                    && conflicts.get(&(d.collection.as_str(), d.id.as_str())) != Some(&"identical") {
+                    blocked.insert(source, "groupConflict");
+                }
+            }
+        }
+    }
+    let mut teacher_conflicts = HashMap::new();
+    // 2026-12-20：教师报告与其证据按原生作答核验，不能按同名证据直接复用不同内容。
+    let local_teachers: HashMap<_, _> = current.teacher.attempts.iter().map(|b| (teacher_source(b), b)).collect();
+    // 2026-12-20：本机仅余教师报告时，拒绝让新导入的同号作答认领无法比对的历史结果。
+    if merging {
+        for &source in local_teachers.keys() {
+            if !local.contains_key(&source) && incoming.contains_key(&source) {
+                blocked.insert(source, "groupConflict");
+            }
+        }
+    }
+    let local_attempts: HashMap<_, _> = current.teacher.attempts.iter()
+        .filter_map(|b| Some((b.attempt["attemptId"].as_str()?, b))).collect();
+    let local_blobs: HashMap<_, _> = current.teacher.blobs.iter().map(|b| (&b.content_hash, &b.data)).collect();
+    let different_blobs: HashSet<_> = backup.teacher.blobs.iter()
+        .filter(|b| local_blobs.get(&b.content_hash).is_some_and(|data| **data != b.data))
+        .map(|b| b.content_hash.as_str()).collect();
+    let mut seen = HashMap::new();
+    for bundle in &backup.teacher.attempts {
+        let source = teacher_source(bundle);
+        let attempt = &bundle.attempt;
+        if seen.insert(source, ()).is_some() { return Err("备份中有重复的教师作答来源。".into()); }
+        let Some(original) = incoming.get(&source) else { blocked.insert(source, "missingSource"); continue; };
+        let subject: crate::ai_teacher::Subject = serde_json::from_value(attempt["subject"].clone()).map_err(message)?;
+        if source.0 != subject.store() || (source.0 == RECORDS && original["kind"] != attempt["subject"])
+            || (merging && attempt["adapterVersion"] == "1" && !crate::ai_teacher::adapt_attempt(subject, source.1, original)
+                .is_ok_and(|a| a.origin.digest == attempt["nativeDigest"] && a.attempt_id == attempt["attemptId"])) {
+            blocked.insert(source, "version");
+        }
+        if merging {
+            if bundle.items.iter().filter_map(|item| item["blobHash"].as_str()).any(|id| different_blobs.contains(id)) {
+                blocked.insert(source, "groupConflict");
+            }
+            if let Some(old) = local_teachers.get(&source).or_else(|| local_attempts.get(attempt["attemptId"].as_str()?)) {
+                let same = old.attempt == bundle.attempt && old.snapshots == bundle.snapshots && old.items == bundle.items
+                    && old.jobs == bundle.jobs && old.reports == bundle.reports && old.observations == bundle.observations;
+                teacher_conflicts.insert(source, if same { "identical" } else { "different" });
+                if !same { blocked.insert(source, "groupConflict"); }
+            }
+        }
+    }
+    let keep_records: Vec<_> = backup.records.iter().map(|r| {
+        let key = (RECORDS, r["id"].as_str().unwrap());
+        records.include(conflicts.get(&key).copied(), blocked.get(&key).copied())
+    }).collect();
+    let keep_docs: Vec<_> = backup.documents.iter().map(|d| {
+        let key = (d.collection.as_str(), d.id.as_str());
+        let mut reason = source_of(d, &recordings).and_then(|s| blocked.get(&s).copied());
+        if d.collection == "writing-highlights" && d.value["marks"].as_array().into_iter().flatten()
+            .filter_map(|m| m["submissionId"].as_str()).any(|id| blocked.contains_key(&("writing-submissions", id))) {
+            reason = Some("groupConflict");
+        }
+        let keep = documents.include(conflicts.get(&key).copied(), reason);
+        if !keep { *omitted.entry(d.collection.clone()).or_insert(0usize) += 1; }
+        keep
+    }).collect();
+    let keep_teachers: Vec<_> = backup.teacher.attempts.iter().map(|bundle| {
+        let key = teacher_source(bundle);
+        teachers.include(teacher_conflicts.get(&key).copied(), blocked.get(&key).copied())
+    }).collect();
+    let token = hash(&json!([current.checksum, raw_hash, mode, records, documents, teachers,
+        keep_records, keep_docs, keep_teachers]));
+    let can_apply = (records.original + documents.original + teachers.original == 0
+        || records.accepted + documents.accepted + teachers.accepted > 0)
+        && (merging || (blocked.is_empty() && !documents.reasons.contains_key("invalidAudio")));
+    let mut keep = keep_records.into_iter();
+    backup.records.retain(|_| keep.next().unwrap());
+    let mut keep = keep_docs.into_iter();
+    backup.documents.retain(|_| keep.next().unwrap());
+    let mut keep = keep_teachers.into_iter();
+    backup.teacher.attempts.retain(|_| keep.next().unwrap());
+    // if teachers.planned < teachers.original {
+    // let needed: HashSet<_> = backup.teacher.attempts.iter().flat_map(|bundle| &bundle.items)
+    // .filter_map(|item| item["blobHash"].as_str()).collect();
+    // backup.teacher.blobs.retain(|b| needed.contains(b.content_hash.as_str()));
+    // }
+    // 2026-12-20：证据按实际写入的证据项取用，预览不再按是否有跳过项决定副本范围。
+    // 证据副本在 insert_teacher 内依接纳后的引用按需写入。
+    if backup.checksum_version.is_none() && backup.bank_sources.is_empty() {
+        backup.bank_sources = super::bank::legacy_backup_sources(&backup);
+        super::bank::validate_backup_sources(&backup.bank_sources)?;
+    }
+    let preview = Preview {
+        token, can_apply,
+        verified: backup.checksum.is_some(), checksum_version: backup.checksum_version,
         incoming_assistant_sessions: backup.assistant.as_ref().map(assistant::AssistantArchive::session_count),
         existing_assistant_sessions: current.assistant.as_ref().map_or(0, assistant::AssistantArchive::session_count),
-        incoming_records: backup.records.len(), incoming_documents: backup.documents.len(),
-        incoming_teacher_attempts: backup.teacher.attempts.len(), incoming_models: backup.models.len(),
+        incoming_records: records.accepted, incoming_documents: documents.accepted,
+        incoming_teacher_attempts: teachers.accepted, incoming_models: backup.models.len(),
         existing_records: current.records.len(), existing_documents: current.documents.len(),
-        conflicting_records: backup.records.iter().filter_map(|record| record["id"].as_str()).filter(|id| records.contains(id)).count(),
-        conflicting_documents: backup.documents.iter().filter(|item| documents.contains(&(&item.collection, &item.id))).count(),
-    }
+        conflicting_records: records.conflicts, conflicting_documents: documents.conflicts,
+        records, documents, teachers, omitted_documents: omitted,
+    };
+    Ok((preview, backup))
 }
 
 #[tauri::command]
@@ -483,10 +810,16 @@ pub fn preview_workspace_restore(db: State<'_, Database>, backup: WorkspaceBacku
 
 // 2026-12-10：备份内容在 Rust 内验证及比较。
 fn preview_restore(db: &Database, backup: WorkspaceBackup, mode: Mode) -> CommandResult<Preview> {
-    let backup = prepare_restore(backup)?;
+    // let backup = prepare_restore(backup)?;
+    // let mut connection = db.lock()?;
+    // let transaction = connection.transaction().map_err(message)?;
+    // let preview = preview(&snapshot(&transaction)?, &backup, mode);
+    // 2026-12-20：预览时先验证输入，缩短其他读写对同一连接的等待。
+    let raw_hash = verified_source_hash(&backup)?;
     let mut connection = db.lock()?;
     let transaction = connection.transaction().map_err(message)?;
-    let preview = preview(&snapshot(&transaction)?, &backup, mode);
+    // let (preview, _) = plan_restore(&transaction, &snapshot(&transaction)?, backup, mode)?;
+    let (preview, _) = plan_restore(&transaction, &snapshot(&transaction)?, backup, mode, raw_hash)?;
     transaction.commit().map_err(message)?;
     Ok(preview)
 }
@@ -494,6 +827,8 @@ fn preview_restore(db: &Database, backup: WorkspaceBackup, mode: Mode) -> Comman
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Applied {
+    // 2026-12-19：只有覆盖会更换工作区，合并保留原授权与运行中的任务。
+    generation: Option<String>,
     added_records: usize,
     added_documents: usize,
     // 2026-12-02：教师分析与模型配置的写入数量。
@@ -514,18 +849,21 @@ fn required_number(value: &Value, field: &str) -> CommandResult<i64> {
 
 // 2026-12-02：教师数据按尝试整包写入；本机已有同一练习时保留本机版本。
 fn insert_teacher(connection: &Connection, teacher: &TeacherBackup) -> CommandResult<usize> {
-    if teacher.is_empty() { return Ok(0); }
+    // if teacher.is_empty() { return Ok(0); }
+    if teacher.attempts.is_empty() { return Ok(0); }
     if !has_table(connection, "learning_attempts")? || !has_table(connection, "ai_session_reports")? {
         return Err("当前数据库不支持恢复教师报告。".into());
     }
-    for blob in &teacher.blobs {
-        let data = STANDARD.decode(&blob.data).map_err(|_| "备份中的教师证据不是有效编码".to_string())?;
-        connection.execute(
-            "INSERT OR IGNORE INTO learning_evidence_blobs (content_hash, byte_length, data, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![blob.content_hash, blob.byte_length as i64, data, blob.created_at_ms],
-        ).map_err(message)?;
-    }
+    // for blob in &teacher.blobs {
+    // let data = STANDARD.decode(&blob.data).map_err(|_| "备份中的教师证据不是有效编码".to_string())?;
+    // connection.execute(
+    // "INSERT OR IGNORE INTO learning_evidence_blobs (content_hash, byte_length, data, created_at_ms)
+    // VALUES (?1, ?2, ?3, ?4)",
+    // params![blob.content_hash, blob.byte_length as i64, data, blob.created_at_ms],
+    // ).map_err(message)?;
+    // }
+    // 2026-12-20：先接纳作答与快照，再按引用取副本；同一哈希最多写一次。
+    let mut pending: HashMap<_, _> = teacher.blobs.iter().map(|b| (b.content_hash.as_str(), b)).collect();
     let mut added = 0;
     for bundle in &teacher.attempts {
         let attempt = &bundle.attempt;
@@ -538,8 +876,14 @@ fn insert_teacher(connection: &Connection, teacher: &TeacherBackup) -> CommandRe
             params![attempt_id, native_store, native_id], |row| row.get(0),
         ).map_err(message)?;
         if exists { continue; }
+        // connection.execute(
+        // "INSERT OR IGNORE INTO learning_attempts
+        // (attempt_id, subject, native_store, native_id, native_digest, adapter_version, question_key,
+        // capture_source_version, completed_at_ms, completion_basis, summary_json, indexed_at_ms,
+        // next_analysis_version)
+        // VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         connection.execute(
-            "INSERT OR IGNORE INTO learning_attempts
+            "INSERT INTO learning_attempts
              (attempt_id, subject, native_store, native_id, native_digest, adapter_version, question_key,
               capture_source_version, completed_at_ms, completion_basis, summary_json, indexed_at_ms,
               next_analysis_version)
@@ -552,8 +896,13 @@ fn insert_teacher(connection: &Connection, teacher: &TeacherBackup) -> CommandRe
                 required_number(attempt, "nextAnalysisVersion")?],
         ).map_err(message)?;
         for snapshot in &bundle.snapshots {
+            // connection.execute(
+            // "INSERT OR IGNORE INTO learning_evidence_snapshots
+            // (snapshot_id, attempt_id, manifest_hash, native_digest, source_version, quality,
+            // manifest_json, created_at_ms)
+            // VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             connection.execute(
-                "INSERT OR IGNORE INTO learning_evidence_snapshots
+                "INSERT INTO learning_evidence_snapshots
                  (snapshot_id, attempt_id, manifest_hash, native_digest, source_version, quality,
                   manifest_json, created_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -563,9 +912,31 @@ fn insert_teacher(connection: &Connection, teacher: &TeacherBackup) -> CommandRe
                     required_text(snapshot, "manifestJson")?, required_number(snapshot, "createdAtMs")?],
             ).map_err(message)?;
         }
+        // for item in &bundle.items {
+        // connection.execute(
+        // "INSERT OR IGNORE INTO learning_evidence_items
+        // (snapshot_id, evidence_id, kind, storage, content_hash, blob_hash, locator_json, policy)
+        // VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        // 2026-12-20：同键只复用相同字节。引用写入失败时由外层恢复事务一并回滚。
         for item in &bundle.items {
+            if let Some(blob) = item["blobHash"].as_str().and_then(|hash| pending.remove(hash)) {
+                let data = STANDARD.decode(&blob.data).map_err(|_| "备份中的教师证据不是有效编码".to_string())?;
+                let inserted = connection.execute(
+                    "INSERT INTO learning_evidence_blobs (content_hash, byte_length, data, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT(content_hash) DO NOTHING",
+                    params![blob.content_hash, blob.byte_length as i64, data, blob.created_at_ms],
+                ).map_err(message)?;
+                if inserted == 0 {
+                    // 历史孤立副本不在导出清单里，实际复用前也要核对内容。
+                    let same: bool = connection.query_row(
+                        "SELECT data = ?2 FROM learning_evidence_blobs WHERE content_hash = ?1",
+                        params![blob.content_hash, data], |row| row.get(0),
+                    ).map_err(message)?;
+                    if !same { return Err("教师证据哈希相同但内容不同，已停止恢复。".into()); }
+                }
+            }
             connection.execute(
-                "INSERT OR IGNORE INTO learning_evidence_items
+                "INSERT INTO learning_evidence_items
                  (snapshot_id, evidence_id, kind, storage, content_hash, blob_hash, locator_json, policy)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![required_text(item, "snapshotId")?, required_text(item, "evidenceId")?,
@@ -668,6 +1039,7 @@ fn merge(connection: &Connection, backup: WorkspaceBackup) -> CommandResult<Appl
     // 2026-12-10：恢复登记尚未绑定本机路径的题库。
     let WorkspaceBackup { records, documents, teacher, models, assistant, bank_sources, .. } = backup;
     let mut result = Applied {
+        generation: None,
         // added_records: 0, added_documents: 0, added_teacher_attempts: 0, added_models: 0, rollback_id: None,
         // 2026-12-10：对无需恢复助手的文件返回零条会话。
         added_records: 0, added_documents: 0, added_teacher_attempts: 0, added_models: 0, added_assistant_sessions: 0, rollback_id: None,
@@ -681,7 +1053,11 @@ fn merge(connection: &Connection, backup: WorkspaceBackup) -> CommandResult<Appl
     for document in documents.into_iter().chain(audio) {
         if document.collection == super::speaking::AUDIO_COLLECTION {
             let session_id = required_key(&document.value["sessionId"])?;
-            if !super::speaking::references_audio(connection, session_id, &document.id)? { continue; }
+            // if !super::speaking::references_audio(connection, session_id, &document.id)? { continue; }
+            // 2026-12-20：预览已经决定写入的录音不再静默跳过。
+            if !super::speaking::references_audio(connection, session_id, &document.id)? {
+                return Err("录音与会话的关联已变化，请重新预览。".into());
+            }
         }
         // result.added_documents += connection.execute(
         // 2026-12-10：恢复旧格式录音时，在同一事务把二进制移入附件表。
@@ -712,13 +1088,22 @@ pub fn apply_workspace_restore(db: State<'_, Database>, backup: WorkspaceBackup,
 
 // 2026-12-10：文件内容重读后再次校验预览令牌，再执行事务。
 fn apply_restore(db: &Database, backup: WorkspaceBackup, mode: Mode, token: String) -> CommandResult<Applied> {
-    let backup = prepare_restore(backup)?;
+    // let backup = prepare_restore(backup)?;
+    // let mut connection = db.lock()?;
+    // let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    // let current = snapshot(&transaction)?;
+    // if preview(&current, &backup, mode).token != token {
+    // 2026-12-20：应用时独立复验原包，当前数据、令牌复核与回退点仍在同一写事务。
+    let raw_hash = verified_source_hash(&backup)?;
     let mut connection = db.lock()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
     let current = snapshot(&transaction)?;
-    if preview(&current, &backup, mode).token != token {
+    // let (plan, backup) = plan_restore(&transaction, &current, backup, mode)?;
+    let (plan, backup) = plan_restore(&transaction, &current, backup, mode, raw_hash)?;
+    if plan.token != token {
         return Err("工作区已变化，请重新生成恢复预览".into());
     }
+    if !plan.can_apply { return Err("没有可恢复的独立资料，或备份关联不完整，已停止恢复。".into()); }
     let rollback_id = if matches!(mode, Mode::Replace) {
         let id = save_snapshot(&transaction, "before-replace", &current)?;
         let mut deletes = String::from(
@@ -744,7 +1129,15 @@ fn apply_restore(db: &Database, backup: WorkspaceBackup, mode: Mode, token: Stri
         if backup.assistant.is_some() { assistant::clear(&transaction)?; }
         Some(id)
     } else { None };
-    let result = Applied { rollback_id,..merge(&transaction, backup)? };
+    // let result = Applied { rollback_id,..merge(&transaction, backup)? };
+    // 2026-12-19：快照没有代次，恢复同一份备份也会获得新标识。
+    let generation = if rollback_id.is_some() { Some(super::advance_generation(&transaction)?) } else { None };
+    let result = Applied { generation, rollback_id,..merge(&transaction, backup)? };
+    // 2026-12-20：实际插入数不符时撤销整个事务，包括自动回退点和覆盖操作。
+    if result.added_records != plan.records.planned || result.added_documents != plan.documents.planned
+        || result.added_teacher_attempts != plan.teachers.planned {
+        return Err("实际恢复数量与预览不符，已撤销本次恢复。".into());
+    }
     transaction.commit().map_err(message)?;
     Ok(result)
 }
@@ -797,11 +1190,20 @@ pub fn read_workspace_backup(db: State<'_, Database>, id: i64) -> CommandResult<
 
 // 2026-12-10：备份下载、预览和恢复共用同一回退点读取逻辑。
 fn stored_backup(db: &Database, id: i64) -> CommandResult<WorkspaceBackup> {
+    let backup = raw_snapshot(db, id)?;
+    // prepare_restore(backup, &mut Counts::default(), &mut Counts::default())
+    // 2026-12-20：对外返回的历史快照仍可重新校验。
+    prepare_stored_backup(backup)
+}
+
+// 2026-12-20：本机回退点进入预览前不能先清洗一次，否则会丢失原始数量和校验依据。
+fn raw_snapshot(db: &Database, id: i64) -> CommandResult<WorkspaceBackup> {
     let json: Option<String> = db.lock()?.query_row(
         "SELECT backup_json FROM workspace_backups WHERE id = ?1", [id], |row| row.get(0),
     ).optional().map_err(message)?;
     let backup = serde_json::from_str(&json.ok_or_else(|| "本机回退点不存在".to_string())?).map_err(message)?;
-    prepare_restore(backup)
+    // prepare_restore(backup)
+    Ok(backup)
 }
 
 #[tauri::command]
@@ -833,7 +1235,8 @@ pub async fn choose_workspace_backup_file(app: AppHandle) -> CommandResult<Optio
 fn read_backup_location(app: &AppHandle, location: BackupLocation) -> CommandResult<WorkspaceBackup> {
     let db = app.state::<Database>();
     match location {
-        BackupLocation::Snapshot { id } => stored_backup(db.inner(), id),
+        // BackupLocation::Snapshot { id } => stored_backup(db.inner(), id),
+        BackupLocation::Snapshot { id } => raw_snapshot(db.inner(), id),
         BackupLocation::File { id } => {
             let state = app.state::<SelectedBackupFile>();
             let path = state.0.lock().map_err(|_| "备份文件选择状态暂不可用。")?.as_ref()
@@ -909,10 +1312,16 @@ fn checksummed_archive_is_validated_before_cleanup() {
         }],
     };
     original.checksum = Some(content_hash(&original));
-    let sanitized = prepare_restore(original.clone()).unwrap();
+    // let sanitized = prepare_restore(original.clone()).unwrap();
+    // let prepare = |backup| prepare_restore(backup, &mut Counts::default(), &mut Counts::default());
+    // 2026-12-20：验证旧档重新导出后的校验值。
+    let prepare = prepare_stored_backup;
+    let sanitized = prepare(original.clone()).unwrap();
     assert_eq!(sanitized.documents[0].value, json!([{"id": "ordinary"}]));
     assert_ne!(sanitized.checksum, original.checksum);
-    assert!(prepare_restore(sanitized).is_ok());
+    // assert!(prepare_restore(sanitized).is_ok());
+    assert!(prepare(sanitized).is_ok());
     original.documents[0].value = json!([{"suiteId": "changed"}]);
-    assert!(prepare_restore(original).is_err());
+    // assert!(prepare_restore(original).is_err());
+    assert!(prepare(original).is_err());
 }

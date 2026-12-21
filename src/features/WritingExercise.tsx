@@ -12,7 +12,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 // 2026-12-17：侧栏新增题目讲解和范文分析入口，写作页不再打开做题笔记。
 import { ArrowLeft, BookOpen, Clock3, FileText, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+// 2026-12-20：复用分栏拖动和释放，写作继续仅测量相邻可见栏。
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { usePaneResize } from "../hooks/usePaneResize";
 // import { Link } from "react-router-dom";
 // 2026-12-03：从词汇出处跳转时按提交 ID 打开对应作文。
 // import { Link, useSearchParams } from "react-router-dom";
@@ -27,7 +29,9 @@ import { dateText } from "../domain/records";
 // 2026-12-17：讲解与范文分析改为题源字段，不再从提交批改记录匹配范文讲解。
 import { sameWritingSource, writingQuestionKey, writingWordCount } from "../domain/writing";
 // 2026-12-10：作文暂存与交卷接入应用关闭前的写入等待。
+// 2026-12-20：Task 2 草稿和交卷固定开始编辑时的提交版本，冲突后仅重读，不丢弃正文。
 import { registerWorkspaceWriter, trackWorkspaceWrite } from "../services/workspaceWrites";
+import { useWorkspace } from "../components/WorkspaceGuard";
 import type { WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
 // 2026-12-08：写作页提供当前题面、作文和已加载的批改。
@@ -128,7 +132,8 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
     // 2026-12-11：保留最近一次提交供作答页查看。
     // .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt))[0],
     // 2026-12-16：最新作答仍排第一，其他提交只用于匹配范文。
-    .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt)),
+    // .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt)),
+    .sort((left, right) => right.submittedAt.localeCompare(left.submittedAt) || (question.task === "2" ? right.id.localeCompare(left.id) : 0)),
     // [submissions.data, question.task, question.id]);
     [submissions.data, question.task, question.id, question.file, folderId, uniqueQuestion]);
   // 2026-12-16：草稿和作答页继续以最近一次提交为准。
@@ -143,7 +148,8 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
     [drafts.data, question.task, question.id, folderId]);
   // const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean }>();
   // 2026-12-10：记住此次恢复的旧草稿标识，以便提交时一并清理。
-  const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string }>();
+  // const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string }>();
+  const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string; previousId?: string | null }>();
   useEffect(() => {
     if (initial || drafts.isLoading || submissions.isLoading) return;
     setInitial({
@@ -154,6 +160,7 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
       editing: Boolean(savedDraft) || !latest,
       // 2026-12-10：只清理当前题库实际恢复过的旧草稿。
       draftId: savedDraft?.id,
+      previousId: savedDraft?.previousId === undefined ? latest?.id ?? null : savedDraft.previousId,
     });
   // }, [initial, drafts.isLoading, submissions.isLoading, savedDraft, questionSubmissions.length]);
   // 2026-12-11：初始化依赖实际展示的提交。
@@ -184,7 +191,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // history: string;
   // initial: { answer: string; elapsedMs: number; editing: boolean };
   // 2026-12-10：旧草稿标识仅在当前作答会话内使用。
-  initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string };
+  // initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string };
+  initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string; previousId?: string | null };
   // submissions: WritingSubmission[];
   // 2026-12-11：会话只使用最新提交。
   // latest?: WritingSubmission;
@@ -199,6 +207,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // const latest = submissions[0];
   // 2026-12-16：分开处理小作文范文讲解与最近一次作答。
   const latest = submissions[0];
+  const workspaceId = useWorkspace().generation;
+  const previousId = useRef(initial.previousId);
   const inlineExplanation = mode === "model" && question.task === "1";
   // 2026-12-03：保存选区快照，弹窗获得焦点后仍能收录原文。
   const [typingSelection, setTypingSelection] = useState<ReturnType<typeof readTypingSelection>>();
@@ -233,7 +243,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     // 2026-12-10：等待旧写入结束，由桌面事务提交作文和草稿状态。
     mutationFn: async (value: WritingSubmission) => {
       await draftWrite.current;
-      await desktop.submitWriting(value, draftIds);
+      // await desktop.submitWriting(value, draftIds);
+      await desktop.submitWriting(value, draftIds, workspaceId);
     },
     onSuccess: async (_, value) => {
       await cache.cancelQueries({ queryKey: writingSubmissionsKey });
@@ -241,6 +252,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         ...(records ?? []).filter(({ id }) => id !== value.id), { collection: "writing-submissions", id: value.id, value },
       ]);
       pending.current = null;
+      previousId.current = value.id;
       dirty.current = false;
       // await clearDraft();
       // 2026-12-10：桌面已提交草稿清理，同步更新列表缓存。
@@ -252,6 +264,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       void cache.invalidateQueries({ queryKey: writingDraftsKey });
     },
     onSettled: () => { submitting.current = false; },
+    onError: () => { if (question.task === "2") void cache.invalidateQueries({ queryKey: writingSubmissionsKey }); },
   });
   const clock = usePracticeClock(initial.editing ? initial.elapsedMs : 0,
     timer === "running" && mode === "practice" && !viewingSubmission && !save.isPending);
@@ -359,8 +372,9 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // 2026-12-09：桌面并排时给作答和范文栏更多空间。
   const [weights, setWeights] = useState<Record<WritingPane, number>>({ question: 4, answer: 6, analysis: 3 });
   const layout = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ left: WritingPane; right: WritingPane; startX: number; leftWeight: number; rightWeight: number;
-    total: number; width: number }>();
+  // const drag = useRef<{ left: WritingPane; right: WritingPane; startX: number; leftWeight: number; rightWeight: number;
+  // total: number; width: number }>();
+  const { beginResize, moveResize, endResize, resizeByKeyboard } = usePaneResize(weights, setWeights);
   // const panes = writingPaneOrder.filter((key) => key !== "analysis" || analysisOpen);
   // 2026-12-01：拖动相邻两栏之间的分隔条，按当前总权重换算成两栏的弹性变化。
   function startResize(event: ReactPointerEvent<HTMLDivElement>, left: WritingPane, right: WritingPane) {
@@ -370,35 +384,39 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     const leftPane = event.currentTarget.previousElementSibling;
     const rightPane = event.currentTarget.nextElementSibling;
     if (!leftPane || !rightPane) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    // const total = panes.reduce((sum, key) => sum + (weights[key] ?? 1), 0);
-    const total = weights[left] + weights[right];
-    drag.current = { left, right, startX: event.clientX, leftWeight: weights[left] ?? 1,
-      // rightWeight: weights[right] ?? 1, total, width: container.getBoundingClientRect().width };
-      rightWeight: weights[right] ?? 1, total, width: leftPane.getBoundingClientRect().width + rightPane.getBoundingClientRect().width };
+    // event.preventDefault();
+    // event.currentTarget.setPointerCapture(event.pointerId);
+    // // const total = panes.reduce((sum, key) => sum + (weights[key] ?? 1), 0);
+    // const total = weights[left] + weights[right];
+    // drag.current = { left, right, startX: event.clientX, leftWeight: weights[left] ?? 1,
+    // // rightWeight: weights[right] ?? 1, total, width: container.getBoundingClientRect().width };
+    // rightWeight: weights[right] ?? 1, total, width: leftPane.getBoundingClientRect().width + rightPane.getBoundingClientRect().width };
+    // }
+    const width = leftPane.getBoundingClientRect().width + rightPane.getBoundingClientRect().width;
+    beginResize(event, left, right, weights[left] + weights[right], width);
   }
-  function moveResize(event: ReactPointerEvent<HTMLDivElement>) {
-    const current = drag.current;
-    if (!current) return;
-    const delta = (event.clientX - current.startX) / Math.max(1, current.width) * current.total;
-    const minimum = 1.5;
-    const nextLeft = Math.min(Math.max(current.leftWeight + delta, minimum), current.leftWeight + current.rightWeight - minimum);
-    setWeights((values) => ({ ...values, [current.left]: nextLeft,
-      [current.right]: current.leftWeight + current.rightWeight - nextLeft }));
-  }
-  function endResize(event: ReactPointerEvent<HTMLDivElement>) {
-    drag.current = undefined;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-  }
-  function resizeByKeyboard(delta: number, left: WritingPane, right: WritingPane) {
-    setWeights((values) => {
-      const leftValue = values[left] ?? 1;
-      const rightValue = values[right] ?? 1;
-      const next = Math.min(Math.max(leftValue + delta, 1.5), leftValue + rightValue - 1.5);
-      return { ...values, [left]: next, [right]: leftValue + rightValue - next };
-    });
-  }
+  // function moveResize(event: ReactPointerEvent<HTMLDivElement>) {
+  // const current = drag.current;
+  // if (!current) return;
+  // const delta = (event.clientX - current.startX) / Math.max(1, current.width) * current.total;
+  // const minimum = 1.5;
+  // const nextLeft = Math.min(Math.max(current.leftWeight + delta, minimum), current.leftWeight + current.rightWeight - minimum);
+  // setWeights((values) => ({ ...values, [current.left]: nextLeft,
+  // [current.right]: current.leftWeight + current.rightWeight - nextLeft }));
+  // }
+  // function endResize(event: ReactPointerEvent<HTMLDivElement>) {
+  // drag.current = undefined;
+  // if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  // }
+  // function resizeByKeyboard(delta: number, left: WritingPane, right: WritingPane) {
+  // setWeights((values) => {
+  // const leftValue = values[left] ?? 1;
+  // const rightValue = values[right] ?? 1;
+  // const next = Math.min(Math.max(leftValue + delta, 1.5), leftValue + rightValue - 1.5);
+  // return { ...values, [left]: next, [right]: leftValue + rightValue - next };
+  // });
+  // }
+
   function splitter(left: WritingPane, right: WritingPane) {
     return <div key={`${left}:${right}`} className="writing-pane-splitter" role="separator" aria-orientation="vertical"
       // 2026-12-09：分析移动到下方时按右侧面板标识隐藏对应的分隔条。
@@ -408,6 +426,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       onPointerMove={moveResize}
       onPointerUp={endResize}
       onPointerCancel={endResize}
+      onLostPointerCapture={endResize}
       onKeyDown={(event) => {
         if (event.key === "ArrowLeft") { event.preventDefault(); resizeByKeyboard(-0.3, left, right); }
         if (event.key === "ArrowRight") { event.preventDefault(); resizeByKeyboard(0.3, left, right); }
@@ -432,6 +451,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       // 2026-12-10：持久化使用题库内的草稿标识。
       id: draftId, task: question.task, questionId: question.id, title: question.title, bankId: folderId,
       file: question.file, answer: text, elapsedMs: ms, updatedAt: new Date().toISOString(),
+      previousId: question.task === "2" ? previousId.current : undefined,
     };
     // draftWrite.current = draftWrite.current
     //   .then(() => desktop.put("writing-drafts", id, value))
@@ -461,14 +481,22 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   }), []);
 
   // 2026-11-23：防止连续点击重复提交，用户重写时清空旧正文和计时。
+  // 2026-12-20：另一处重交后留在当前草稿，由用户核对并明确选择追加版本。
+  const changed = question.task === "2" && !viewingSubmission && previousId.current !== (latest?.id ?? null);
   function submit() {
     if (submitting.current || !wordCount || viewingSubmission || !desktopAvailable()) return;
+    if (changed) {
+      previousId.current = latest?.id ?? null;
+      pending.current = null;
+      if (analysisOpen) setRightPane(null);
+    }
     const text = answer.trim();
     const prior = pending.current;
     const value = prior?.answer === text ? prior : {
       id: crypto.randomUUID(), task: question.task, questionId: question.id, title: question.title,
       submittedAt: new Date().toISOString(), answer: text, elapsedMs: elapsed(), wordCount,
       bankId: folderId, file: question.file, code: question.code, category: question.category,
+      previousId: question.task === "2" ? previousId.current : undefined,
     };
     pending.current = value;
     submitting.current = true;
@@ -484,6 +512,7 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     try { await clearDraft(); }
     catch (reason) { setDraftError(errorText(reason)); return; }
     dirty.current = false;
+    previousId.current = latest?.id ?? null;
     setDraft("");
     setTimer("ready");
     reset();
@@ -661,6 +690,10 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             {/* 2026-11-23：保存后的正文可查看，作答区下方提供提交和重新作答。 */}
             {submissionsError && <p className="notice danger" role="alert">{errorText(submissionsError)}</p>}
             {save.error && <p className="notice danger" role="alert">{errorText(save.error)}</p>}
+            {changed && <details className="notice">
+              <summary>提交记录已更新。展开核对后，可将当前草稿另存为新版本。</summary>
+              <p style={{ whiteSpace: "pre-wrap" }}>{latest?.answer ?? "当前没有已提交的作文。"}</p>
+            </details>}
             <textarea className="writing-answer" aria-label="作文作答" placeholder="在此输入作文" lang="en"
               // 2026-12-03：只读提交可收录，正在写作的草稿保持原作答交互。
               data-typing-surface={viewingSubmission ? "submission" : undefined} data-typing-submission={viewingSubmission ? latest.id : undefined}
@@ -672,7 +705,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
                 <button type="button" className="button secondary" disabled={save.isPending} onClick={() => void startOver()}>重新作答</button>
               </> : <button type="button" className="button primary" onClick={submit}
                 disabled={!desktopAvailable() || !wordCount || save.isPending}>
-                {save.isPending ? "正在提交…" : "提交作文"}
+                {/* {save.isPending ? "正在提交…" : "提交作文"} */}
+                {save.isPending ? "正在提交…" : changed ? "作为新版本提交" : "提交作文"}
               </button>}
               <output className="writing-word-count">已写 {wordCount} 词</output>
             </div>
@@ -698,14 +732,18 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
         hidden={!rightPane}
         aria-label={rightPane === "explanation" ? "题目讲解" : rightPane === "exampleAnalysis" ? "范文分析" : "AI 分析"} style={{ flexGrow: weights.analysis }}>
         {analysisMounted && <div hidden={!analysisOpen}>
+          {/* 2026-12-20：按提交隔离错误状态，冲突刷新得到的另一份作答只允许手动批改。 */}
           <WritingAnalysisPanel question={question} bankId={folderId} files={files} chartSources={content.chartSources}
+            key={question.task === "2" ? latest?.id : undefined}
+            allowAutomatic={question.task === "1" || previousId.current === latest?.id}
             // submission={question.task === "1" && mode === "history" ? historySubmission : latest}
             // viewing={question.task === "1" && mode === "history" ? Boolean(historySubmission) : viewingSubmission}
             // historical={question.task === "1" && mode === "history"} active={analysisOpen} />
             // 2026-12-11：批改栏与作答区使用同一次最新提交。
             // submission={latest} viewing={viewingSubmission} active={analysisOpen} />
             // 2026-12-16：保留进行中的批改，隐藏时不重复渲染同一报告的高亮锚点。
-            submission={inlineExplanation ? undefined : latest} viewing={viewingSubmission} active={analysisOpen} />
+            // submission={inlineExplanation ? undefined : latest} viewing={viewingSubmission} active={analysisOpen} />
+            submission={inlineExplanation ? undefined : latest} history={question.task === "2" ? submissions.slice(1) : undefined} viewing={viewingSubmission} active={analysisOpen} />
         </div>}
         {/* 2026-12-17：保留题目讲解的编辑状态，切换 AI 分析或收起侧栏时不卸载。 */}
         {explanationMounted && <div className="writing-document-host" hidden={rightPane !== "explanation"}>

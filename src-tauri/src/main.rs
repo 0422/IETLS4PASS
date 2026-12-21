@@ -129,6 +129,9 @@ fn main() {
             store::save_record,
             // 2026-12-10：把作文正式提交和草稿清理交给同一个桌面命令。
             store::commit_writing_submission,
+            // 2026-12-20：写作和口语在发送前核对原版本，失败正文独立于成功报告。
+            store::begin_report,
+            store::save_writing_failure,
             store::delete_records,
             store::list_documents,
             store::put_document,
@@ -142,6 +145,9 @@ fn main() {
             // 2026-11-19：提供恢复管理、数据检查与明确确认后的本机重置。
             store::workspace_info,
             store::reset_workspace,
+            // 2026-12-19：读取持久代次、单独重试重置后的默认目录绑定。
+            store::workspace_generation,
+            store::retry_default_library,
             // 2026-11-21：设置页管理本机模型连接，密钥仅通过保存命令写入。
             store::ai_models::list_ai_models,
             store::ai_models::save_ai_model,
@@ -209,6 +215,8 @@ fn main() {
             // store::extensive_listening::add_extensive_listening_person,
             // 2026-12-11：添加人物由素材目录自动发现，卡片管理只保留删除入口。
             store::extensive_listening::remove_extensive_listening_person,
+            // 2026-12-20：恢复已有目录的卡片显示，不启用旧添加命令。
+            store::extensive_listening::restore_extensive_listening_person,
             // 2026-11-21：课程笔记通过桌面命令读取和保存 Markdown。
             store::notes::list_course_notes,
             store::notes::read_course_note,
@@ -236,7 +244,9 @@ fn main() {
             ai_teacher::commands::teacher_listening_status,
             ai_teacher::commands::teacher_open_listening_source,
             ai_teacher::commands::teacher_capture_listening_evidence,
+            // 2026-12-20：按批读取已有听力报告，不触发分析。
             ai_teacher::commands::teacher_listening_overview,
+            ai_teacher::commands::teacher_listening_reports,
             ai_teacher::commands::teacher_listening_states,
             ai_teacher::commands::teacher_listening_manifest,
             ai_teacher::commands::teacher_listening_clip,

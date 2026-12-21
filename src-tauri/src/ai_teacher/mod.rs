@@ -1,5 +1,7 @@
 // 2026-11-28：教师基础设施独立于原生交卷和口语考官。
+// 2026-12-20：恢复按原适配器核验教师报告所依据的作答摘要。
 mod adapters;
+pub(crate) use adapters::adapt_attempt;
 mod contracts;
 mod evidence;
 mod hash;

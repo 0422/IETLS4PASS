@@ -37,7 +37,19 @@ export interface WritingQuestion {
 }
 
 // 2026-11-23：正式提交存正文和时间，题库与统计共用 Task 和题号标识。
+// 2026-12-20：Task 2 失败回执随原作文保存，不进入成功报告和学情统计。
+export interface GradingFailure {
+  requestId: string;
+  createdAt: string;
+  reason: string;
+  model?: string;
+  finishReason?: string | null;
+  content?: string;
+}
+
 export interface WritingSubmission {
+  previousId?: string | null;
+  gradingFailures?: GradingFailure[];
   id: string;
   task: WritingTask;
   questionId: string;
@@ -55,6 +67,8 @@ export interface WritingSubmission {
 
 // 2026-12-01：未提交的正文和计时按题目保存，离开后可以继续。
 export interface WritingDraft {
+  // 2026-12-20：恢复草稿时仍以开始作答时的提交为基础。
+  previousId?: string | null;
   id: string;
   task: WritingTask;
   questionId: string;
@@ -68,6 +82,9 @@ export interface WritingDraft {
 
 // 2026-12-01：AI 批改按提交标识保存，重新批改覆盖同一次提交的结果。
 export interface WritingAnalysis {
+  // 2026-12-20：Task 2 报告记录原作答时间和发布请求，历史数据仍按提交 ID 读取。
+  submittedAt?: string;
+  requestId?: string;
   id: string;
   submissionId: string;
   task: WritingTask;
@@ -106,14 +123,24 @@ export function writingExampleAnalyses(question: WritingQuestion, submissions: r
 }
 */
 
-// 2026-12-17：界面只改动题目讲解，其余题源内容和内置范文分析以最新文件为准。
-export function updateWritingExplanationDocument(source: string, content: string) {
-  const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
-  const body = source.slice(bom.length);
-  const trailing = /\r?\n$/.exec(body)?.[0] ?? "";
-  const value: unknown = JSON.parse(body);
+// 2026-12-19：题库扫描和编辑使用同一读取规则，遇到历史双 BOM 提示检查原件，不原地修复。
+export function parseWritingSource(source: string) {
+  if (source.startsWith("\uFEFF\uFEFF")) throw new Error("题源含重复的 UTF-8 BOM，请先备份并检查原文件。");
+  // const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
+  // const body = source.slice(bom.length);
+  // const value: unknown = JSON.parse(body);
+  const value: unknown = JSON.parse(source.replace(/^\uFEFF/, ""));
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("写作题源格式无效。");
-  let data = value as Record<string, unknown>;
+  return value as Record<string, unknown>;
+}
+
+// 2026-12-19：基于编辑时的原文生成无 BOM 正文，保留换行形式，磁盘前缀仅由 Rust 处理。
+export function updateWritingExplanationDocument(source: string, content: string) {
+  // const trailing = /\r?\n$/.exec(body)?.[0] ?? "";
+  // let data = value as Record<string, unknown>;
+  // 2026-12-19：只截取 JSON 结束后的原始空白，不修剪正文。
+  const trailing = source.slice(source.trimEnd().length);
+  let data = parseWritingSource(source);
   if (Object.hasOwn(data, "explanation")) {
     data.explanation = content;
   } else {
@@ -129,8 +156,11 @@ export function updateWritingExplanationDocument(source: string, content: string
   }
   const serialized = JSON.stringify(data, null, 1);
   if (!serialized) throw new Error("无法生成写作题源。");
-  const newline = body.includes("\r\n") ? "\r\n" : "\n";
-  return bom + serialized.replace(/\n/g, newline) + trailing;
+  // const newline = body.includes("\r\n") ? "\r\n" : "\n";
+  // return bom + serialized.replace(/\n/g, newline) + trailing;
+  // 2026-12-19：只转换 JSON 排版换行，不改 Markdown 字符串内部的换行。
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  return serialized.replace(/\n/g, newline) + trailing;
 }
 
 // export function writingQuestionKey(task: WritingTask, id: string) {

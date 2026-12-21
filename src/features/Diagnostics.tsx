@@ -1,13 +1,16 @@
 // 2026-11-19：提供本地诊断查询、限时详细记录、清理与手动导出。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clearDiagnostics, configureDiagnostics, diagnosticReport } from "../services/diagnostics";
+// 2026-12-20：桌面原生确认返回异步结果，使用现有应用内确认，取消时保留日志并避免清理后新增拒绝事件。
 import { desktopAvailable, downloadFile, errorText } from "../services/desktop";
+import { useWorkspace } from "../components/WorkspaceGuard";
 
 const reportKey = ["diagnostic-report"] as const;
 
 export function Diagnostics() {
   const enabled = desktopAvailable();
   const cache = useQueryClient();
+  const workspace = useWorkspace();
   const report = useQuery({ queryKey: reportKey, queryFn: diagnosticReport, enabled, refetchInterval: 15_000 });
   const update = useMutation({ mutationFn: (action: () => Promise<void>) => action(), onSuccess: () => cache.invalidateQueries({ queryKey: reportKey }) });
   const data = report.data;
@@ -32,8 +35,11 @@ export function Diagnostics() {
             downloadFile("ietls4pass-diagnostics.json", JSON.stringify(current, null, 2), "application/json");
           });
         }}>导出诊断</button>
-        <button type="button" className="text-button" disabled={update.isPending || (!data.events.length && !data.memory.length)} onClick={() => {
+        {/* <button type="button" className="text-button" disabled={update.isPending || (!data.events.length && !data.memory.length)} onClick={() => {
           if (window.confirm("清除本地诊断记录？")) update.mutate(() => clearDiagnostics(persistent));
+        }}>清除诊断</button> */}
+        <button type="button" className="text-button" disabled={update.isPending || (!data.events.length && !data.memory.length)} onClick={async () => {
+          if (await workspace.confirm("清除本地诊断记录？", "确认清除")) update.mutate(() => clearDiagnostics(persistent));
         }}>清除诊断</button>
       </div>
       {/* 2026-11-21：移除常驻的 SQLite 事件计数，按需显示诊断状态。 */}

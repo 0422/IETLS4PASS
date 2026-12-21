@@ -30,22 +30,50 @@ function HallBackLink() {
 function usePlayback(onError: (message: string) => void) {
   const current = useRef<{ element: HTMLAudioElement; url?: string }>();
   const request = useRef(0);
+  // 2026-12-20：课程改用系统朗读，录音、回听及离页时仅中止本页发起的朗读。
+  const speech = useRef<SpeechSynthesisUtterance>();
 
   function stop() {
     request.current++;
+    if (speech.current) {
+      speech.current = undefined;
+      window.speechSynthesis.cancel();
+    }
     current.current?.element.pause();
     if (current.current?.url) URL.revokeObjectURL(current.current.url);
     current.current = undefined;
   }
 
-  async function play(source: string | Blob | (() => Promise<ArrayBuffer>), interval?: AudioInterval) {
+  // 2026-12-20：辨音题仍可听到隐藏的原词，用户录音继续走原来的音频回放。
+  function speak({ reference, locale }: PronunciationExercise) {
+    stop();
+    onError("");
+    const unavailable = "无法朗读，请检查系统是否已安装英语语音包。";
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return onError(unavailable);
+    const utterance = new SpeechSynthesisUtterance(reference);
+    utterance.lang = locale;
+    utterance.onend = () => { if (speech.current === utterance) speech.current = undefined; };
+    utterance.onerror = () => {
+      if (speech.current !== utterance) return;
+      speech.current = undefined;
+      onError(unavailable);
+    };
+    speech.current = utterance;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  // async function play(source: string | Blob | (() => Promise<ArrayBuffer>), interval?: AudioInterval) {
+  // 2026-12-20：仅回放当次录音或从历史记录读取的音频。
+  async function play(source: Blob | (() => Promise<ArrayBuffer>), interval?: AudioInterval) {
     stop();
     const id = request.current;
     try {
       const resolved = typeof source === "function" ? new Blob([await source()], { type: "audio/wav" }) : source;
       if (request.current !== id) return;
-      const url = typeof resolved === "string" ? undefined : URL.createObjectURL(resolved);
-      const element = new Audio(url ?? (resolved as string));
+      // const url = typeof resolved === "string" ? undefined : URL.createObjectURL(resolved);
+      // const element = new Audio(url ?? (resolved as string));
+      const url = URL.createObjectURL(resolved);
+      const element = new Audio(url);
       current.current = { element, url };
       if (interval) {
         element.onloadedmetadata = () => {
@@ -62,7 +90,8 @@ function usePlayback(onError: (message: string) => void) {
   }
 
   useEffect(() => stop, []);
-  return { play, stop };
+  // return { play, stop };
+  return { play, speak, stop };
 }
 
 function encode(blob: Blob): Promise<string> {
@@ -103,10 +132,13 @@ function Hall({ completed, loading }: { completed: ReadonlySet<string>; loading:
           <option value="">离线练习</option>
           {/* {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}>{model.name}</option>)} */}
           {/* 2026-12-10：模型下拉框说明本机运行环境是否已找到。 */}
-          {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}
+          {/* {settings.data?.models.filter((model) => model.enabled).map((model) => <option key={model.id} value={model.id}
             disabled={model.providerId === "pronunciada" && settings.runtime.data === false}>
             {model.name}{model.providerId === "pronunciada" && settings.runtime.data === false ? " · 需运行环境" : ""}
-          </option>)}
+          </option>)} */}
+          {/* 2026-12-20：大厅和评估按钮使用同一检测结果。 */}
+          {settings.options.map(({ id, label, disabled }) =>
+            <option key={id} value={id} disabled={disabled}>{label}</option>)}
         </select>
         <Link className="button secondary" to={settingsPath} title="模型设置" aria-label="模型设置"><Settings2 size={16} /></Link>
       </div>
@@ -279,8 +311,9 @@ function Exercise({ exercise, append }: { exercise: PronunciationExercise; appen
       return rule && <RuleContent key={id} rule={rule} />;
     })}
     <div className="pronunciation-toolbar">
-      {exercise.audio && <button className="button secondary" disabled={recorder.state !== "idle"}
-        onClick={() => void audio.play(exercise.audio!)}><Volume2 size={16} />示范</button>}
+      {/* 2026-12-20：保留原六道练习的播放入口，知识卡无需朗读。 */}
+      {(choice || canRecord) && <button className="button secondary" disabled={recorder.state !== "idle"}
+        onClick={() => audio.speak(exercise)}><Volume2 size={16} />系统朗读</button>}
       {canRecord && (recorder.microphone === "off" ? <button className="button primary" disabled={pending}
         onClick={() => void recorder.enable()}><Mic size={16} />启用麦克风</button>
         : <button type="button" className={`button primary speaking-microphone${recorder.state === "recording" ? " recording" : ""}`}
@@ -320,14 +353,17 @@ function Exercise({ exercise, append }: { exercise: PronunciationExercise; appen
       {/* 2026-12-10：本机评分按钮提示录音在本机处理。 */}
       {/* 2026-12-10：运行环境缺失时先显示恢复入口。 */}
       {assessment && availability.state === "ready" && <button className="button primary"
-        disabled={pending || !recording || recorder.state !== "idle" || (localAssessment && settings.runtime.data === false)} onClick={submitAssessment}
+        // disabled={pending || !recording || recorder.state !== "idle" || (localAssessment && settings.runtime.data === false)} onClick={submitAssessment}
+        disabled={pending || !recording || recorder.state !== "idle" || (localAssessment && settings.runtimeAvailable !== true)} onClick={submitAssessment}
         title={localAssessment ? "使用本机 Pronunciada 评估本次录音" : `将本次录音发送给 ${settings.current?.name}`}>
         {assessing ? "评估中…" : result ? "重新评估" : "提交评估"}</button>}
       {assessing && <button className="button secondary" disabled={cancelling} onClick={cancelAssessment}>取消评估</button>}
     </div>
     {assessment && availability.state === "offline" && <p className="muted">离线练习 · 未评估</p>}
     {/* 2026-12-10：已有本机选择在新设备上也可看见缺失原因。 */}
-    {assessment && localAssessment && settings.runtime.data === false && <p className="notice" role="status">
+    {/* {assessment && localAssessment && settings.runtime.data === false && <p className="notice" role="status"> */}
+    {assessment && localAssessment && settings.runtimeAvailable === undefined && <p className="notice" role="status">正在查看本机运行环境…</p>}
+    {assessment && localAssessment && settings.runtimeAvailable === false && <p className="notice" role="status">
       当前机器缺少 Pronunciada 运行环境。<Link to={settingsPath}>查看发音评估模型设置</Link>
     </p>}
     {assessment && availability.state === "missing" && <p className="muted">未评估 · {availability.missing.map((id) =>

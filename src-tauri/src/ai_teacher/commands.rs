@@ -12,6 +12,7 @@ pub struct Teacher {
     captures:Mutex<HashMap<String,listening::Capture>>,
 }
 
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnalysisRequest {
@@ -264,29 +265,138 @@ pub fn teacher_capture_listening_evidence(db:State<'_,Database>,teacher:State<'_
     listening::capture(&db,&native_id,capture)
 }
 
+// 2026-12-20：单条详情和批量摘要共用同一作答、模型报告和快照。整个判断在一次读事务内完成。
+fn listening_selection(connection: &rusqlite::Connection, native_id: &str, excluded: &std::collections::HashSet<String>)
+    -> Result<(LearningAttempt, Snapshot, usize, Option<SessionAnalysisReport>, bool), String> {
+    let native = crate::store::listening_by_id(connection, native_id, excluded)?;
+    let attempt = super::adapters::adapt_attempt(Subject::Listening, native_id, &native)?;
+    let model = repo::latest_listening_model(connection, &attempt.attempt_id)?;
+    let best = repo::best_snapshot(connection, &attempt)?;
+    let marks = listening::marks_for_snapshot(connection, &attempt, &native, best.as_ref())?;
+    let snapshot = match best {
+        Some(best) => best,
+        None => evidence::build_snapshot(&attempt, &native, vec![], None)?,
+    };
+    let stale = if let Some(report) = &model {
+        let original;
+        let old = if report.snapshot_id == snapshot.snapshot_id {
+            &snapshot.manifest
+        } else {
+            original = repo::find_snapshot(connection, &attempt.attempt_id, &report.snapshot_id)?;
+            &original.manifest
+        };
+        old.native_digest != attempt.origin.digest
+            || old.annotation_revision.as_ref().map_or(!marks.is_empty(), |previous| previous != &listening::annotation_revision(&marks))
+            || old.quality != snapshot.manifest.quality || old.source_version != snapshot.manifest.source_version
+    } else { false };
+    let shown = listening::refresh(&snapshot, &attempt, &marks)?;
+    Ok((attempt, shown, marks.len(), model, stale))
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListeningPurpose { Diagnosis, Vocabulary, Assistant }
+
+// 2026-12-20：按消费方已有字段裁剪，过期结果只返回状态，详情仍可通过原历史入口查看。
+fn listening_projection(report: &SessionAnalysisReport, purpose: ListeningPurpose) -> Value {
+    let SubjectData::Listening { narrative, tips, .. } = &report.subject_data else { return Value::Null; };
+    match purpose {
+        ListeningPurpose::Vocabulary => json!({
+            "weaknesses": report.weaknesses.iter().map(|w| json!({"code":w.code})).collect::<Vec<_>>()
+        }),
+        ListeningPurpose::Assistant => json!({
+            "reportId":report.report_id, "version":report.version, "createdAt":report.created_at,
+            "model":report.provenance.model, "objective":report.facts.objective,
+            "findings":&report.findings[..report.findings.len().min(8)],
+            "weaknesses":&report.weaknesses[..report.weaknesses.len().min(12)]
+        }),
+        ListeningPurpose::Diagnosis => json!({
+            "reportId":report.report_id, "createdAt":report.created_at, "mode":report.mode,
+            "findings":report.findings.iter().map(|f| json!({"kind":f.kind,"statement":f.statement})).collect::<Vec<_>>(),
+            "subjectData": {
+                "subject":"listening",
+                "tips":tips.iter().map(|t| json!({"action":t.action,"successCriterion":t.success_criterion})).collect::<Vec<_>>(),
+                "narrative":narrative.as_ref().map(|n| json!({
+                    "summary":n.summary.as_ref().map(|s| json!({"statement":s.statement})),
+                    "highlights":n.highlights.iter().map(|h| json!({"explanation":h.explanation,"practice":h.practice})).collect::<Vec<_>>()
+                }))
+            }
+        }),
+    }
+}
+
+pub(super) fn listening_reports(db: &Database, native_ids: &[String], purpose: ListeningPurpose) -> Result<Value, String> {
+    if native_ids.len() > 64 { return Err("TEACHER_BATCH_TOO_LARGE".into()); }
+    let mut rows = serde_json::Map::new();
+    if native_ids.is_empty() { return Ok(Value::Object(rows)); }
+    let mut connection = db.lock()?;
+    let tx = connection.transaction().map_err(|e| e.to_string())?;
+    let excluded = db.listening_exclusions(&tx)?;
+    for id in native_ids {
+        if rows.contains_key(id) { continue; }
+        let row = match listening_selection(&tx, id, &excluded) {
+            Ok((_, _, _, report, stale)) => {
+                let report = report.filter(|_| !stale).map(|r| listening_projection(&r, purpose));
+                json!({"stale":stale,"report":report})
+            }
+            Err(error) if error == "TEACHER_NATIVE_NOT_FOUND" => Value::Null,
+            Err(error) => json!({"error":error}),
+        };
+        rows.insert(id.clone(), row);
+    }
+    Ok(Value::Object(rows))
+}
+
+#[tauri::command]
+pub fn teacher_listening_reports(db: State<'_, Database>, native_ids: Vec<String>, purpose: ListeningPurpose) -> Result<Value, String> {
+    enabled(&db)?;
+    listening_reports(&db, &native_ids, purpose)
+}
+
 #[tauri::command]
 pub fn teacher_listening_overview(db:State<'_,Database>,native_id:String)->Result<Value,String>{
     enabled(&db)?;
-    let (attempt,native,best,history)={
-        let connection=db.lock()?;
-        let (attempt,native)=repo::native_attempt(&connection,Subject::Listening,&native_id)?;
-        let best=repo::best_snapshot(&connection,&attempt)?;
-        let history=repo::history(&connection,&attempt.attempt_id,None,1)?;
-        (attempt,native,best,history)
-    };
-    let marks=listening::mark_entries(&db,&attempt,&native)?;
-    let snapshot=match best {
-        Some(best)=>best,
-        None=>evidence::build_snapshot(&attempt,&native,vec![],None)?,
-    };
-    let shown=listening::refresh(&snapshot,&attempt,&marks)?;
-    let report=history.reports.first();
-    let stale=if let Some(report)=report {
-        let connection=db.lock()?;
-        let old=repo::find_snapshot(&connection,&attempt.attempt_id,&report.snapshot_id)?;
-        old.manifest.annotation_revision.as_ref().map_or(!marks.is_empty(),|previous|previous!=&listening::annotation_revision(&marks))
-            || old.manifest.quality!=shown.manifest.quality || old.manifest.source_version!=shown.manifest.source_version
-    }else{false};
+    // 2026-12-20：模型版与其证据快照成对读取，历史首项可以是其他模式。
+    listening_overview(&db, &native_id)
+}
+
+pub(super) fn listening_overview(db: &Database, native_id: &str) -> Result<Value,String> {
+    // let (attempt,native,best,history)={
+    // let (attempt,native,best,history,model,original)={
+    // let connection=db.lock()?;
+    // // let (attempt,native)=repo::native_attempt(&connection,Subject::Listening,&native_id)?;
+    // let (attempt,native)=repo::native_attempt(&connection,Subject::Listening,native_id)?;
+    // let best=repo::best_snapshot(&connection,&attempt)?;
+    // let history=repo::history(&connection,&attempt.attempt_id,None,1)?;
+    // // (attempt,native,best,history)
+    // let model = repo::latest_listening_model(&connection, &attempt.attempt_id)?;
+    // let original = model.as_ref().map(|r| repo::find_snapshot(&connection, &attempt.attempt_id, &r.snapshot_id)).transpose()?;
+    // (attempt,native,best,history,model,original)
+    // };
+    // let marks=listening::mark_entries(&db,&attempt,&native)?;
+    // let snapshot=match best {
+    // Some(best)=>best,
+    // None=>evidence::build_snapshot(&attempt,&native,vec![],None)?,
+    // };
+    // let shown=listening::refresh(&snapshot,&attempt,&marks)?;
+    let mut connection = db.lock()?;
+    let tx = connection.transaction().map_err(|e| e.to_string())?;
+    let excluded = db.listening_exclusions(&tx)?;
+    let (attempt, shown, mark_count, model, stale) = listening_selection(&tx, native_id, &excluded)?;
+    let history = repo::history(&tx, &attempt.attempt_id, None, 1)?;
+    drop(tx);
+    drop(connection);
+    // let report=history.reports.first();
+    // let stale=if let Some(report)=report {
+    //     let connection=db.lock()?;
+    //     let old=repo::find_snapshot(&connection,&attempt.attempt_id,&report.snapshot_id)?;
+    //     old.manifest.annotation_revision.as_ref().map_or(!marks.is_empty(),|previous|previous!=&listening::annotation_revision(&marks))
+    // let stale=if let Some(old)=original {
+    // old.manifest.native_digest != attempt.origin.digest
+    // || old.manifest.annotation_revision.as_ref().map_or(!marks.is_empty(),|previous|previous!=&listening::annotation_revision(&marks))
+    // || old.manifest.quality!=shown.manifest.quality || old.manifest.source_version!=shown.manifest.source_version
+    // }else{false};
+
     let counts=shown.manifest.items.iter().filter(|item|shown.shareable(item)).fold(serde_json::Map::new(),|mut counts,item|{
         if let Some(kind)=json!(item.kind).as_str() {
             let count=counts.get(kind).and_then(Value::as_u64).unwrap_or(0);
@@ -295,7 +405,9 @@ pub fn teacher_listening_overview(db:State<'_,Database>,native_id:String)->Resul
         counts
     });
     Ok(json!({"attemptId":attempt.attempt_id,"quality":shown.manifest.quality,"evidenceCount":shown.manifest.items.len(),
-        "markCount":marks.len(),"shareable":counts,"stale":stale,"history":history}))
+        // "markCount":marks.len(),"shareable":counts,"stale":stale,"history":history}))
+        // "nativeId":native_id,"modelReport":model,"markCount":marks.len(),"shareable":counts,"stale":stale,"history":history}))
+        "nativeId":native_id,"modelReport":model,"markCount":mark_count,"shareable":counts,"stale":stale,"history":history}))
 }
 
 #[tauri::command]

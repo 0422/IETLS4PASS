@@ -14,7 +14,13 @@ const { writingTask1Document } = await import("../src/domain/writingTask1V2.ts")
 const { parseWritingVisual, writingChartFiles } = await import("../src/domain/writingVisual.ts");
 const { writingAnalysisRequest, writingTask1Request } = await import("../src/domain/writingAnalysis.ts");
 const { writingAnalysisCaptures } = await import("../src/domain/writingVocabularySources.ts");
-const { writingReportScores, writingDiagnosisPayload } = await import("../src/domain/writingDiagnosis.ts");
+// const { writingReportScores, writingDiagnosisPayload } = await import("../src/domain/writingDiagnosis.ts");
+// 2026-12-20：正式汇总只测五视图的入参，旧统计另列为兼容用例。
+const { writingSources, summaryRequest } = await import("../src/domain/studyDiagnosis.ts");
+function summaryItem(analysis) {
+  const sources = writingSources("1", [submission], [analysis], (s) => s.questionId);
+  return JSON.parse(summaryRequest("task1", sources).messages[0].content).报告[0];
+}
 hooks.deregister();
 
 const question = { id: "chart", file: "Task 1/图表/chart.json", code: "sample", book: 18, test: 2, task: "1", title: "图表",
@@ -50,12 +56,16 @@ test("T09：无可靠图表，TA 和总分保存为 null，各语言维度继续
   assert.equal(result.task1V2.mean, null);
   assert.equal(result.task1V2.overall, null);
   assert.match(result.content, /AI 练习估分：无法可靠评估/);
-  const scores = writingReportScores(result);
-  const payload = writingDiagnosisPayload({ task: "1", mode: "overall", category: "" }, [{ topics: [], scores }]);
-  assert.equal(payload.statistics.scored_practice_count, 0);
-  assert.equal(payload.statistics.average_band, null);
-  assert.deepEqual(payload.statistics.average_scores, { CC: 7, LR: 6, GRA: 8 });
-  assert.deepEqual(payload.practice_records[0].scores, { TA: null, CC: 7, LR: 6, GRA: 8, overall: null });
+  // const scores = writingReportScores(result);
+  // const payload = writingDiagnosisPayload({ task: "1", mode: "overall", category: "" }, [{ topics: [], scores }]);
+  // assert.equal(payload.statistics.scored_practice_count, 0);
+  // assert.equal(payload.statistics.average_band, null);
+  // assert.deepEqual(payload.statistics.average_scores, { CC: 7, LR: 6, GRA: 8 });
+  // assert.deepEqual(payload.practice_records[0].scores, { TA: null, CC: 7, LR: 6, GRA: 8, overall: null });
+  const item = summaryItem(result);
+  assert.match(item.题目, /TA 和总分无法可靠评估/);
+  assert.match(item.单题分析, /LR \| 6/);
+  assert.match(item.单题分析, /AI 练习估分：无法可靠评估/);
   assert.throws(() => writingTask1Document(submission, example({ evidence })), /缺少图表证据/);
 });
 
@@ -85,8 +95,10 @@ test("保留原词、词形、大小写和标点；允许 Unicode 格式、空�
   assert.deepEqual(result.task1V2.invalidDimensions, ["GRA"]);
   assert.match(result.content, /\[原文引用未通过校验\]/);
   assert.doesNotMatch(result.content, /experienced/);
-  assert.equal(writingReportScores(result).overall, null);
-  assert.equal(writingReportScores(result).dimensions.GRA, null);
+  // assert.equal(writingReportScores(result).overall, null);
+  // assert.equal(writingReportScores(result).dimensions.GRA, null);
+  assert.match(summaryItem(result).题目, /引用.*GRA.*总分/);
+  assert.doesNotMatch(summaryItem(result).单题分析, /experienced/);
 });
 
 test("同一段真实原文以长短不同的引文呈现时保留分数，兼容旧模板", () => {
@@ -94,8 +106,10 @@ test("同一段真实原文以长短不同的引文呈现时保留分数，兼�
   const result = writingTask1Document(submission, example({ citations: [citation], reason: "评分用 `reached a peak` 和 `figure experience`。" }));
   assert.match(result.content, /`reached a peak` 和 `figure experience`/);
   assert.equal(result.task1V2.invalidQuotes, 0);
-  assert.equal(writingReportScores(result).dimensions.GRA, 8);
-  assert.equal(writingReportScores(result).overall, 7.5);
+  // assert.equal(writingReportScores(result).dimensions.GRA, 8);
+  // assert.equal(writingReportScores(result).overall, 7.5);
+  assert.doesNotMatch(summaryItem(result).题目, /无法可靠评估|未通过校验/);
+  assert.match(summaryItem(result).单题分析, /Band 7\.5/);
   assert.deepEqual(result.spellingErrors, []);
 });
 
@@ -109,7 +123,8 @@ test("显式原文标记只核验逐字引文，改写和示例保留，真正�
   assert.doesNotMatch(result.content, /【原文】/);
   assert.equal(result.task1V2.invalidQuotes, 1);
   assert.deepEqual(result.task1V2.invalidDimensions, ["GRA"]);
-  assert.equal(writingReportScores(result).dimensions.GRA, null);
+  // assert.equal(writingReportScores(result).dimensions.GRA, null);
+  assert.match(summaryItem(result).题目, /GRA/);
   assert.deepEqual(result.spellingErrors, []);
 });
 
@@ -133,7 +148,8 @@ test("T14：旧报告继续解析，重批保留旧版本与已收录词汇，�
     title: submission.title, createdAt: "2026-12-09T08:00:00Z", model: "earlier",
     content: "### 1. 评分\nBand 6.5\n|TA|6|说明|\n### 4. 用词评价\n|enviroment|Error（拼写）|environment|拼写错误|" };
   const saved = structuredClone(old);
-  assert.equal(writingReportScores(old).overall, 6.5);
+  // assert.equal(writingReportScores(old).overall, 6.5);
+  assert.match(summaryItem(old).单题分析, /Band 6\.5/);
   const current = writingTask1Document(submission, example(), old);
   assert.deepEqual(old, saved);
   assert.deepEqual(current.previousVersions, [old]);

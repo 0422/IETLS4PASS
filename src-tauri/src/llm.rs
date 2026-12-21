@@ -122,13 +122,106 @@ pub struct TextMessage {
 // 2026-11-22：入口可按序叠加多个文档，业务消息只携带本轮数据。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+// 2026-12-20：每次汇总只接受启动时的模型目的地与两份模板版本，密钥留在后端。
 pub struct TextRequest {
+    summary_target: Option<SummaryTarget>,
+    // 2026-12-19：阅读单篇分析只接受用户这次预览过的模型和交卷版本。
+    reading_approval: Option<ReadingApproval>,
     #[serde(default)]
     prompt_ids: Vec<String>,
     #[serde(default)]
     variables: BTreeMap<String, String>,
     #[serde(default)]
     messages: Vec<TextMessage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SummaryTarget {
+    id: i64,
+    base_url: String,
+    model: String,
+    prompt_revisions: BTreeMap<String, String>,
+}
+
+impl SummaryTarget {
+    fn check_model(&self, profile: &TextModel) -> Result<(), String> {
+        if self.id != profile.connection_id || self.base_url != profile.base_url || self.model != profile.model {
+            return Err("汇总已停止。模型连接、服务地址或模型已变化，请核对后重新汇总。".into());
+        }
+        Ok(())
+    }
+}
+
+// 2026-12-19：只传接收方的公开标识，不把连接凭据交给前端或放入模型消息。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadingApproval {
+    id: i64,
+    base_url: String,
+    model: String,
+    record_id: String,
+    source_hash: String,
+}
+
+fn check_reading_approval(connection: &rusqlite::Connection, approval: Option<&ReadingApproval>, profile: &TextModel) -> Result<(), String> {
+    let approval = approval.ok_or("请先确认本次阅读分析的资料范围和接收模型。")?;
+    if approval.id != profile.connection_id || approval.base_url != profile.base_url || approval.model != profile.model {
+        return Err("接收模型已变化，请核对服务地址和模型后重新确认。".into());
+    }
+    crate::store::reading::check_analysis_source(connection, &approval.record_id, &approval.source_hash)
+}
+
+// 2026-12-19：确认只适用于选定的连接、地址、模型和交卷版本，全程不联网。
+// 2026-12-20：任一接收方字段变化都不得进入下一批。
+#[test]
+fn summary_destination_matches_the_dispatched_profile() {
+    let mut profile = TextModel {
+        connection_id: 1, base_url: "http://localhost".into(), model: "mock".into(),
+        timeout_seconds: 10, parameters: GenerationParameters::default(), api_key: None,
+    };
+    let target = SummaryTarget { id: 1, base_url: profile.base_url.clone(), model: profile.model.clone(),
+        prompt_revisions: BTreeMap::new() };
+    target.check_model(&profile).unwrap();
+    profile.model.push('2');
+    assert!(target.check_model(&profile).is_err());
+    profile.model = target.model.clone();
+    profile.base_url.push_str("/other");
+    assert!(target.check_model(&profile).is_err());
+    profile.base_url = target.base_url.clone();
+    profile.connection_id = 2;
+    assert!(target.check_model(&profile).is_err());
+}
+
+#[test]
+fn reading_approval_is_bound_to_destination_and_submission() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../migrations/001_practice.sql")).unwrap();
+    db.execute("INSERT INTO practice_records VALUES ('r','t',?1)", [
+        r#"{"kind":"reading","readingSourceHash":"v1","details":[{}]}"#
+    ]).unwrap();
+    let profile = TextModel {
+        connection_id: 1, base_url: "http://localhost".into(), model: "mock".into(),
+        timeout_seconds: 10, parameters: GenerationParameters::default(), api_key: None,
+    };
+    let mut approval = ReadingApproval {
+        id: 1, base_url: profile.base_url.clone(), model: profile.model.clone(),
+        record_id: "r".into(), source_hash: "v1".into(),
+    };
+    let check = |a| check_reading_approval(&db, a, &profile);
+    assert!(check(None).is_err());
+    assert!(check(Some(&approval)).is_ok());
+    approval.id = 2;
+    assert!(check_reading_approval(&db, Some(&approval), &profile).is_err());
+    approval.id = 1;
+    approval.model = "other".into();
+    assert!(check_reading_approval(&db, Some(&approval), &profile).is_err());
+    approval.model = profile.model.clone();
+    approval.base_url.push_str("/other");
+    assert!(check_reading_approval(&db, Some(&approval), &profile).is_err());
+    approval.base_url = profile.base_url.clone();
+    approval.source_hash = "changed".into();
+    assert!(check_reading_approval(&db, Some(&approval), &profile).is_err());
 }
 
 #[derive(Serialize)]
@@ -211,6 +304,8 @@ pub(crate) async fn complete_teacher_text(profile: &TextModel, messages: &[TextM
 #[tauri::command]
 // 2026-11-22：统一加载系统文档与指定业务文档，再发送会话消息。
 pub async fn generate_llm_text(
+    // 2026-12-19：包括分批汇总在内的后续调用不能改用新工作区。
+    generation: String,
     app: AppHandle, db: State<'_, Database>, prompt_files: State<'_, PromptDocuments>, request: TextRequest,
 ) -> Result<TextCompletion, String> {
     if request.messages.iter().any(|message| matches!(&message.role, TextRole::System)) {
@@ -219,10 +314,19 @@ pub async fn generate_llm_text(
     if request.prompt_ids.iter().any(|id| matches!(id.as_str(), prompts::TEACHER_SYSTEM | prompts::TEACHER_REPAIR | prompts::TEACHER_LISTENING)) {
         return Err("教师 Prompt 由教师任务加载。".into());
     }
+    // 2026-12-19：绑定实际发送使用的连接快照，避免确认期间切换模型后误发。
+    let reading = request.prompt_ids.iter().any(|id| id == "reading-analysis.md");
     let ids = std::iter::once(SYSTEM_PROMPT).chain(request.prompt_ids.iter().map(String::as_str));
     // let system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;
     // 2026-12-03：仅原有写作单次分析附加证据输出，词表整理不经过此入口。
-    let mut system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;
+    // let mut system = prompts::compose(&app, prompt_files.inner(), ids, &request.variables)?;
+    // 2026-12-20：汇总批次与最后一次归纳都使用相同的版本约束。
+    let summary = if request.prompt_ids.iter().any(|id| id == "study-summary.md") {
+        if request.prompt_ids.len() != 1 { return Err("汇总只能使用学情汇总模板。".into()); }
+        Some(request.summary_target.as_ref().ok_or("汇总缺少接收模型和模板版本。")?)
+    } else { None };
+    let mut system = prompts::compose_checked(&app, prompt_files.inner(), ids, &request.variables,
+        summary.map(|target| &target.prompt_revisions))?;
     if request.prompt_ids.iter().any(|id| id.as_str() == prompts::WRITING_COACH) {
         system.push_str(WRITING_SPELLING_ADDENDUM);
     }
@@ -234,7 +338,32 @@ pub async fn generate_llm_text(
     // generate_text(db.inner(), &messages).await
     // 2026-12-10：通用文本入口先从数据库读取当前模型，再把模型配置传给发送函数。
     let profile = load_text_model(db.inner(), None)?;
-    generate_text(&profile, &messages).await
+    // generate_text(&profile, &messages).await
+    crate::store::require_generation(&*db.lock()?, &generation)?;
+    if reading {
+        check_reading_approval(&*db.lock()?, request.reading_approval.as_ref(), &profile)?;
+    }
+    // let result = generate_text(&profile, &messages).await?;
+    // 2026-12-20：Task 2 空响应仍回传模型与终止原因，由批改页保存失败回执。
+    // let result = if request.prompt_ids.iter().any(|id| id.as_str() == prompts::WRITING_COACH) {
+    // 2026-12-20：核对即将发送的模型快照，复用分块读取限制，避免超大响应先进入 JSON 解析。
+    let result = if let Some(target) = summary {
+        target.check_model(&profile)?;
+        let reply = openai_compatible::complete_with_limit(&profile, &messages, &profile.parameters,
+            Some(2 * 1024 * 1024), false).await.map_err(|error| match error.as_str() {
+                "MODEL_RESPONSE_BUDGET" => "单次汇总响应超过 2 MiB，已停止。".to_owned(),
+                "MODEL_ENVELOPE_INVALID" => "汇总响应格式无效。".to_owned(),
+                _ => error,
+            })?;
+        text_completion(reply)?
+    } else if request.prompt_ids.iter().any(|id| id.as_str() == prompts::WRITING_COACH) {
+        let reply = openai_compatible::complete(&profile, &messages, &profile.parameters).await?;
+        TextCompletion { content: reply.content.unwrap_or_default(), model: reply.model, finish_reason: reply.finish_reason }
+    } else {
+        generate_text(&profile, &messages).await?
+    };
+    crate::store::require_generation(&*db.lock()?, &generation)?;
+    Ok(result)
 }
 
 #[derive(Serialize)]

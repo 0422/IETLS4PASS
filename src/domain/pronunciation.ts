@@ -21,7 +21,6 @@ export interface PronunciationExercise {
   title: string;
   reference: string;
   locale: "en-US" | "en-GB";
-  audio?: string;
   ruleIds: string[];
   options?: readonly string[];
   correctOption?: number;
@@ -49,7 +48,16 @@ export interface AssessmentModel {
   capabilities: Partial<Record<Capability, Support>>;
   hasKey: boolean;
 }
+// 2026-12-20：发音两处选择框共用启用过滤和本机运行环境提示，离线练习始终可选。
 export interface AssessmentSettings { selectedId: string | null; models: AssessmentModel[] }
+
+export function assessmentModelOptions(models: readonly AssessmentModel[], runtimeAvailable: boolean | undefined) {
+  return models.filter((model) => model.enabled).map(({ id, name, providerId }) => {
+    const disabled = providerId === "pronunciada" && runtimeAvailable !== true;
+    const suffix = !disabled ? "" : runtimeAvailable === undefined ? " · 检测中" : " · 需运行环境";
+    return { id, label: name + suffix, disabled };
+  });
+}
 export interface AssessmentSource {
   providerId: ProviderId;
   modelId: string;

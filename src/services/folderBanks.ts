@@ -27,7 +27,9 @@ type ExamBankKind = Extract<BankFolder["kind"], "reading" | "listening">;
 interface CatalogDocument { title: string; catalog?: FolderCatalog }
 // export const folderRefreshInterval = 8_000;
 // 2026-12-10：保留进入页面和聚焦时的刷新，降低后台目录递归扫描频率。
+// 2026-12-20：总览多科同时打开时只合并在途目录读取，下一次聚焦或轮询仍会检查目录。
 export const folderRefreshInterval = 30_000;
+export const bankFoldersQuery = { queryKey: ["bank-folders"], queryFn: desktop.bankFolders, staleTime: 0, retry: false };
 const catalogKey = (kind: ExamBankKind) => kind === "reading" ? "banks" : "listening";
 
 // export async function importFolder(folder: BankFolder, previous?: FolderCatalog, force = false) {
@@ -118,7 +120,9 @@ export async function readFolderCatalog(folder: BankFolder, previous?: FolderCat
 export async function importFolder(folder: BankFolder, previous?: FolderCatalog, force = false) {
   const { catalog, skipped, changed } = await readFolderCatalog(folder, previous, force);
   if (changed) {
-    if (!catalog) await desktop.remove(catalogKey(folder.kind), folder.id);
+    // if (!catalog) await desktop.remove(catalogKey(folder.kind), folder.id);
+    // 2026-12-19：readFolderCatalog 已拒绝口语和写作，此处补回跨函数丢失的类型收窄。
+    if (!catalog) await desktop.remove(catalogKey(folder.kind as ExamBankKind), folder.id);
     else if (folder.kind === "reading") await desktop.put("banks", folder.id, { title: catalog.title, assets: {}, catalog });
     else await desktop.put("listening", folder.id, { title: catalog.title, catalog });
   }
@@ -133,7 +137,11 @@ export function useFolderBankSync(kind: ExamBankKind, active = true) {
     queryKey: ["local-bank-sync", kind], enabled: active && desktopAvailable(), retry: false,
     refetchInterval: folderRefreshInterval, refetchOnMount: "always", refetchOnWindowFocus: "always",
     queryFn: async () => {
-      const [folders, documents] = await Promise.all([desktop.bankFolders(), desktop.documents<CatalogDocument>(category)]);
+      // const [folders, documents] = await Promise.all([desktop.bankFolders(), desktop.documents<CatalogDocument>(category)]);
+      const [folders, documents] = await Promise.all([
+        cache.fetchQuery(bankFoldersQuery),
+        cache.fetchQuery({ queryKey: documentsKey(category), queryFn: () => desktop.documents<CatalogDocument>(category), staleTime: 0 }),
+      ]);
       const catalogs = new Map(documents.map(({ id, value }) => [id, value.catalog]));
       const results = await Promise.allSettled(folders.filter((folder) => folder.kind === kind).map(async (folder) => {
         const result = await importFolder(folder, catalogs.get(folder.id));

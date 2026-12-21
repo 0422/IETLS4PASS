@@ -1,7 +1,6 @@
 // 2026-12-03：以共享题目 ID 组织课程，先提供辨音、重音及弱读样题。
 import type { PronunciationCourse, PronunciationExercise, PronunciationRule } from "./pronunciation";
 
-const sound = (name: string) => `/pronunciation-audio/${name}.wav`;
 export const rules: PronunciationRule[] = [
   { id: "vowelContrast", title: "/ɪ/ 与 /iː/", explanation: "ship 的 /ɪ/ 比 sheep 的 /iː/ 更松，舌位通常也稍低。", conditions: "先听相同辅音环境中的两个元音。", exceptions: "元音时长会随语速和上下文改变，辨音时还要听音色。", example: "ship /ʃɪp/ · sheep /ʃiːp/" },
   { id: "lexicalStress", title: "单词重音", explanation: "英语多音节词通常有一个主重音。听哪个音节突出，再跟读。", conditions: "对比同一词族的重音位置。", exceptions: "同一词族派生后，主重音可能移动。", example: "PHOtograph · phoTOGraphy" },
@@ -9,14 +8,15 @@ export const rules: PronunciationRule[] = [
 ];
 export const ruleById = new Map(rules.map((rule) => [rule.id, rule]));
 
+// 2026-12-20：朗读使用原题文本与语言，保留课程、题目 ID 和历史作答关联。
 export const exercises: PronunciationExercise[] = [
-  { id: "vowel-ship", kind: "listening", title: "辨音 1", reference: "ship", locale: "en-US", audio: sound("ship"), ruleIds: ["vowelContrast"], options: ["ship /ʃɪp/", "sheep /ʃiːp/"], correctOption: 0 },
-  { id: "vowel-sheep", kind: "listening", title: "辨音 2", reference: "sheep", locale: "en-US", audio: sound("sheep"), ruleIds: ["vowelContrast"], options: ["ship /ʃɪp/", "sheep /ʃiːp/"], correctOption: 1 },
+  { id: "vowel-ship", kind: "listening", title: "辨音 1", reference: "ship", locale: "en-US", ruleIds: ["vowelContrast"], options: ["ship /ʃɪp/", "sheep /ʃiːp/"], correctOption: 0 },
+  { id: "vowel-sheep", kind: "listening", title: "辨音 2", reference: "sheep", locale: "en-US", ruleIds: ["vowelContrast"], options: ["ship /ʃɪp/", "sheep /ʃiːp/"], correctOption: 1 },
   { id: "stress-knowledge", kind: "knowledge", title: "重音位置", reference: "PHOtograph · phoTOGraphy", locale: "en-US", ruleIds: ["lexicalStress"] },
-  { id: "stress-photograph", kind: "imitation", title: "photograph", reference: "photograph", locale: "en-US", audio: sound("photograph"), ruleIds: ["lexicalStress"] },
-  { id: "stress-photography", kind: "imitation", title: "photography", reference: "photography", locale: "en-US", audio: sound("photography"), ruleIds: ["lexicalStress"] },
-  { id: "weak-to-listen", kind: "recognition", title: "听辨 to", reference: "I need to leave.", locale: "en-US", audio: sound("weak-to"), ruleIds: ["reduction"], options: ["强读 /tuː/", "弱读 /tə/"], correctOption: 1 },
-  { id: "weak-to-assess", kind: "assessment", title: "跟读 to", reference: "I need to leave.", locale: "en-US", audio: sound("weak-to"), ruleIds: ["reduction"], requires: ["reduction"] },
+  { id: "stress-photograph", kind: "imitation", title: "photograph", reference: "photograph", locale: "en-US", ruleIds: ["lexicalStress"] },
+  { id: "stress-photography", kind: "imitation", title: "photography", reference: "photography", locale: "en-US", ruleIds: ["lexicalStress"] },
+  { id: "weak-to-listen", kind: "recognition", title: "听辨 to", reference: "I need to leave.", locale: "en-US", ruleIds: ["reduction"], options: ["强读 /tuː/", "弱读 /tə/"], correctOption: 1 },
+  { id: "weak-to-assess", kind: "assessment", title: "跟读 to", reference: "I need to leave.", locale: "en-US", ruleIds: ["reduction"], requires: ["reduction"] },
 ];
 export const exerciseById = new Map(exercises.map((exercise) => [exercise.id, exercise]));
 

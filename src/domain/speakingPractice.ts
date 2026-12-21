@@ -24,6 +24,8 @@ export interface SpeakingMessage {
 }
 
 export interface SpeakingSession {
+  // 2026-12-20：最后一次问答或阶段变更的会话修订号，由存储事务维护。
+  messageRevision?: number;
   id: string;
   revision: number;
   topicId: string;
@@ -45,7 +47,13 @@ export interface SpeakingSession {
 }
 
 // 2026-11-27：总览计数和练习记录采用相同的口语完成条件。
-export function isSubmittedSpeakingSession(session: SpeakingSession) {
+// export function isSubmittedSpeakingSession(session: SpeakingSession) {
+// 2026-12-20：总览只需每条消息的角色，提交判定继续复用同一条件。
+export type SpeakingSummary = Pick<SpeakingSession,
+  "id" | "topicId" | "revision" | "messageRevision" | "startedAt" | "updatedAt" | "phase" | "part" | "elapsedMs"
+> & { messages: Pick<SpeakingMessage, "role">[] };
+
+export function isSubmittedSpeakingSession(session: SpeakingSummary) {
   return session.phase === "finished" && session.messages.some(({ role }) => role === "user");
 }
 

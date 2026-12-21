@@ -152,7 +152,10 @@ export interface BackupInput {
   backup: Backup;
   source: "desktop" | "legacy-v2" | "legacy-records";
   ignored: number;
+  // 2026-12-20：保留原版转换前被过滤的候选及原因，供恢复预览逐类核对。
   archived: number;
+  recordSkips?: Record<string, number>;
+  documentSkips?: Record<string, number>;
 }
 
 export function readBackupInput(value: unknown, aliases: Record<string, string> = {}): BackupInput {
@@ -165,10 +168,18 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   const root = object(raw.data).format === "ielts-atlas-data-v2" ? object(raw.data) : raw;
   const v2 = root.format === "ielts-atlas-data-v2";
   const data = v2 ? legacyEnvelopes(root) : {};
-  const history = legacyPracticeRecords(v2 ? root : value, v2);
+  // const history = legacyPracticeRecords(v2 ? root : value, v2);
+  const history = legacyPracticeRecords(v2 ? root : value, true);
+  const documentSkips: Record<string, number> = {};
+  function skip(reason: string) { documentSkips[reason] = (documentSkips[reason] ?? 0) + 1; }
+  if (v2 && object(object(root.envelopes)["recovery.interrupted"]).state === "present") skip("retiredCollection");
   const documents = new Map<string, Document<unknown>>();
   function add(collection: Document<unknown>["collection"], id: string, value: unknown) {
-    if (validId(id)) documents.set(`${collection}\0${id}`, { collection, id, value });
+    // if (validId(id)) documents.set(`${collection}\0${id}`, { collection, id, value });
+    if (!validId(id)) return skip("invalidDocument");
+    const key = `${collection}\0${id}`;
+    if (documents.has(key)) skip("duplicate");
+    documents.set(key, { collection, id, value });
   }
 
   const settings = { ...object(data["preferences.values"]), ...object(data["settings.values"]) };
@@ -186,6 +197,7 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
       const word = str(object(item).word);
       const progress = wordProgress(item);
       if (word && progress) add("vocabulary", `${list}:${word}`, progress);
+      else skip("invalidDocument");
     }
   }
   const readingState = object(object(data["vocab.readingState"]).reading);
@@ -193,7 +205,8 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   const sources = new Map(array(readingState.sources).map((item) => [object(item).id, object(item)]));
   for (const item of array(data["vocab.readingVocabWords"])) {
     const word = object(item);
-    if (!str(word.word).trim()) continue;
+    // if (!str(word.word).trim()) continue;
+    if (!str(word.word).trim()) { skip("invalidDocument"); continue; }
     const associations = array(word.associations).map((item) => object(item).articleId);
     const references: Dict[] = associations.length ? associations.map((id) => articles.get(id) ?? {})
       : [{ examId: word.examId, title: word.examTitle }];
@@ -201,7 +214,8 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
       const source = sources.get(article.sourceId);
       const bankId = source?.kind === "builtin" ? "main" : source?.kind === "imported" ? legacyBank(source.libraryId) ?? "" : "";
       const examId = canonicalExam(bankId, str(article.examId), aliases);
-      if (!examId) continue;
+      // if (!examId) continue;
+      if (!examId) { skip("invalidDocument"); continue; }
       add("reading-words", JSON.stringify([word.word, bankId, examId]), {
         word: word.word, meaning: str(word.meaning), example: str(word.example), phonetic: str(word.phonetic),
         bankId, examId, title: str(article.title) || examId, selectedText: str(word.word), savedAt: iso(word.createdAt),
@@ -213,7 +227,11 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   const records = new Map(history.records.map((record) => [record.id, record]));
   for (const value of array(data["practice.reviewPlans"])) {
     const plan = legacyReview(value, records);
-    if (!plan) continue;
+    // if (!plan) continue;
+    if (!plan) {
+      skip(legacyRetired(value) || history.discarded.has(str(object(value).recordId)) ? "retiredLink" : "invalidPlan");
+      continue;
+    }
     const examId = canonicalExam(plan.bankId, plan.examId, aliases);
     add("review-plans", reviewPlanId(plan.bankId, examId), { ...plan, examId });
   }
@@ -221,11 +239,15 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   for (const item of array(data["recovery.drafts"])) {
     const draft = recoveryDraft(item);
     const sourceId = str(object(item).sessionId || object(item).id);
-    if (!draft || history.discarded.has(sourceId) || records.has(`legacy:${sourceId}`)) continue;
+    // if (!draft || history.discarded.has(sourceId) || records.has(`legacy:${sourceId}`)) continue;
+    if (legacyRetired(item) || history.discarded.has(sourceId)) { skip("retiredDraft"); continue; }
+    if (!draft) { skip("invalidDocument"); continue; }
+    if (records.has(`legacy:${sourceId}`)) { skip("submittedDraft"); continue; }
     draft.examId = canonicalExam(draft.bankId, draft.examId, aliases);
     if (draft.readingTiming) draft.readingTiming.examId = draft.examId;
     const key = `${draft.bankId}:${draft.examId}`;
     const previous = recovered.get(key);
+    if (previous) skip("olderDraft");
     if (!previous || draft.updatedAt > previous.updatedAt) recovered.set(key, draft);
   }
   for (const [key, draft] of recovered) add("drafts", key, draft);
@@ -240,15 +262,20 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   }
   let archived = 0;
   for (const [layer, value] of Object.entries(data)) {
-    if (layer.startsWith("system.") || layer.startsWith("backups.")) continue;
+    // if (layer.startsWith("system.") || layer.startsWith("backups.")) continue;
+    if (layer.startsWith("system.") || layer.startsWith("backups.")) { skip("notImported"); continue; }
     // 2026-11-28：先验原包，再保存恢复层中仍属当前记录的内容。
     const archivedValue = layer.startsWith("recovery.") || layer === "practice.reviewPlans"
       ? cleanLegacyArchive(value, history.discarded) : value;
-    if (archivedValue === undefined) continue;
+    // if (archivedValue === undefined) continue;
+    if (archivedValue === undefined) { skip("retiredArchive"); continue; }
     add("settings", `legacy-import:${layer}`, archivedValue);
     archived++;
   }
-  if (!history.records.length && !documents.size) throw new Error("备份中没有可导入的学习记录或资料。");
+  // if (!history.records.length && !documents.size) throw new Error("备份中没有可导入的学习记录或资料。");
+  if (!history.records.length && !documents.size && !history.ignored && !Object.keys(documentSkips).length) {
+    throw new Error("备份中没有可导入的学习记录或资料。");
+  }
   function withCanonicalExam(record: PracticeRecord): PracticeRecord {
     const examId = record.kind === "reading" && record.examId ? canonicalExam(record.bankId, record.examId, aliases) : record.examId;
     return {
@@ -259,5 +286,6 @@ export function readBackupInput(value: unknown, aliases: Record<string, string> 
   return {
     backup: { format: "ietls4pass-backup-v1", records: history.records.map(withCanonicalExam), documents: [...documents.values()] },
     source: v2 ? "legacy-v2" : "legacy-records", ignored: history.ignored, archived,
+    recordSkips: history.skipped, documentSkips,
   };
 }

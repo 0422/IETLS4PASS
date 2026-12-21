@@ -32,6 +32,17 @@ export interface ReviewPlanChange {
 
 export const reviewPlanId = (bankId: string, examId: string) => JSON.stringify([bankId, examId]);
 
+// 2026-12-20：总览和阅读目录只展示当前题库中能定位到原作答的计划。
+export function readingPlansFor(bankId: string, attempts: ReadonlyMap<string, readonly Pick<PracticeRecord, "id">[]>,
+  plans: readonly { id: string; value: ReviewPlan }[]) {
+  const result = new Map<string, ReviewPlan>();
+  for (const { id, value } of plans) {
+    if (value.bankId === bankId && id === reviewPlanId(bankId, value.examId)
+      && attempts.get(value.examId)?.some((record) => record.id === value.recordId)) result.set(value.examId, value);
+  }
+  return result;
+}
+
 function outcome(
   current: ReviewPlan | undefined, quality: ReviewQuality, at: Date, attempt: string,
 ) {

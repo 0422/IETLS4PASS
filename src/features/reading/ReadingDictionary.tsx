@@ -2,21 +2,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { RefObject } from "react";
-import type { Word } from "../../domain/types";
+// 2026-12-20：词典保存、词表和助手查询使用同一阅读词条类型。
+import type { ReadingWord } from "../../domain/types";
 // 2026-11-21：阅读生词查询从词汇数据目录加载 ECDICT。
 import { vocabularyMedia } from "../../services/banks";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../../services/desktop";
 import { selectedHighlight } from "./passageHighlights";
 
 interface Entry { w: string; t?: string; d?: string; p?: string; x?: string }
-
-export interface ReadingWord extends Word {
-  bankId: string;
-  examId: string;
-  title: string;
-  selectedText: string;
-  savedAt: string;
-}
 
 export function ReadingDictionary({ root, bankId, examId, title }: {
   root: RefObject<HTMLElement>; bankId: string; examId: string; title: string;

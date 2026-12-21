@@ -11,9 +11,9 @@ import { dateText } from "../domain/records";
 import { listeningRows } from "../domain/listening";
 import type { ListeningDocument } from "../domain/listening";
 import { isSubmittedSpeakingSession } from "../domain/speakingPractice";
-import type { SpeakingSession } from "../domain/speakingPractice";
-import { desktop, desktopAvailable, documentsKey, errorText, recordsKey } from "../services/desktop";
-import { useWritingSubmissions } from "../services/writingBank";
+// 2026-12-20：全局成就和成就卡只订阅总览统计，保留首次解锁算法。
+import { desktop, desktopAvailable, documentsKey, errorText } from "../services/desktop";
+import { useOverviewHistory, useOverviewRecords } from "./useOverviewHistory";
 // 2026-12-02：9988 的练习进度参与成就投影。
 import { useAnswerWordProgress } from "./answerWords/useAnswerWordProgress";
 
@@ -23,10 +23,11 @@ function useUnlocks() {
 
 export function AchievementProjection() {
   const cache = useQueryClient();
-  const records = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled: desktopAvailable() });
-  const speaking = useQuery({ queryKey: documentsKey("speaking-sessions"),
-    queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled: desktopAvailable() });
-  const writing = useWritingSubmissions();
+  // const records = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled: desktopAvailable() });
+  // const speaking = useQuery({ queryKey: documentsKey("speaking-sessions"),
+  // queryFn: () => desktop.documents<SpeakingSession>("speaking-sessions"), enabled: desktopAvailable() });
+  // const writing = useWritingSubmissions();
+  const { records, speaking, writing } = useOverviewHistory();
   const listening = useQuery({ queryKey: documentsKey("listening"),
     queryFn: () => desktop.documents<ListeningDocument>("listening"), enabled: desktopAvailable() });
   const saved = useUnlocks();
@@ -40,7 +41,8 @@ export function AchievementProjection() {
       .map((value) => ({ date: value.updatedAt, part: value.part, topicId: value.topicId, elapsedMs: value.elapsedMs })),
     writing: (writing.data ?? []).map(({ value }) => value).map((value) => ({
       date: value.submittedAt, task: value.task, questionId: value.questionId,
-      words: (value.answer ?? "").trim().split(/\s+/).filter(Boolean).length,
+      // words: (value.answer ?? "").trim().split(/\s+/).filter(Boolean).length,
+      words: value.words,
     })),
     answerWordUnlocks: answerWords.progress.unlocks,
   }), [records.data, speaking.data, writing.data, listeningRowList, answerWords.progress]);
@@ -60,7 +62,8 @@ export function AchievementProjection() {
 // 2026-11-27：成就独立页面改为总览底部的折叠区块。
 export function Achievements({ reveal }: { reveal: boolean }) {
   const saved = useUnlocks();
-  const records = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled: desktopAvailable() });
+  // const records = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled: desktopAvailable() });
+  const records = useOverviewRecords();
   const listening = useQuery({ queryKey: documentsKey("listening"),
     queryFn: () => desktop.documents<ListeningDocument>("listening"), enabled: desktopAvailable() });
   const lookup = new Map((saved.data ?? []).map(({ id, value }) => [id, value]));

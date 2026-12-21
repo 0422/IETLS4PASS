@@ -10,6 +10,45 @@ use tauri::webview::InvokeRequest;
 
 const DRAFT_ID: &str = "bank:passage";
 
+// 2026-12-20：用同一工作区核对总览、详情的兼容过滤与成就输入，确保精简只作用于返回值。
+#[test]
+fn overview_projects_history_after_legacy_filtering() {
+    let (app, window) = workspace();
+    let source = json!({"id":"a","kind":"reading","examId":"old","bankId":"east","source":"legacy",
+        "title":"same","elapsedMs":120,"submittedAt":"today","points":2,"possible":3,
+        "details":[{"type":"one","answer":"secret"},{"type":"one"},{"type":"two"}],"raw":"secret"});
+    {
+        let db = app.state::<Database>();
+        let connection = db.lock().unwrap();
+        for record in [source.clone(), json!({"id":"child","kind":"reading"}),
+            json!({"id":"suite:old","children":["child",{"id":"a","bankId":"west"}]})] {
+            connection.execute("INSERT INTO practice_records VALUES (?1,'today',?2)",
+                [record["id"].as_str().unwrap(), &record.to_string()]).unwrap();
+        }
+        for (category, value) in [
+            ("writing-submissions", json!({"task":"2","file":"old","bankId":"west","questionId":"q","submittedAt":"t",
+                "answer":" \u{feff}one\u{a0} two\u{85}three\n","wordCount":42})),
+            ("speaking-sessions", json!({"id":"a","topicId":"t","revision":4,"messageRevision":3,
+                "messages":[{"role":"assistant","content":"secret"},{"role":"user","content":"secret"}]})),
+            ("speaking-analyses", json!({"sessionId":"a","messages":2,"sessionRevision":3,
+                "content":" \u{feff}\n","previousVersions":[{"content":"secret"}]})),
+        ] {
+            connection.execute("INSERT INTO workspace_documents VALUES (?1,'a',?2)", [category, &value.to_string()]).unwrap();
+        }
+    }
+    let rows = invoke(&window, "list_records", json!({"overview":true})).unwrap();
+    assert_eq!(rows, json!([{"id":"a","kind":"reading","examId":"old","bankId":"east","source":"legacy",
+        "title":"same","elapsedMs":120,"submittedAt":"today","points":2,"possible":3,"readingTypes":["one","two"]}]));
+    assert_eq!(invoke(&window, "list_records", json!({})).unwrap(), json!([source]));
+    let summary = |category: &str| invoke(&window, "list_documents",
+        json!({"category":category,"overview":true})).unwrap()[0]["value"].clone();
+    assert_eq!(summary("writing-submissions"), json!({"task":"2","file":"old","bankId":"west","questionId":"q","submittedAt":"t","words":2}));
+    assert_eq!(summary("speaking-sessions"), json!({"id":"a","topicId":"t","revision":4,"messageRevision":3,
+        "messages":[{"role":"assistant"},{"role":"user"}]}));
+    assert_eq!(summary("speaking-analyses"), json!({"sessionId":"a","messages":2,"sessionRevision":3,"hasContent":false}));
+    assert_eq!(documents(&window, "speaking-analyses")[0]["value"]["previousVersions"][0]["content"], "secret");
+}
+
 fn workspace() -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
     workspace_with(false)
 }
@@ -38,16 +77,30 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
     connection.execute_batch(include_str!("../../migrations/013_workspace_audio.sql")).unwrap();
     // 2026-12-12：合成工作区与真实应用一起初始化会话来源模块表。
     connection.execute_batch(include_str!("../../migrations/014_assistant_session_modules.sql")).unwrap();
+    // 2026-12-19：测试数据库与应用拥有相同的工作区代次。
+    connection.execute_batch(include_str!("../../migrations/015_workspace_generation.sql")).unwrap();
     if teacher {
         connection.execute_batch(include_str!("../../migrations/007_ai_models.sql")).unwrap();
         connection.execute_batch(include_str!("../../migrations/008_llm_profiles.sql")).unwrap();
+        // 2026-12-19：重置事务会清理目录绑定。
+        connection.execute_batch(include_str!("../../migrations/009_resource_directories.sql")).unwrap();
         connection.execute_batch(include_str!("../../migrations/010_ai_teacher.sql")).unwrap();
+        // 2026-12-20：模拟 IPC 工作区使用与安装教师表后相同的证据清理触发器。
+        // 2026-12-20：模拟库启用受保护凭据表，改址回滚用例改为在真实密文写入点注入失败。
+        connection.execute_batch(include_str!("../../migrations/016_teacher_evidence_cleanup.sql")).unwrap();
+        connection.execute_batch(include_str!("../../migrations/017_text_model_credentials.sql")).unwrap();
     }
     let app = mock_builder()
-        .manage(Database(Some(Mutex::new(connection))))
+        // .manage(Database(Some(Mutex::new(connection))))
+        // 2026-12-20：测试库与正式连接一样隔离退役身份。
+        .manage(Database(Some(Mutex::new(connection)), Mutex::default()))
         // 2026-12-03：发音 IPC 验收只使用内存库，不连接个人桌面数据库。
         .manage(super::pronunciation::PronunciationAssessmentService::default())
         .invoke_handler(tauri::generate_handler![
+            super::workspace_generation,
+            // 2026-12-20：按正式注册的 IPC 名称验证拒绝路径，避免把未注册误当作权限生效。
+            super::delete_document, super::delete_records, super::diagnostics::record_diagnostic,
+            super::diagnostics::diagnostic_report, super::diagnostics::configure_diagnostics, super::diagnostics::clear_diagnostics,
             super::list_documents, super::put_document, reading::open_reading_draft, reading::save_reading_draft,
             super::list_records, super::save_record, super::export_workspace,
             backup::preview_workspace_restore, backup::apply_workspace_restore, backup::read_workspace_backup,
@@ -59,6 +112,10 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
             super::pronunciation::assess_pronunciation,
             // 2026-12-10：覆盖作文交卷与草稿清理的事务边界。
             super::commit_writing_submission,
+            // 2026-12-20：内存库覆盖 Task 2 和口语的报告版本竞争。
+            super::begin_report, super::save_writing_failure, super::speaking::save_speaking_session,
+            // 2026-12-19：从临时题库通过真实 IPC 读取、核对版本并保存讲解。
+            super::bank::read_bank_text, super::bank::save_writing_explanation,
             // 2026-12-13：用合成会话验证手动归入模块的命令。
             crate::assistant::history::manage_assistant_history,
         ])
@@ -79,6 +136,457 @@ fn invoke(webview: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> R
     }).map(|response| response.deserialize().unwrap())
 }
 
+// 2026-12-20：隔离库逐次核对预览、实际增量与原始备份，检查同键作答不会借用其他版本的报告。
+fn check_merge(w: &WebviewWindow<MockRuntime>, backup: &Value) -> Value {
+    let preview = invoke(w, "preview_workspace_restore", json!({"backup":backup,"mode":"merge"})).unwrap();
+    let before = invoke(w, "export_workspace", json!({})).unwrap();
+    let result = invoke(w, "apply_workspace_restore", json!({"backup":backup,"mode":"merge","token":preview["token"]}));
+    let after = invoke(w, "export_workspace", json!({})).unwrap();
+    if preview["canApply"] == false {
+        assert!(result.is_err());
+        assert_eq!(before, after);
+    } else {
+        let applied = result.unwrap();
+        for (key, added) in [("records","addedRecords"), ("documents","addedDocuments"), ("teachers","addedTeacherAttempts")] {
+            let counts = &preview[key];
+            let number = |field: &str| counts[field].as_u64().unwrap();
+            assert_eq!(number("original"), number("accepted") + number("skipped"));
+            assert_eq!(number("accepted"), number("conflicts") + number("planned"));
+            assert_eq!(counts["planned"], applied[added]);
+        }
+    }
+    preview
+}
+
+#[test]
+fn restore_preserves_record_versions_and_rechecks_the_original_input() {
+    let (_app, w) = workspace();
+    let mut first = result("same", "reading");
+    first["children"] = json!([]);
+    let original = json!({"format":"ietls4pass-backup-v1", "records":[first], "documents":[]});
+    assert_eq!(check_merge(&w, &original)["records"]["planned"], 1);
+    let mut incoming = original.clone();
+    incoming["documents"] = json!([
+        doc("annotations","same",json!({"notes":"note"})),
+        doc("reading-analyses","same",json!({"recordId":"same","createdAt":"d","content":"analysis"}))
+    ]);
+    let mut other = incoming.clone();
+    other["records"][0]["answers"] = json!({"q":"different"});
+    let plan = check_merge(&w, &other);
+    assert_eq!(plan["records"]["conflictReasons"]["different"], 1);
+    assert_eq!(plan["documents"]["reasons"]["groupConflict"], 2);
+    assert_eq!(documents(&w, "reading-analyses"), json!([]));
+    let plan = check_merge(&w, &incoming);
+    assert_eq!(plan["records"]["conflictReasons"]["identical"], 1);
+    assert_eq!(plan["documents"]["planned"], 2);
+    assert_eq!(check_merge(&w, &incoming)["documents"]["conflicts"], 2);
+    let mut changed = json!({"format":"ietls4pass-backup-v1", "records":[
+        result("next","reading"), {"type":"SUITE"}, {"sessionId":"suite:s"}, {"raw":{"pendingResult":{"suiteId":"s"}}}
+    ], "documents":[]});
+    let plan = invoke(&w, "preview_workspace_restore", json!({"backup":changed,"mode":"merge"})).unwrap();
+    assert_eq!(plan["records"]["reasons"]["suite"], 3);
+    changed["records"][1]["title"] = json!("changed after preview");
+    assert!(invoke(&w,"apply_workspace_restore",json!({"backup":changed,"mode":"merge","token":plan["token"]})).is_err());
+    assert_eq!(invoke(&w,"export_workspace",json!({})).unwrap()["records"],json!([first]));
+}
+
+#[test]
+fn restore_speaking_groups_require_matching_messages_revision_and_audio() {
+    let (_app, w) = workspace();
+    let session = json!({"id":"s","topicId":"topic","title":"topic","part":1,"mode":"practice","revision":2,
+        "messageRevision":2,"startedAt":"t","updatedAt":"t","phase":"finished","elapsedMs":0,"phaseStartedMs":0,
+        "messages":[{"role":"user","phase":"questions","at":"t","elapsedMs":0,"content":"here","audioId":"clip","input":"voice"}]});
+    let report = json!({"id":"s","sessionId":"s","sessionRevision":2,"messages":1,"topicId":"topic","part":1,
+        "title":"topic","mode":"practice","startedAt":"t","createdAt":"t","model":"mock","rounds":1,"content":"feedback"});
+    let audio = json!({"sessionId":"s","wav":"UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=="});
+    let backup = json!({"format":"ietls4pass-backup-v1","records":[],"documents":[
+        doc("speaking-analyses","s",report),doc("speaking-sessions","s",session),doc("speaking-audio","clip",audio)
+    ]});
+    let mut invalid = backup.clone();
+    invalid["documents"][0]["value"]["sessionRevision"] = json!(1);
+    let plan = check_merge(&w, &invalid);
+    assert_eq!(plan["canApply"], false);
+    assert_eq!(plan["documents"]["reasons"]["version"], 3);
+    let mut missing = backup.clone();
+    missing["documents"].as_array_mut().unwrap().pop();
+    missing["records"] = json!([result("independent","reading")]);
+    let plan = check_merge(&w, &missing);
+    assert_eq!(plan["documents"]["reasons"]["missingAudio"], 2);
+    assert_eq!(plan["records"]["planned"], 1);
+    let mut wrong = backup.clone();
+    wrong["documents"][2]["value"]["sessionId"] = json!("other");
+    assert_eq!(check_merge(&w, &wrong)["documents"]["skipped"], 3);
+    let mut broken = backup.clone();
+    broken["documents"][2]["value"]["wav"] = json!("");
+    assert_eq!(check_merge(&w, &broken)["documents"]["reasons"], json!({"invalidAudio":1,"missingAudio":2}));
+    assert_eq!(documents(&w, "speaking-sessions"), json!([]));
+    let mut local = backup.clone();
+    local["documents"].as_array_mut().unwrap().remove(0);
+    assert_eq!(check_merge(&w, &local)["documents"]["planned"], 2);
+    let mut edited = backup.clone();
+    edited["documents"][1]["value"]["messages"][0]["content"] = json!("same length, different answer");
+    let plan = check_merge(&w, &edited);
+    assert_eq!(plan["documents"]["conflictReasons"]["different"], 1);
+    assert_eq!(plan["documents"]["reasons"]["groupConflict"], 1);
+    assert_eq!(documents(&w,"speaking-analyses"),json!([]));
+    assert_eq!(check_merge(&w, &backup)["documents"]["planned"], 1);
+    assert_eq!(check_merge(&w, &backup)["documents"]["conflictReasons"]["identical"], 3);
+    let roundtrip = invoke(&w,"export_workspace",json!({})).unwrap();
+    assert!(roundtrip["documents"].as_array().unwrap().contains(&backup["documents"][2]));
+    // 2026-12-20：批删、同键录音直写和独立删除均不得改变已提交会话及关联报告。
+    for d in backup["documents"].as_array().unwrap() {
+        let category = d["collection"].as_str().unwrap();
+        let id = d["id"].as_str().unwrap();
+        assert!(put(&w,category,id,d["value"].clone()).is_err());
+        assert!(invoke(&w,"delete_document",json!({"category":category,"id":id})).is_err());
+    }
+    let refused = invoke(&w,"delete_records",json!({"ids":["independent"],"speakingSessionIds":["s"]})).unwrap_err();
+    assert!(refused.as_str().unwrap().contains("已停用"));
+    assert_eq!(invoke(&w,"export_workspace",json!({})).unwrap(),roundtrip);
+}
+
+// 2026-12-20：正文、批改文档键和交卷时刻必须共同指向同一版本。
+#[test]
+fn restore_writing_checks_submission_key_time_and_answer() {
+    let (_app, w) = workspace();
+    let submission = json!({"id":"a","bankId":"main","task":"2","questionId":"q","title":"Essay",
+        "answer":"Answer","submittedAt":"t"});
+    let analysis = json!({"id":"a","submissionId":"a","task":"2","questionId":"q","title":"Essay",
+        "submittedAt":"t","createdAt":"t2","model":"mock","content":"Feedback"});
+    let mut backup = json!({"format":"ietls4pass-backup-v1","records":[],"documents":[
+        doc("writing-submissions","a",submission), doc("writing-analyses","a",analysis)
+    ]});
+    let mut other = backup.clone();
+    other["documents"][1] = doc("writing-analyses","b",json!({
+        "id":"b","submissionId":"a","task":"2","questionId":"q","title":"Essay",
+        "submittedAt":"t","createdAt":"t2","model":"mock","content":"Feedback"}));
+    assert_eq!(check_merge(&w, &other)["documents"]["reasons"]["version"], 2);
+    other = backup.clone();
+    other["documents"][1]["value"]["submittedAt"] = json!("other");
+    assert_eq!(check_merge(&w, &other)["documents"]["reasons"]["version"], 2);
+    let mut local = backup.clone();
+    local["documents"].as_array_mut().unwrap().pop();
+    assert_eq!(check_merge(&w, &local)["documents"]["planned"], 1);
+    backup["documents"][0]["value"]["answer"] = json!("Another answer");
+    assert_eq!(check_merge(&w, &backup)["documents"]["reasons"]["groupConflict"], 1);
+    assert_eq!(documents(&w,"writing-analyses"), json!([]));
+}
+
+// 2026-12-19：用同一份合成题目验证版本冲突、连续保存和 Windows 文件占用。
+#[test]
+fn writing_explanation_ipc_preserves_source_and_rejects_stale_edits() {
+    use std::fs;
+    let (app, webview) = workspace();
+    let dir = std::env::temp_dir().join(format!("writing-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("题目.json");
+    app.state::<Database>().lock().unwrap().execute(
+        "INSERT INTO bank_folders(id,kind,root,root_key,title) VALUES ('fixture','writing',?1,?1,'合成题库')",
+        [dir.to_str().unwrap()],
+    ).unwrap();
+    let read = || invoke(&webview, "read_bank_text", json!({"id":"fixture","relative":"题目.json"}))
+        .unwrap().as_str().unwrap().to_owned();
+    let save = |original: &str, document: &str| invoke(&webview, "save_writing_explanation", json!({
+        "id":"fixture", "relative":"题目.json", "document":document,
+        "expectedRevision":super::notes::revision(original)
+    }));
+    let source = json!({
+        "meta":{"task":"Task 1","questionId":17}, "prompt":{"text":"Describe.", "images":[{"file":"chart.png"}]},
+        "modelAnswer":[{"text":"Essay","analysis":"内嵌分析"}], "raw":{"source":"synthetic"}
+    });
+    for bom in ["", "\u{feff}"] {
+        for newline in ["\n", "\r\n"] {
+            for end in ["", newline] {
+                let body = |value: &Value| serde_json::to_string_pretty(value).unwrap().replace('\n', newline) + end;
+                let mut next = source.clone();
+                fs::write(&path, format!("{bom}{}", body(&source))).unwrap();
+                for explanation in ["第一次\n讲解", "第二次\r\n讲解"] {
+                    let opened = read();
+                    next["explanation"] = json!(explanation);
+                    let document = body(&next);
+                    save(&opened, &document).unwrap();
+                    let saved = read();
+                    assert_eq!(saved, format!("{bom}{document}"));
+                    assert_eq!(serde_json::from_str::<Value>(saved.strip_prefix(bom).unwrap()).unwrap(), next);
+                    assert!(save(&opened, &document).unwrap_err().as_str().unwrap().contains("重新加载"));
+                }
+            }
+        }
+    }
+    let opened = read();
+    let mut draft: Value = serde_json::from_str(opened.trim_start_matches('\u{feff}')).unwrap();
+    draft["explanation"] = json!("我的草稿");
+    let document = draft.to_string();
+    assert!(save(&opened, &format!("\u{feff}{document}")).is_err());
+    draft["meta"]["questionId"] = json!(18);
+    assert!(save(&opened, &draft.to_string()).is_err());
+    assert_eq!(read(), opened);
+    let external = opened.replace("第二次", "外部修改");
+    fs::write(&path, &external).unwrap();
+    assert!(save(&opened, &document).unwrap_err().as_str().unwrap().contains("复制草稿"));
+    assert_eq!(read(), external);
+    let double = format!("\u{feff}{external}");
+    fs::write(&path, &double).unwrap();
+    assert!(save(&double, &document).unwrap_err().as_str().unwrap().contains("BOM"));
+    assert_eq!(read(), double);
+    fs::write(&path, &external).unwrap();
+    // 2026-12-19：允许读写但禁止删除，令原子替换失败，直接覆盖则会破坏原件。
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&path).unwrap();
+        assert!(save(&external, &document).is_err());
+        assert_eq!(read(), external);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        drop(held);
+    }
+    save(&external, &document).unwrap();
+    assert_eq!(read(), format!("\u{feff}{document}"));
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+// 2026-12-20：旧库升级先读回解封，再移除明文。故意损坏第二条密文验证整批回滚和重启重试。
+#[cfg(windows)]
+#[test]
+fn text_model_migration_verifies_stored_bytes_before_removing_legacy_keys() {
+    use super::ai_models::load_text_model;
+    let dir = std::env::temp_dir().join(format!("model-upgrade-{}", uuid::Uuid::new_v4()));
+    let open = || Database::open_with_teacher(&dir, false).unwrap();
+    let counts = |db: &Database| db.lock().unwrap().query_row(
+        "SELECT (SELECT count(*) FROM ai_model_credentials), (SELECT count(*) FROM ai_model_protected_credentials)",
+        [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    ).unwrap();
+    {
+        let db = open();
+        db.lock().unwrap().execute_batch(r#"
+            DROP TABLE ai_model_protected_credentials;
+            DELETE FROM workspace_schema_migrations WHERE name = '017_text_model_credentials';
+            INSERT INTO ai_model_connections(id, name, base_url, model, active, models_json, timeout_seconds)
+            VALUES (41, 'A', 'http://127.0.0.1:1/v1', 'first', 1, '["first","second"]', 12),
+                   (42, 'B', 'http://127.0.0.1:1/v1', 'second', 0, '["second"]', 14);
+            INSERT INTO ai_model_credentials VALUES (41, 'fake-legacy-a'), (42, 'fake-legacy-b');
+            CREATE TRIGGER block_cleanup BEFORE DELETE ON ai_model_credentials WHEN OLD.connection_id = 42
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+        "#).unwrap();
+    }
+    for corrupt in [false, true] {
+        let db = open();
+        assert_eq!(counts(&db), (2, 0));
+        assert!(load_text_model(&db, None).err().unwrap().contains("重新配置"));
+        let c = db.lock().unwrap();
+        assert!(c.query_row("SELECT count(*) = 2 FROM ai_model_credentials WHERE
+            (connection_id=41 AND api_key='fake-legacy-a') OR (connection_id=42 AND api_key='fake-legacy-b')",
+            [], |r| r.get::<_, bool>(0)).unwrap());
+        if !corrupt {
+            c.execute_batch("DROP TRIGGER block_cleanup;
+                CREATE TRIGGER corrupt_key AFTER INSERT ON ai_model_protected_credentials WHEN NEW.connection_id = 42
+                BEGIN UPDATE ai_model_protected_credentials SET ciphertext = X'010203' WHERE connection_id = 42; END;").unwrap();
+        } else {
+            c.execute_batch("DROP TRIGGER corrupt_key;").unwrap();
+        }
+    }
+    let ciphertext = |db: &Database| db.lock().unwrap().query_row(
+        "SELECT ciphertext FROM ai_model_protected_credentials WHERE connection_id = 41",
+        [], |r| r.get::<_, Vec<u8>>(0),
+    ).unwrap();
+    let first = {
+        let db = open();
+        assert_eq!(counts(&db), (0, 2));
+        assert_eq!(load_text_model(&db, None).unwrap().connection_id, 41);
+        assert!(load_text_model(&db, None).unwrap().api_key.as_deref() == Some("fake-legacy-a"));
+        assert!(load_text_model(&db, Some(42)).unwrap().api_key.as_deref() == Some("fake-legacy-b"));
+        ciphertext(&db)
+    };
+    {
+        let db = open();
+        assert_eq!(ciphertext(&db), first);
+        assert_eq!(counts(&db), (0, 2));
+        db.lock().unwrap().execute_batch("UPDATE ai_model_protected_credentials SET ciphertext =
+            (SELECT ciphertext FROM ai_model_protected_credentials WHERE connection_id = 41) WHERE connection_id = 42;
+            UPDATE ai_model_connections SET base_url='http://127.0.0.1:2/v1' WHERE id=41;").unwrap();
+        for id in [41, 42] {
+            assert!(load_text_model(&db, Some(id)).err().unwrap().contains("重新配置"));
+        }
+    }
+    std::fs::remove_file(dir.join("ietls4pass.db")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+// 2026-12-20：待迁移和已迁移的凭据都不随 JSON 备份导出。不可解封时不允许当作无密钥请求。
+#[test]
+fn text_model_backup_and_unavailable_credentials() {
+    use super::ai_models::{load_text_model, migrate_credentials};
+    let (app, view) = teacher_workspace();
+    let db = app.state::<Database>();
+    db.lock().unwrap().execute_batch(r#"
+        INSERT INTO ai_model_connections (id,name,base_url,model,active,models_json)
+        VALUES (51, 'S5 fixture', 'http://127.0.0.1:1/v1', 'first', 1, '["first"]');
+        INSERT INTO ai_model_credentials VALUES (51,'fake-backup-secret');
+    "#).unwrap();
+    let check_backup = || {
+        let portable = invoke(&view, "export_workspace", json!({})).unwrap().to_string();
+        assert!(portable.contains("S5 fixture"));
+        for forbidden in ["fake-backup-secret", "apiKey", "api_key", "ciphertext", "credentials"] {
+            assert!(!portable.contains(forbidden));
+        }
+    };
+    check_backup();
+    assert!(load_text_model(&db, None).err().unwrap().contains("重新配置"));
+    let result = migrate_credentials(&mut db.lock().unwrap());
+    if cfg!(windows) {
+        result.unwrap();
+        assert!(load_text_model(&db, None).unwrap().api_key.as_deref() == Some("fake-backup-secret"));
+        check_backup();
+        db.lock().unwrap().execute("UPDATE ai_model_protected_credentials SET version=99", []).unwrap();
+        assert!(load_text_model(&db, None).err().unwrap().contains("重新配置"));
+    } else {
+        assert!(result.is_err());
+        assert!(db.lock().unwrap().query_row("SELECT api_key = 'fake-backup-secret' FROM ai_model_credentials",
+            [], |r| r.get::<_, bool>(0)).unwrap());
+    }
+}
+
+// 2026-12-19：只向指定回环端口发送合成消息，检查实际发出的所有 Authorization 头。
+#[cfg(windows)]
+fn check_model_request(db: &Database, id: i64, service: &std::net::TcpListener, expected: Option<&str>) {
+    use std::{io::{BufRead, BufReader, Read, Write}, time::Duration};
+    let profile = super::ai_models::load_text_model(db, Some(id)).unwrap();
+    assert_eq!(profile.base_url, format!("http://{}/v1", service.local_addr().unwrap()));
+    let listener = service.try_clone().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(&mut stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("POST /v1/chat/completions "));
+        let mut auth = Vec::new();
+        let mut length = 0;
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line.trim().is_empty() { break; }
+            let (name, value) = line.split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("authorization") { auth.push(value.trim().to_owned()); }
+            if name.eq_ignore_ascii_case("content-length") { length = value.trim().parse().unwrap(); }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let reply = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        auth
+    });
+    let messages = [crate::llm::TextMessage { role: crate::llm::TextRole::User, content: "fixture".into() }];
+    let reply = tauri::async_runtime::block_on(crate::llm::generate_text(&profile, &messages)).unwrap();
+    assert_eq!(reply.content, "ok");
+    assert_eq!(server.join().unwrap(), expected.into_iter().collect::<Vec<_>>());
+}
+
+// 2026-12-19：修改目标时拒绝沿用密钥，验证事务失败、模型选择及重开隔离数据库。
+// 2026-12-20：含密钥的回环服务测试依赖真实用户级 DPAPI。
+#[cfg(windows)]
+#[test]
+fn ai_model_change_requires_new_credentials_or_explicit_keyless() {
+    use super::ai_models;
+    use std::net::TcpListener;
+    let a = TcpListener::bind("127.0.0.1:0").unwrap();
+    let b = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url_a = format!("http://{}/v1", a.local_addr().unwrap());
+    let url_b = format!("http://{}/v1", b.local_addr().unwrap());
+    let dir = std::env::temp_dir().join(format!("model-test-{}", uuid::Uuid::new_v4()));
+    let open = || {
+        let app = mock_builder().manage(Database::open(&dir).unwrap())
+            .invoke_handler(tauri::generate_handler![ai_models::save_ai_model, ai_models::list_ai_models,
+                ai_models::delete_ai_model,
+                ai_models::select_ai_model, ai_models::set_ai_model_variant])
+            .build(mock_context(noop_assets())).unwrap();
+        let webview = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        (app, webview)
+    };
+    let draft = json!({"name":"A","baseUrl":url_a,"apiKey":"fake-a","model":"first","models":["first","second"],
+        "generationParameters":{"temperature":0.3,"task1_image_models":["second"]},"timeoutSeconds":5});
+    {
+        let (app, view) = open();
+        let db = app.state::<Database>();
+        let save = |value: &Value| invoke(&view, "save_ai_model", json!({"draft":value}));
+        let list = || invoke(&view, "list_ai_models", json!({})).unwrap();
+        save(&draft).unwrap();
+        let mut edit = draft.clone();
+        edit["id"] = json!(1);
+        edit["name"] = json!("updated");
+        edit["apiKey"] = json!("");
+        edit["baseUrl"] = json!(format!(" {url_a} "));
+        save(&edit).unwrap();
+        let before = list();
+        assert_eq!(before[0]["name"], "updated");
+        assert!(before[0].get("apiKey").is_none());
+        check_model_request(&db, 1, &a, Some("Bearer fake-a"));
+        for target in [format!("{url_a}/other"), url_b.clone()] {
+            edit["baseUrl"] = json!(target);
+            assert!(save(&edit).unwrap_err().as_str().unwrap().contains("API Key"));
+        }
+        edit["apiKey"] = json!("   ");
+        assert!(save(&edit).is_err());
+        edit["apiKey"] = json!("fake-b");
+        edit["noApiKey"] = json!(true);
+        assert!(save(&edit).is_err());
+        edit["noApiKey"] = json!(false);
+        // 2026-12-19：模拟连接已更新、密钥写入失败，旧地址和旧密钥必须一起恢复。
+        // db.lock().unwrap().execute_batch("CREATE TEMP TRIGGER fail_credential BEFORE UPDATE ON ai_model_credentials
+        db.lock().unwrap().execute_batch("CREATE TEMP TRIGGER fail_credential BEFORE UPDATE ON ai_model_protected_credentials
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+        assert!(save(&edit).is_err());
+        db.lock().unwrap().execute_batch("DROP TRIGGER fail_credential").unwrap();
+        assert_eq!(list(), before);
+        check_model_request(&db, 1, &a, Some("Bearer fake-a"));
+        save(&edit).unwrap();
+        check_model_request(&db, 1, &b, Some("Bearer fake-b"));
+        invoke(&view, "set_ai_model_variant", json!({"id":1,"model":"second"})).unwrap();
+
+        // 2026-12-19：另一条 A 连接改为无密钥的 B，不能影响第一条连接。
+        save(&draft).unwrap();
+        edit["id"] = json!(2);
+        edit["apiKey"] = json!("");
+        edit["noApiKey"] = json!(true);
+        // 2026-12-19：模拟已解绑、地址更新失败，旧连接仍须带原凭据。
+        db.lock().unwrap().execute_batch("CREATE TEMP TRIGGER fail_address BEFORE UPDATE ON ai_model_connections
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+        assert!(save(&edit).is_err());
+        db.lock().unwrap().execute_batch("DROP TRIGGER fail_address").unwrap();
+        check_model_request(&db, 2, &a, Some("Bearer fake-a"));
+        save(&edit).unwrap();
+        invoke(&view, "select_ai_model", json!({"id":2})).unwrap();
+        check_model_request(&db, 2, &b, None);
+        // 2026-12-19：模拟窗口会持有应用状态，显式关闭磁盘连接后再模拟重启。
+        *db.lock().unwrap() = Connection::open_in_memory().unwrap();
+    }
+    {
+        let (app, view) = open();
+        let db = app.state::<Database>();
+        let list = invoke(&view, "list_ai_models", json!({})).unwrap();
+        assert_eq!(list[0]["id"], 2);
+        assert_eq!(list[0]["active"], true);
+        assert_eq!(list[0]["hasApiKey"], false);
+        assert_eq!(list[1]["hasApiKey"], true);
+        assert_eq!(list[1]["model"], "second");
+        assert_eq!(list[1]["models"], draft["models"]);
+        assert_eq!(list[1]["generationParameters"], draft["generationParameters"]);
+        assert_eq!(list[1]["timeoutSeconds"], 5);
+        check_model_request(&db, 1, &b, Some("Bearer fake-b"));
+        check_model_request(&db, 2, &b, None);
+        // 2026-12-20：重启后删除连接，密文不能留在数据库或影响无密钥连接。
+        invoke(&view, "delete_ai_model", json!({"id":1})).unwrap();
+        assert_eq!(db.lock().unwrap().query_row("SELECT count(*) FROM ai_model_protected_credentials",
+            [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(ai_models::load_text_model(&db, None).unwrap().connection_id, 2);
+        // 2026-12-19：释放 Windows 文件句柄后再移除本次创建的测试库。
+        *db.lock().unwrap() = Connection::open_in_memory().unwrap();
+    }
+    std::fs::remove_file(dir.join("ietls4pass.db")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 fn seed() -> Value {
     json!({"id": "attempt-1", "bankId": "bank", "examId": "passage",
         "startedAt": "2026-11-28T00:00:00Z", "updatedAt": "2099-01-01T00:00:00Z", "answers": {}, "elapsedMs": 0})
@@ -93,11 +601,202 @@ fn save(webview: &WebviewWindow<MockRuntime>, writer: &str, revision: u32, draft
 }
 
 fn put(webview: &WebviewWindow<MockRuntime>, collection: &str, id: &str, value: Value) -> Result<Value, Value> {
-    invoke(webview, "put_document", json!({"document": {"collection": collection, "id": id, "value": value}}))
+    // invoke(webview, "put_document", json!({"document": {"collection": collection, "id": id, "value": value}}))
+    // 2026-12-19：报告提交必须带工作区代次。
+    let generation = invoke(webview, "workspace_generation", json!({})).unwrap();
+    invoke(webview, "put_document", json!({"generation": generation, "document": doc(collection,id,value)}))
+}
+
+// 2026-12-20：逐条通过模拟 IPC 验证操作策略、兼容事件、分类白名单和本地日志偏好。
+#[test]
+fn diagnostics_only_store_known_operations_and_error_codes() {
+    let (_app, w) = workspace();
+    let policy: Value = serde_json::from_str(include_str!("../../../shared/contracts/ipc/diagnostics.json")).unwrap();
+    let record = |args| invoke(&w, "record_diagnostic", args);
+    let report = || invoke(&w, "diagnostic_report", json!({})).unwrap()["events"].clone();
+    let configure = |enabled: bool, detailed: bool| invoke(&w, "configure_diagnostics", json!({ "enabled":enabled,"detailed":detailed })).unwrap();
+    let mut count = 0;
+    for op in policy["commands"].as_array().unwrap().iter().chain(policy["events"].as_array().unwrap()) {
+        assert_eq!(record(json!({"operation":op,"result":"error","errorCode":"storage"})).unwrap(), true);
+        count += 1;
+    }
+    for op in policy["ignored"].as_array().unwrap() {
+        assert_eq!(record(json!({"operation":op,"result":"error"})).unwrap(), false);
+    }
+    let sensitive = r"C:\fixture\private.wav key-fake 正文";
+    for args in [
+        json!({"operation":sensitive,"result":"error"}),
+        json!({"operation":"put_document#conflict","result":"error"}),
+        json!({"operation":"put_document","result":sensitive}),
+        json!({"operation":"put_document","result":"error","errorCode":sensitive}),
+        json!({"operation":"put_document","result":"ok","errorCode":"storage"}),
+    ] {
+        assert!(record(args).is_err());
+    }
+    let events = report();
+    assert_eq!(events.as_array().unwrap().len(), count);
+    assert!(events.as_array().unwrap().iter().all(|e| e["errorCode"] == "storage"));
+    assert_eq!(record(json!({"operation":"save_record","result":"error","message":sensitive})).unwrap(), true);
+    assert_eq!(report()[0]["errorCode"], "unknown");
+    for code in policy["errorCodes"].as_array().unwrap() {
+        record(json!({"operation":"commit_writing_submission","result":"error","errorCode":code,"args":sensitive})).unwrap();
+        let latest = &report()[0];
+        assert_eq!(latest["operation"], "commit_writing_submission");
+        assert_eq!(&latest["errorCode"], code);
+    }
+    assert!(!report().to_string().contains("private.wav"));
+    let success = json!({"operation":"list_documents","result":"ok"});
+    assert_eq!(record(success.clone()).unwrap(), false);
+    configure(true, true);
+    assert_eq!(record(success).unwrap(), true);
+    assert!(report()[0].get("errorCode").is_none());
+    configure(false, false);
+    assert_eq!(record(json!({"operation":"put_document","result":"error"})).unwrap(), false);
+    invoke(&w, "clear_diagnostics", json!({})).unwrap();
+    assert_eq!(report(), json!([]));
+}
+
+// 2026-12-20：旧归档和受保护的资料经备份进入，不能经通用写删或已退役的批删入口改变。
+#[test]
+fn protected_collections_roundtrip_but_reject_generic_mutations() {
+    // 2026-12-20：听力目录列表会读取 resource_directories，使用带该表的完整内存夹具。
+    let (_app, w) = teacher_workspace();
+    let essay = json!({"id":"a","bankId":"main","task":"1","questionId":"q","title":"Essay",
+        "answer":"Original","submittedAt":"t"});
+    let feedback = json!({"id":"a","submissionId":"a","task":"1","questionId":"q","title":"Essay",
+        "submittedAt":"t","createdAt":"t2","model":"mock","content":"Feedback"});
+    let history = json!({"id":"old","task":"1","mode":"overall","createdAt":"t","model":"mock",
+        "reportMarkdown":"legacy","skillName":"original","skillVersion":"1","category":"all",
+        "practiceIds":["a"],"analysisIds":["a"],"practiceCount":1});
+    let backup = json!({"format":"ietls4pass-backup-v1","records":[result("r","reading")],"documents":[
+        doc("drafts",DRAFT_ID,seed()), doc("writing-submissions","a",essay), doc("writing-analyses","a",feedback),
+        doc("writing-diagnoses","old",history), doc("listening-scene-analyses","old",json!({"content":"legacy"})),
+        doc("pronunciation-attempts","p",json!({"id":"p","exerciseId":"e","createdAt":"t","audioId":"clip"})),
+        doc("pronunciation-audio","clip",json!({"wav":"UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=="})),
+        doc("review-plans","review",json!({"recordId":"r"})),
+        doc("annotations","r",json!({"notes":"keep"}))
+    ]});
+    assert_eq!(restore(&w, &backup, "merge")["addedDocuments"], 9);
+    let before = invoke(&w,"export_workspace",json!({})).unwrap();
+    assert_eq!(before["documents"].as_array().unwrap().len(), 9);
+    for d in backup["documents"].as_array().unwrap() {
+        let category = d["collection"].as_str().unwrap();
+        let id = d["id"].as_str().unwrap();
+        assert_eq!(&documents(&w,category)[0], d);
+        if category != "annotations" {
+            assert!(put(&w,category,id,d["value"].clone()).is_err(), "{category}");
+        }
+        assert!(invoke(&w,"delete_document",json!({"category":category,"id":id})).is_err(), "{category}");
+    }
+    for category in ["listening-drafts","speaking-sessions","speaking-audio","teacher-reports","unknown"] {
+        assert!(put(&w,category,"key",json!({})).is_err());
+    }
+    for category in ["listening-drafts","reading-analyses","study-summaries","vocabulary","settings","achievements",
+        "reading-words","writing-highlights","listening-highlights","typing-captures","typing-sessions",
+        "typing-dismissals","answer-word-attempts","teacher-reports","unknown"] {
+        assert!(invoke(&w,"delete_document",json!({"category":category,"id":"key"})).is_err(), "{category}");
+    }
+    assert!(put(&w,"settings","restore-bank:folder-1",json!({})).is_err());
+    assert!(put(&w,"vocabulary-edits","k",json!({"kind":"remove"})).is_err());
+    assert!(invoke(&w,"delete_records",json!({"ids":["r"],"writingSubmissionIds":["a"]})).is_err());
+    assert_eq!(invoke(&w,"export_workspace",json!({})).unwrap(),before);
+    let applied = restore(&w, &before, "replace");
+    let saved = invoke(&w,"read_workspace_backup",json!({"id":applied["rollbackId"]})).unwrap();
+    assert_eq!(saved["documents"], before["documents"]);
+    assert_eq!(invoke(&w,"export_workspace",json!({})).unwrap()["documents"],before["documents"]);
+    for (category, value) in [
+        ("banks",json!({"title":"fixture","assets":{}})), ("listening",json!({"title":"fixture"})),
+        ("vocabulary-edits",json!({"kind":"replace","word":{"w":"word"}})),
+        ("writing-drafts",json!({"id":"key","bankId":"main","task":"2","questionId":"q","file":"q.json",
+            "title":"Example","answer":"draft","updatedAt":"t","elapsedMs":1})),
+    ] {
+        put(&w,category,"key",value).unwrap();
+        invoke(&w,"delete_document",json!({"category":category,"id":"key"})).unwrap();
+        assert_eq!(documents(&w,category),json!([]));
+    }
+}
+
+// 2026-12-19：旧请求与当前报告即使有相同标识和时间也不能越过覆盖或重置。
+#[test]
+fn workspace_generation_protects_reports_and_learning_state() {
+    let (app, webview) = teacher_workspace();
+    let db = app.state::<Database>();
+    let generation = || invoke(&webview, "workspace_generation", json!({})).unwrap();
+    let start = generation();
+    let report = json!({"view":"task2","createdAt":"t1","content":"成功","count":1,"sources":["essay"]});
+    put(&webview,"study-summaries","task2",report.clone()).unwrap();
+    let late = json!({"view":"task2","createdAt":"t2","content":"迟到","count":1,"sources":["essay"]});
+    let submit = |token: Value, expected: &str| invoke(&webview,"put_document",json!({
+        "document":doc("study-summaries","task2",late.clone()),"generation":token,"expectedCreatedAt":expected
+    }));
+    assert!(submit(start.clone(), "older").is_err());
+    let snapshot = invoke(&webview,"export_workspace",json!({})).unwrap();
+    assert!(!snapshot.to_string().contains(start.as_str().unwrap()));
+    restore(&webview,&snapshot,"merge");
+    assert_eq!(start,generation());
+    let switched = restore(&webview,&snapshot,"replace")["generation"].clone();
+    assert_ne!(start,switched);
+    assert_eq!(generation(),switched);
+    assert!(submit(start.clone(),"t1").is_err());
+    assert!(invoke(&webview,"put_document",json!({"generation":start,
+        "document": doc("settings","listening-vocabulary-state-v1",json!({}))})).is_err());
+    assert_eq!(documents(&webview,"study-summaries")[0]["value"],report);
+    submit(switched.clone(),"t1").unwrap();
+    let reset = super::reset_data(&db).unwrap();
+    assert_ne!(switched,reset);
+    assert!(submit(switched,"t2").is_err());
+    assert_eq!(documents(&webview,"study-summaries"),json!([]));
+}
+
+// 2026-12-19：模拟第二个实例和事务回滚，代次只在事务成功时切换。
+#[test]
+fn generation_is_shared_between_instances_only_after_commit() {
+    let root = std::env::temp_dir().join(format!("s2-{}",uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    {
+        let a = Database::open_with_teacher(&root,false).unwrap();
+        let b = Database::open_with_teacher(&root,false).unwrap();
+        let old = super::generation_of(&*a.lock().unwrap()).unwrap();
+        let mut conn = b.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        super::advance_generation(&tx).unwrap();
+        tx.rollback().unwrap();
+        super::require_generation(&*a.lock().unwrap(),&old).unwrap();
+        let tx = conn.transaction().unwrap();
+        let new = super::advance_generation(&tx).unwrap();
+        tx.commit().unwrap();
+        assert!(super::require_generation(&*a.lock().unwrap(),&old).is_err());
+        super::require_generation(&*a.lock().unwrap(),&new).unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn documents(webview: &WebviewWindow<MockRuntime>, category: &str) -> Value {
     invoke(webview, "list_documents", json!({"category": category})).unwrap()
+}
+
+// 2026-12-19：旧成绩可读，缺失或不匹配的题面不得写入新报告或覆盖成功报告。
+#[test]
+fn reading_reports_require_the_submitted_source() {
+    let (app, webview) = workspace();
+    let db = app.state::<Database>();
+    let mut record = json!({"id":"r","kind":"reading","examId":"p","bankId":"main",
+        "title":"test","submittedAt":"t","details":[{}]});
+    let report = json!({"recordId":"r","createdAt":"t1","content":"OK","readingSourceHash":"v1"});
+    super::add_record(&*db.lock().unwrap(), &record).unwrap();
+    assert!(put(&webview, "reading-analyses", "r", report.clone()).is_err());
+    record["id"] = json!("r2");
+    record["readingSourceHash"] = json!("v1");
+    super::add_record(&*db.lock().unwrap(), &record).unwrap();
+    let mut valid = report;
+    valid["recordId"] = json!("r2");
+    put(&webview, "reading-analyses", "r2", valid.clone()).unwrap();
+    let mut changed = valid.clone();
+    changed["readingSourceHash"] = json!("v2");
+    let generation = invoke(&webview, "workspace_generation", json!({})).unwrap();
+    assert!(invoke(&webview, "put_document", json!({"generation":generation,"expectedCreatedAt":"t1",
+        "document":doc("reading-analyses","r2",changed)})).is_err());
+    assert_eq!(documents(&webview, "reading-analyses")[0]["value"], valid);
 }
 
 #[test]
@@ -264,7 +963,10 @@ fn writing_commit_only_removes_the_matching_draft_once() {
         "file":"Task 2/1.json","answer":"Answer","updatedAt":"2026-12-10T00:00:00Z","elapsedMs":0});
     put(&webview, "writing-drafts", "first", draft("first", "bank-a")).unwrap();
     put(&webview, "writing-drafts", "second", draft("second", "bank-b")).unwrap();
-    let submit = json!({"submission":{"id":"submission-a","bankId":"bank-a","task":"2","questionId":"same",
+    // let submit = json!({"submission":{"id":"submission-a","bankId":"bank-a","task":"2","questionId":"same",
+    // 2026-12-20：提交测试带上真实工作区代次。
+    let submit = json!({"generation":invoke(&webview,"workspace_generation",json!({})).unwrap(),
+        "submission":{"id":"submission-a","bankId":"bank-a","task":"2","questionId":"same",
         "title":"Question","answer":"Answer","submittedAt":"2026-12-10T00:01:00Z"},"draftIds":["first","second"]});
     invoke(&webview, "commit_writing_submission", submit.clone()).unwrap();
     assert_eq!(documents(&webview, "writing-drafts")[0]["id"], "second");
@@ -295,9 +997,18 @@ fn mixed_backup_retains_current_records_drafts_and_replay_only() {
         doc("settings", archive_id, json!([marked_draft, {"id": "old-child"}, {"id": "ordinary"}])),
         doc("interrupted", "old-parent", json!({})),
     ]});
-    let applied = restore(&webview, &backup, "merge");
-    assert_eq!(applied["addedRecords"], 2);
-    assert_eq!(applied["addedDocuments"], 3);
+    // let applied = restore(&webview, &backup, "merge");
+    // 2026-12-20：核对混合旧档分项计数和实际结果。
+    let plan = check_merge(&webview, &backup);
+    assert_eq!(plan["records"]["original"], 4);
+    assert_eq!(plan["records"]["reasons"], json!({"suite":1, "suiteChild":1}));
+    assert_eq!(plan["documents"]["original"], 9);
+    assert_eq!(plan["documents"]["reasons"], json!({"retiredLink":3,"retiredDraft":2,"retiredCollection":1}));
+    // assert_eq!(applied["addedRecords"], 2);
+    // assert_eq!(applied["addedDocuments"], 3);
+    // 2026-12-20：复用已核对实际增量的预览结果。
+    assert_eq!(plan["records"]["planned"], 2);
+    assert_eq!(plan["documents"]["planned"], 3);
     assert_eq!(documents(&webview, "annotations"), json!([doc("annotations", "reading", json!({"notes":"keep"}))]));
     assert_eq!(documents(&webview, "review-plans"), json!([]));
     assert_eq!(documents(&webview, "settings"), json!([doc("settings", archive_id, json!([{"id":"ordinary"}]))]));
@@ -333,7 +1044,12 @@ fn old_database_rows_and_direct_writes_cannot_reappear_in_history() {
     assert!(invoke(&webview, "save_record", json!({"record":nested})).is_err());
     assert!(put(&webview, "settings", "legacy-import:recovery.drafts", json!([nested])).is_err());
     let only_old = json!({"format": "ietls4pass-backup-v1", "records": [parent, child], "documents": []});
-    assert!(invoke(&webview, "preview_workspace_restore", json!({"backup":only_old,"mode":"replace"})).is_err());
+    // assert!(invoke(&webview, "preview_workspace_restore", json!({"backup":only_old,"mode":"replace"})).is_err());
+    // 2026-12-20：全退役输入仍可核对原因，但不得执行覆盖。
+    let preview = invoke(&webview, "preview_workspace_restore", json!({"backup":only_old,"mode":"replace"})).unwrap();
+    assert_eq!(preview["canApply"], false);
+    assert_eq!(preview["records"]["skipped"], 2);
+    assert!(invoke(&webview, "apply_workspace_restore", json!({"backup":only_old,"mode":"replace","token":preview["token"]})).is_err());
 }
 
 #[test]
@@ -401,11 +1117,20 @@ fn writing_drafts_and_analyses_are_validated_before_storage() {
     });
     put(&webview, "writing-drafts", "2:6860", draft.clone()).unwrap();
     assert_eq!(documents(&webview, "writing-drafts")[0]["value"], draft);
+    // 2026-12-20：批改写入测试使用真实原作文和请求版本，验证无关联报告不能发布。
+    let generation = invoke(&webview,"workspace_generation",json!({})).unwrap();
+    let source = json!({"id":"sub-1","bankId":"bank","task":"2","questionId":"6860",
+        "title":"剑雅10 Test 4","answer":"Answer","submittedAt":"t"});
+    invoke(&webview,"commit_writing_submission",json!({"submission":source,"draftIds":[],"generation":generation})).unwrap();
+    let mut version = source;
+    version["kind"] = json!("task2");
+    let token = invoke(&webview,"begin_report",json!({"generation":generation,"version":version})).unwrap();
     let mut missing = draft.clone();
     missing.as_object_mut().unwrap().remove("bankId");
     assert!(put(&webview, "writing-drafts", "2:6860", missing).is_err());
 
     let analysis = json!({
+        "requestId":token, "submittedAt":"t",
         "id": "sub-1", "submissionId": "sub-1", "task": "2", "questionId": "6860",
         "title": "剑雅10 Test 4", "createdAt": "2026-12-01T00:00:00Z", "model": "mock",
         "content": "## 估分\n\nA sample feedback.",
@@ -415,6 +1140,178 @@ fn writing_drafts_and_analyses_are_validated_before_storage() {
     let mut empty = analysis;
     empty["content"] = json!("");
     assert!(put(&webview, "writing-analyses", "sub-1", empty).is_err());
+}
+
+// 2026-12-20：同一提交并发重批按发起顺序仲裁，失败与迟到响应不能覆盖报告。
+#[test]
+fn task2_report_order_failure_history_and_resubmission() {
+    let (_app, w) = workspace();
+    let generation = invoke(&w,"workspace_generation",json!({})).unwrap();
+    let source = json!({"id":"a","bankId":"bank","task":"2","questionId":"q","kind":"task2",
+        "title":"Example","answer":"First essay","submittedAt":"t1"});
+    let submit = |s: &Value| invoke(&w,"commit_writing_submission",json!({"generation":generation,"submission":s,"draftIds":[]}));
+    submit(&source).unwrap();
+    let begin = |v: &Value| invoke(&w,"begin_report",json!({"generation":generation,"version":v}));
+    let mut version = source.clone();
+    version["answer"] = json!("wrong");
+    assert!(begin(&version).is_err());
+    version = source.clone();
+    let save = |token: &Value, expected: &str, at: &str| {
+        let report = json!({"id":"a","submissionId":"a","task":"2","questionId":"q","submittedAt":"t1",
+            "title":"Example","content":at,"createdAt":at,"model":"mock","requestId":token});
+        invoke(&w,"put_document",json!({"generation":generation,"expectedCreatedAt":(!expected.is_empty()).then_some(expected),
+            "document":doc("writing-analyses","a",report)}))
+    };
+    let old = begin(&version).unwrap();
+    let new = begin(&version).unwrap();
+    assert!(save(&old,"","early").is_err());
+    save(&new,"","ok").unwrap();
+    assert!(save(&old,"","late").is_err());
+    assert!(begin(&source).is_err());
+    version["expectedCreatedAt"] = json!("ok");
+    version["expectedRequestId"] = new;
+    let failed = begin(&version).unwrap();
+    invoke(&w,"save_writing_failure",json!({"generation":generation,"id":"a",
+        "failure":{"requestId":failed,"finishReason":"length","content":"partial"}})).unwrap();
+    assert!(save(&failed,"ok","truncated").is_err());
+    assert_eq!(documents(&w,"writing-submissions")[0]["value"]["gradingFailures"][0]["content"],"partial");
+    version["automatic"] = json!(true);
+    assert!(begin(&version).is_err());
+    version["automatic"] = json!(false);
+    let retry = begin(&version).unwrap();
+    save(&retry,"ok","new").unwrap();
+    let report = &documents(&w,"writing-analyses")[0]["value"];
+    assert_eq!(report["content"],"new");
+    assert_eq!(report["previousVersions"][0]["content"],"ok");
+    version["expectedCreatedAt"] = json!("new");
+    version["expectedRequestId"] = retry;
+    let pending = begin(&version).unwrap();
+    let mut next = source.clone();
+    next["id"] = json!("b");
+    next["submittedAt"] = json!("t2");
+    next["answer"] = json!("second");
+    assert!(submit(&next).is_err());
+    next["previousId"] = json!("a");
+    submit(&next).unwrap();
+    assert!(begin(&version).is_err());
+    assert!(save(&pending,"new","stale").is_err());
+    assert_eq!(documents(&w,"writing-analyses")[0]["value"]["content"],"new");
+}
+
+// 2026-12-20：即使消息总数相同，也不能将旧修订的分析当作当前结果。
+#[test]
+fn speaking_report_requires_current_request_and_revision() {
+    let (_app, w) = workspace();
+    let generation = invoke(&w,"workspace_generation",json!({})).unwrap();
+    let mut s = json!({"id":"s","topicId":"topic","revision":0,"title":"Topic","part":1,"mode":"practice",
+        "startedAt":"t","updatedAt":"t","elapsedMs":0,"phaseStartedMs":0,"phase":"questions",
+        "messages":[{"role":"user","content":"answer","at":"t","elapsedMs":0,"phase":"questions"}]});
+    let persist = |s: &Value, revision: Option<u32>| invoke(&w,"save_speaking_session",
+        json!({"session":s,"generation":generation,"expectedRevision":revision})).unwrap();
+    s = persist(&s,None);
+    let mut version = json!({"kind":"speaking","id":"s","sessionRevision":1,"topicId":"topic"});
+    let begin = |v: &Value| invoke(&w,"begin_report",json!({"generation":generation,"version":v}));
+    let first = begin(&version).unwrap();
+    let last = begin(&version).unwrap();
+    let mut report = json!({"id":"s","sessionId":"s","sessionRevision":1,"topicId":"topic","title":"Topic",
+        "part":1,"mode":"practice","startedAt":"t","createdAt":"now","model":"mock","rounds":1,"messages":1,
+        "content":"feedback","requestId":first});
+    assert!(put(&w,"speaking-analyses","s",report.clone()).is_err());
+    report["requestId"] = last.clone();
+    put(&w,"speaking-analyses","s",report.clone()).unwrap();
+    version["expectedCreatedAt"] = json!("now");
+    version["expectedRequestId"] = last;
+    report["requestId"] = begin(&version).unwrap();
+    assert!(super::speaking::analysis_current(&s,&report));
+    // 2026-12-20：仅暂停计时仍可回看原报告，修改同一条消息时必须过期。
+    s["elapsedMs"] = json!(1000);
+    s = persist(&s,Some(1));
+    assert!(super::speaking::analysis_current(&s,&report));
+    s["messages"][0]["content"] = json!("different text");
+    s = persist(&s,Some(2));
+    assert!(!super::speaking::analysis_current(&s,&report));
+    assert!(begin(&version).is_err());
+    assert!(invoke(&w,"put_document",json!({"generation":generation,"expectedCreatedAt":"now",
+        "document":doc("speaking-analyses","s",report)})).is_err());
+    assert_eq!(documents(&w,"speaking-analyses")[0]["value"]["requestId"],version["expectedRequestId"]);
+}
+
+// 2026-12-19：固定旧场景与写作分组报告的备份往返，避免误计为当前五视图汇总。
+#[test]
+fn legacy_diagnoses_round_trip_without_creating_study_summaries() {
+    let (_app, webview) = workspace();
+    let time = "2026-12-01T00:00:00Z";
+    let scene = doc("listening-scene-analyses", "求职", json!({"content": "听力样例", "generatedAt": time}));
+    let writing = doc("writing-diagnoses", "1:overall:", json!({
+        "id": "1:overall:", "task": "1", "mode": "overall", "category": "",
+        "practiceIds": ["p"], "analysisIds": ["a"], "practiceCount": 1,
+        "reportMarkdown": "写作样例", "skillName": "写作Task1-整体汇总分析.md",
+        "skillVersion": "fixture", "model": "mock", "createdAt": time
+    }));
+    let old = json!({"format": "ietls4pass-backup-v1", "records": [], "documents": [scene, writing]});
+    assert_eq!(restore(&webview, &old, "merge")["addedDocuments"], 2);
+    let exported = invoke(&webview, "export_workspace", json!({})).unwrap();
+    assert_eq!(exported["documents"], old["documents"]);
+    restore(&webview, &exported, "replace");
+    assert_eq!(documents(&webview, "listening-scene-analyses"), json!([scene]));
+    assert_eq!(documents(&webview, "writing-diagnoses"), json!([writing]));
+    assert_eq!(documents(&webview, "study-summaries"), json!([]));
+}
+
+// 2026-12-20：合成混合备份，核对实际数据库，避免普通导出隐藏未被引用的副本。
+#[test]
+fn teacher_merge_only_materializes_accepted_copies() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use crate::ai_teacher::evidence_hash;
+    let (app, w) = teacher_workspace();
+    let blob = |text: &str| json!({"contentHash":evidence_hash(text.as_bytes()), "data":STANDARD.encode(text),
+        "byteLength":text.len(), "createdAtMs":1});
+    let bundle = |id: &str, unique: &str| {
+        let digest = evidence_hash(id.as_bytes());
+        let items: Vec<_> = ["shared", unique].into_iter().map(|text| {
+            let hash = evidence_hash(text.as_bytes());
+            json!({"snapshotId":id,"evidenceId":text,"kind":"answer_key","storage":"copy",
+                "contentHash":hash,"blobHash":hash,"locatorJson":"{}","policy":"local_only"})
+        }).collect();
+        json!({"attempt":{"attemptId":id,"subject":"reading","nativeStore":"practice_records",
+            "nativeId":id,"nativeDigest":digest,"adapterVersion":"adapter-v1","completedAtMs":1,
+            "completionBasis":"submitted_at","summaryJson":"{}","indexedAtMs":1,"nextAnalysisVersion":1},
+            "snapshots":[{"snapshotId":id,"attemptId":id,"manifestHash":digest,"nativeDigest":digest,
+                "quality":"at_attempt","manifestJson":"{}","createdAtMs":1}],"items":items})
+    };
+    let db = app.state::<Database>();
+    let copies = || {
+        let conn = db.lock().unwrap();
+        let mut query = conn.prepare("SELECT content_hash,data FROM learning_evidence_blobs ORDER BY data").unwrap();
+        query.query_map([], |row| {
+            let data: Vec<u8> = row.get(1)?;
+            assert_eq!(row.get::<_,String>(0)?, evidence_hash(&data));
+            Ok(String::from_utf8(data).unwrap())
+        }).unwrap().collect::<Result<Vec<_>,_>>().unwrap()
+    };
+    let mut local = result("skip","reading");
+    local["points"] = json!(0);
+    invoke(&w,"save_record",json!({"record":local})).unwrap();
+    let mixed = json!({"format":"ietls4pass-backup-v1","documents":[],
+        "records":[result("skip","reading"),result("r1","reading")],
+        "teacher":{"attempts":[bundle("skip","skip-only"),bundle("r1","first")],
+            "blobs":[blob("skip-only"),blob("first"),blob("shared")]}});
+    assert_eq!(check_merge(&w,&mixed)["teachers"]["planned"],1);
+    assert_eq!(copies(), ["first","shared"]);
+    let next = json!({"format":"ietls4pass-backup-v1","documents":[],"records":[result("r2","reading")],
+        "teacher":{"attempts":[bundle("r2","second")],"blobs":[blob("shared"),blob("second"),blob("unused")]}});
+    let mut invalid = next.clone();
+    invalid["teacher"]["attempts"][0]["items"][1]["evidenceId"] = json!("shared");
+    let plan = invoke(&w,"preview_workspace_restore",json!({"backup":invalid,"mode":"merge"})).unwrap();
+    assert!(invoke(&w,"apply_workspace_restore",json!({"backup":invalid,"mode":"merge","token":plan["token"]})).is_err());
+    assert_eq!(copies(), ["first","shared"]);
+    assert_eq!(check_merge(&w,&next)["teachers"]["planned"],1);
+    assert_eq!(check_merge(&w,&next)["teachers"]["planned"],0);
+    assert_eq!(copies(), ["first","second","shared"]);
+    db.lock().unwrap().execute("DELETE FROM practice_records WHERE id='r1'",[]).unwrap();
+    assert_eq!(copies(), ["second","shared"]);
+    db.lock().unwrap().execute("DELETE FROM practice_records WHERE id='r2'",[]).unwrap();
+    assert!(copies().is_empty());
 }
 
 // 2026-12-02：教师报告与模型配置随备份迁移，API Key 仍只留本机。
@@ -493,6 +1390,15 @@ fn teacher_reports_and_model_settings_restore_without_credentials() {
              DELETE FROM learning_attempts;",
         ).unwrap();
     }
+    // 2026-12-20：同号不同答卷不补入教师报告和证据，随后的原版仍可正常合并。
+    let mut fork = backup.clone();
+    fork.as_object_mut().unwrap().remove("checksum");
+    fork.as_object_mut().unwrap().remove("checksumVersion");
+    fork["records"][0]["answers"] = json!({"q":"other"});
+    assert_eq!(check_merge(&webview, &fork)["teachers"]["reasons"]["groupConflict"], 1);
+    let database = app.state::<Database>();
+    let blobs: i64 = database.lock().unwrap().query_row("SELECT COUNT(*) FROM learning_evidence_blobs", [], |r| r.get(0)).unwrap();
+    assert_eq!(blobs, 0);
     let preview = invoke(&webview, "preview_workspace_restore",
         json!({"backup": backup, "mode": "merge"})).unwrap();
     assert_eq!(preview["incomingTeacherAttempts"], 1);

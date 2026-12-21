@@ -433,7 +433,9 @@ pub(super) fn write_markdown(dir: &Path, path: &Path, content: &str) -> CommandR
 }
 
 // 2026-12-08：先写完正文，再根据调用场景发布，避免留下空文档。
-fn write_markdown_with(
+// fn write_markdown_with(
+// 2026-12-19：写作题源复用同目录临时写入和失败清理，在发布前单独校验 JSON。
+pub(super) fn write_markdown_with(
     dir: &Path, path: &Path, content: &str,
     publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> CommandResult<()> {

@@ -9,6 +9,35 @@ import { writingChartFiles } from "./writingVisual";
 // export const WRITING_COACH_PROMPT = "writing-coach.md";
 // 2026-12-16：大作文评分与批改请求合并为同一份模板。
 export const WRITING_COACH_PROMPT = "writing-task2.md";
+
+// 2026-12-20：发布前核对 Task 2 的七节正文和拼写附录。缺省终止字段仍须通过内容检查。
+export function checkTask2Reply(content: string, finishReason?: string | null) {
+  const reason = finishReason?.trim().toLowerCase();
+  if (reason && !["stop", "end_turn", "completed", "success"].includes(reason)) {
+    throw new Error(/length|token|limit/.test(reason)
+      ? `批改被截断（${reason}），请调整输出长度后重试。`
+      : `批改异常终止（${reason}），未发布报告。`);
+  }
+  if (!content.trim()) throw new Error("模型未返回批改正文，请重试。");
+  const [body, appendix, extra] = content.split(/<!--\s*writing-spelling-errors\s*-->/iu);
+  // 2026-12-20：以 Markdown 标题为准，兼容整篇粗体标题。正文提到“第 N 节”不计为标题。
+  const headings = /^[ \t]*#{1,6}[ \t]*\**(?:第[ \t]*)?([0-6])(?:[ \t]*节|[.．、:：)）]|[ \t])[^\n]*/gmu;
+  const sections = [...body.matchAll(headings)];
+  if (!sections.length) {
+    sections.push(...body.matchAll(/^[ \t]*\*\*(?:第[ \t]*)?([0-6])(?:[ \t]*节|[.．、:：)）]|[ \t])[^\n]*\*\*[ \t]*\r?$/gmu));
+  }
+  if (sections.length !== 7 || sections.some((match, i) => Number(match[1]) !== i ||
+    !/[\u3400-\u9fff]/u.test(body.slice(match.index! + match[0].length, sections[i + 1]?.index)))) {
+    throw new Error("批改正文不完整，需要包含第 0 至 6 节及各节中文反馈。");
+  }
+  const raw = appendix?.trim() ?? "";
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(raw);
+  try {
+    if (extra !== undefined || !Array.isArray(JSON.parse(fenced?.[1] ?? raw))) throw new Error();
+  } catch {
+    throw new Error("拼写附录缺失或未完整返回，请重新批改。");
+  }
+}
 // const TASK1_SKILL = "IELTS-Writing-Task1-Skill.md";
 // const TASK2_SKILL = "IELTS-Writing-Task2-Skill.md";
 

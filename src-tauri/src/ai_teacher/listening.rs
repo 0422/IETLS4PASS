@@ -360,7 +360,15 @@ fn general_row(connection:&Connection, attempt:&LearningAttempt)->Option<String>
 
 pub fn mark_entries(db:&Database, attempt:&LearningAttempt, native:&Value)->Result<Vec<Value>,String>{
     let connection=db.lock()?;
-    let snapshot=repo::best_snapshot(&connection,attempt)?.filter(|snapshot|snapshot.manifest.quality==Quality::AtAttempt);
+    // let snapshot=repo::best_snapshot(&connection,attempt)?.filter(|snapshot|snapshot.manifest.quality==Quality::AtAttempt);
+    // 2026-12-20：批量读时复用选定的证据快照和连接，避免重复锁定及解析。
+    let snapshot = repo::best_snapshot(&connection, attempt)?;
+    marks_for_snapshot(&connection, attempt, native, snapshot.as_ref())
+}
+
+pub(super) fn marks_for_snapshot(connection: &Connection, attempt: &LearningAttempt, native: &Value,
+    snapshot: Option<&Snapshot>) -> Result<Vec<Value>, String> {
+    let snapshot = snapshot.filter(|snapshot| snapshot.manifest.quality == Quality::AtAttempt);
     let mut entries=BTreeMap::new();
     for (i,prefix) in MARK_PREFIXES.iter().enumerate(){
         let id=format!("{prefix}{}",attempt.origin.id);

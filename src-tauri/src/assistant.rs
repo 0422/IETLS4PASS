@@ -398,6 +398,8 @@ pub struct PageDestination { id: i64, base_url: String, model: String }
 
 #[tauri::command]
 pub async fn send_assistant_message(
+    // 2026-12-19：会话、附页和多轮检索共享用户授权时的工作区。
+    generation: String,
     app: AppHandle, db: State<'_, Database>, notes: State<'_, CourseNotes>,
     // 2026-12-08：每次生成新回复前读取设置页保存的提示词。
     prompt_files: State<'_, PromptDocuments>,
@@ -429,6 +431,7 @@ pub async fn send_assistant_message(
     // 2026-12-13：使用本机日历解释“今天”和“最近一周”等查询。
     let today: String = {
         let connection = db.lock()?;
+        crate::store::require_generation(&connection, &generation)?;
         if let Some(turn) = lookup(&connection, &session_id, &request_id)? {
             // return Ok(turn);
             // 2026-12-13：已保存的请求仍可幂等重试。
@@ -508,7 +511,10 @@ pub async fn send_assistant_message(
     messages.push(TextMessage { role: TextRole::User, content });
     // let completion = llm::generate_text(db.inner(), &messages).await?;
     // 2026-12-10：发送到本轮校验通过的模型连接。
+    // 2026-12-19：资料读取期间也可能发生恢复，发送前与等待后分别复核。
+    crate::store::require_generation(&*db.lock()?, &generation)?;
     let completion = llm::generate_text(&profile, &messages).await?;
+    crate::store::require_generation(&*db.lock()?, &generation)?;
     if completion.finish_reason.as_deref() == Some("length") {
         return Err("助手回复达到长度上限，请缩短请求后重试。".into());
     }
@@ -531,7 +537,9 @@ pub async fn send_assistant_message(
             message.content = format!("{page_text}\n\n上一条同题作答（资料）：\n{prior_text}\n\n{practice_message}用户本轮消息：\n{user_text}");
             // let completion = llm::generate_text(db.inner(), &messages).await?;
             // 2026-12-10：补充历史请求继续使用本轮确认的接收模型。
+            crate::store::require_generation(&*db.lock()?, &generation)?;
             let completion = llm::generate_text(&profile, &messages).await?;
+            crate::store::require_generation(&*db.lock()?, &generation)?;
             if completion.finish_reason.as_deref() == Some("length") {
                 return Err("助手回复达到长度上限，请缩短请求后重试。".into());
             }
@@ -636,6 +644,8 @@ pub async fn send_assistant_message(
 
     let mut connection = db.lock()?;
     let transaction = connection.transaction().map_err(|error| error.to_string())?;
+    // 2026-12-19：在会话与回复的写事务内拒绝过期请求。
+    crate::store::require_generation(&transaction, &generation)?;
     // 2026-12-08：模型返回后再次检查重复请求，避免重试改变已移动会话的文件夹。
     if let Some(turn) = lookup(&transaction, &session_id, &request_id)? {
         // return Ok(turn);

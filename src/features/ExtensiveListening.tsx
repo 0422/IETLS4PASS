@@ -10,7 +10,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 // 2026-12-11：人物卡片随素材目录出现，首页只保留卡片删除操作。
 // import { ArrowLeft, NotebookPen, Trash2, UserRound } from "lucide-react";
 // 2026-12-12：泛听音频沿用听力模块的播放和音量控件样式。
-import { ArrowLeft, NotebookPen, Pause, Play, Trash2, UserRound, Volume2, VolumeX } from "lucide-react";
+// import { ArrowLeft, NotebookPen, Pause, Play, Trash2, UserRound, Volume2, VolumeX } from "lucide-react";
+// 2026-12-20：卡片管理包含隐藏、恢复显示和永久删除，入口使用中性图标。
+import { ArrowLeft, MoreHorizontal, NotebookPen, Pause, Play, UserRound, Volume2, VolumeX } from "lucide-react";
 // import { useEffect, useId, useRef, useState } from "react";
 // 2026-12-11：素材树随素材清单更新，编辑笔记时复用已计算的层级。
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -254,7 +256,10 @@ export function ExtensiveListening() {
     return <PersonMaterials key={name} name={name} loading={people.isLoading} error={people.error}
       files={person?.files ?? []} folders={person?.folders ?? []} />;
   }
-  return <PersonCards catalog={people.data} error={people.error} />;
+  // return <PersonCards catalog={people.data} error={people.error} />;
+  // 2026-12-20：换根或读取失败时不沿用旧目录的列表、确认框和操作反馈。
+  return <PersonCards key={people.data?.directory} catalog={people.isError ? undefined : people.data} error={people.error}
+    refreshing={people.isFetching} refresh={() => void people.refetch()} />;
 }
 
 // 2026-12-11：弹窗人员和目录快照在打开时确定，目录切换后不会误删新目录中的素材。
@@ -264,9 +269,13 @@ export function ExtensiveListening() {
 // );
 // 2026-12-11：目录扫描代替手动添加，弹窗只需保留当前待删除卡片和目录。
 type CardDialog = { person: ExtensiveListeningPerson; directory: string };
-type CardChange = CardDialog & { removeFiles: boolean };
+// type CardChange = CardDialog & { removeFiles: boolean };
+type CardChange = (CardDialog & { removeFiles: boolean }) | { restore: string; directory: string };
 
-function PersonCards({ catalog, error }: { catalog?: ExtensiveListeningCatalog; error: unknown }) {
+// function PersonCards({ catalog, error }: { catalog?: ExtensiveListeningCatalog; error: unknown }) {
+function PersonCards({ catalog, error, refreshing, refresh }: {
+  catalog?: ExtensiveListeningCatalog; error: unknown; refreshing: boolean; refresh: () => void;
+}) {
   const cache = useQueryClient();
   // const [dialog, setDialog] = useState<{ action: CardDialog; directory: string }>();
   // 2026-12-11：对话框状态直接记录待删除对象。
@@ -277,18 +286,28 @@ function PersonCards({ catalog, error }: { catalog?: ExtensiveListeningCatalog; 
     //   ? trackWorkspaceWrite(desktop.addExtensiveListeningPerson(request.name, request.directory)).then(() => null)
     //   : trackWorkspaceWrite(desktop.removeExtensiveListeningPerson(request.name, request.directory, request.removeFiles)),
     // 2026-12-11：卡片管理仅提交用户在删除弹窗做出的选择。
-    mutationFn: ({ person, directory, removeFiles }: CardChange) =>
-      trackWorkspaceWrite(desktop.removeExtensiveListeningPerson(person.name, directory, removeFiles)),
+    // mutationFn: ({ person, directory, removeFiles }: CardChange) =>
+    //   trackWorkspaceWrite(desktop.removeExtensiveListeningPerson(person.name, directory, removeFiles)),
+    // 2026-12-20：恢复显示只写原名单，与隐藏和永久删除共享保存等待和刷新。
+    mutationFn: (request: CardChange) => "restore" in request
+      ? trackWorkspaceWrite(desktop.restoreExtensiveListeningPerson(request.restore, request.directory)).then(() => null)
+      : trackWorkspaceWrite(desktop.removeExtensiveListeningPerson(request.person.name, request.directory, request.removeFiles)),
+    onError: (_, request) => {
+      if ("restore" in request) refresh();
+    },
     onSuccess: async (warning, request) => {
       // if (request.kind === "remove" && request.removeFiles) {
       // 2026-12-11：连同文件删除时清理该人物已加载的原文。
-      if (request.removeFiles) {
+      // if (request.removeFiles) {
+      if ("removeFiles" in request && request.removeFiles) {
         for (const file of request.person.files) {
           if (file.kind === "transcript") cache.removeQueries({ queryKey: [...extensiveListeningKey, "transcript", file.path], exact: true });
         }
       }
       await cache.invalidateQueries({ queryKey: extensiveListeningKey, exact: true });
-      setNotice(warning ?? undefined);
+      // setNotice(warning ?? undefined);
+      setNotice(warning ?? ("restore" in request ? `已恢复显示「${request.restore}」。`
+        : request.removeFiles ? "已永久删除本地素材。" : `已隐藏「${request.person.name}」，可在已隐藏列表中恢复显示。`));
       setDialog(undefined);
     },
   });
@@ -311,7 +330,31 @@ function PersonCards({ catalog, error }: { catalog?: ExtensiveListeningCatalog; 
   return <section aria-label="泛听人物">
     {/* {people.error && <p className="notice danger" role="alert">{errorText(people.error)}</p>} */}
     {Boolean(error) && <p className="notice danger" role="alert">{errorText(error)}</p>}
-    {notice && <p className="notice danger" role="alert">{notice}</p>}
+    {/* {notice && <p className="notice danger" role="alert">{notice}</p>} */}
+    {/* 2026-12-20：展示当前根和人物名，已缺失的目录只能刷新核对，不创建目录或恢复文件。 */}
+    {notice && <p className={change.data ? "notice danger" : "notice"} role={change.data ? "alert" : "status"}>{notice}</p>}
+    {!dialog && change.error && change.variables && "restore" in change.variables &&
+      <p className="notice danger" role="alert">{errorText(change.error)}</p>}
+    {enabled && <div className="section-heading">
+      {catalog && <details className="extensive-hidden">
+        <summary>已隐藏（{catalog.hidden.length}）</summary>
+        <p className="extensive-person-path">当前素材目录 · {catalog.directory}</p>
+        <p className="muted">{catalog.hidden.length
+          ? "请核对当前路径下的同名文件夹。恢复显示只更改卡片可见性，无法找回已删除的文件。"
+          : "当前目录没有已隐藏的人物。"}</p>
+        {catalog.hidden.map(({ name, hasFolder }) => <div className="table-actions" key={name}>
+          <strong className="extensive-person-path">{name}</strong>
+          {!hasFolder && <span className="muted">目录不存在或不可用</span>}
+          <button type="button" className="button secondary" disabled={!hasFolder || refreshing || change.isPending}
+            aria-label={`恢复显示：${name}`} onClick={() => {
+              setNotice(undefined);
+              change.mutate({ restore: name, directory: catalog.directory });
+            }}>恢复显示</button>
+        </div>)}
+      </details>}
+      <button className="text-button" type="button" disabled={refreshing || change.isPending}
+        onClick={() => { setNotice(undefined); change.reset(); refresh(); }}>{refreshing ? "正在刷新…" : "刷新目录"}</button>
+    </div>}
     {/* {enabled && <div className="extensive-people-tools">
       <button type="button" className="button secondary" disabled={!catalog || change.isPending} onClick={() => open({ kind: "add" })}>
         <Plus size={16} aria-hidden="true" />添加人物
@@ -326,10 +369,12 @@ function PersonCards({ catalog, error }: { catalog?: ExtensiveListeningCatalog; 
         <Link className="extensive-person-link" to={`${page}?${new URLSearchParams({ person: person.name })}`}>
           <UserRound size={28} aria-hidden="true" /><h2>{person.name}</h2>
         </Link>
-        {enabled && <button type="button" className="text-button extensive-person-remove" aria-label={`删除${person.name}的卡片`}
+        {/* {enabled && <button type="button" className="text-button extensive-person-remove" aria-label={`删除${person.name}的卡片`} */}
+        {enabled && <button type="button" className="text-button" aria-label={`管理卡片：${person.name}`} title="隐藏卡片或永久删除素材"
           // disabled={change.isPending} onClick={() => open({ kind: "remove", person })}>
           disabled={change.isPending} onClick={() => openRemoval(person)}>
-          <Trash2 size={16} aria-hidden="true" />
+          {/* <Trash2 size={16} aria-hidden="true" /> */}
+          <MoreHorizontal size={18} aria-hidden="true" />
         </button>}
       </div>)}
     </div>
@@ -374,20 +419,26 @@ function PersonCardDialog({ person, directory, pending, error, onClose, onRemove
       <p className="extensive-person-path">{`${directory.replace(/[\\/]$/, "")}${directory.includes("\\") ? "\\" : "/"}${action.person.name}`}</p>
       {action.person.hasFolder && <p className="muted">删除本地素材会移除该文件夹及其中所有内容。此操作无法撤销。</p>} */}
       {/* 2026-12-11：直接取待删除人物的信息展示。 */}
-      <h2 id={heading}>删除「{person.name}」的卡片</h2>
+      {/* <h2 id={heading}>删除「{person.name}」的卡片</h2> */}
+      <h2 id={heading}>管理「{person.name}」</h2>
+      <p>隐藏卡片会保留本地文件，之后可以在「已隐藏」中恢复显示。</p>
       <p className="extensive-person-path">{`${directory.replace(/[\\/]$/, "")}${directory.includes("\\") ? "\\" : "/"}${person.name}`}</p>
       {person.hasFolder && <p className="muted">删除本地素材会移除该文件夹及其中所有内容。此操作无法撤销。</p>}
       {Boolean(error) && <p className="notice danger" role="alert">{errorText(error)}</p>}
-      {pending && <p className="muted" role="status">正在删除…</p>}
+      {/* {pending && <p className="muted" role="status">正在删除…</p>} */}
+      {pending && <p className="muted" role="status">正在处理…</p>}
       <div className="table-actions">
         <button autoFocus type="button" className="button secondary" disabled={pending} onClick={cancel}>取消</button>
         {/* <button type="button" className="button secondary" disabled={pending} onClick={() => onRemove(action.person, false)}>只移除卡片</button>
         {action.person.hasFolder && <button type="button" className="button dangerous"
           disabled={pending} onClick={() => onRemove(action.person, true)}>删除卡片及本地素材</button>} */}
         {/* 2026-12-11：确认按钮只传递是否同时删除本地文件。 */}
-        <button type="button" className="button secondary" disabled={pending} onClick={() => onRemove(false)}>只移除卡片</button>
+        {/* <button type="button" className="button secondary" disabled={pending} onClick={() => onRemove(false)}>只移除卡片</button>
         {person.hasFolder && <button type="button" className="button dangerous"
-          disabled={pending} onClick={() => onRemove(true)}>删除卡片及本地素材</button>}
+          disabled={pending} onClick={() => onRemove(true)}>删除卡片及本地素材</button>} */}
+        <button type="button" className="button secondary" disabled={pending} onClick={() => onRemove(false)}>隐藏卡片</button>
+        {person.hasFolder && <button type="button" className="button dangerous"
+          disabled={pending} onClick={() => onRemove(true)}>永久删除本地素材</button>}
       </div>
     {/* </>} */}
   </dialog>;

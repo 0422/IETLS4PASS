@@ -46,7 +46,9 @@ mod tests;
 type CommandResult<T> = Result<T, String>;
 
 // 2026-11-19：数据库无法打开时保留桌面界面和诊断出口。
-pub struct Database(Option<Mutex<Connection>>);
+// pub struct Database(Option<Mutex<Connection>>);
+// 2026-12-20：听力复用本连接最近核验的退役 ID，避免逐报告扫描父记录。
+pub struct Database(Option<Mutex<Connection>>, Mutex<Option<RetiredIds>>);
 
 impl Database {
     pub fn open(directory: &Path) -> Result<Self, Box<dyn std::error::Error>> {
@@ -141,10 +143,25 @@ impl Database {
             ("013_workspace_audio", include_str!("../migrations/013_workspace_audio.sql")),
             // 2026-12-12：助手会话增加来源模块，沿用工作区独立迁移记录。
             ("014_assistant_session_modules", include_str!("../migrations/014_assistant_session_modules.sql")),
+            // 2026-12-19：独立的代次表由覆盖和重置事务更新。
+            // 2026-12-20：教师证据清理随命名迁移执行，不占用新的 user_version。
+            ("015_workspace_generation", include_str!("../migrations/015_workspace_generation.sql")),
+            ("016_teacher_evidence_cleanup", include_str!("../migrations/016_teacher_evidence_cleanup.sql")),
+            // 2026-12-20：独立登记文本密文表，保持现有 user_version 和旧迁移不变。
+            ("017_text_model_credentials", include_str!("../migrations/017_text_model_credentials.sql")),
         ] {
             let applied: bool = migration.query_row("SELECT EXISTS(SELECT 1 FROM workspace_schema_migrations WHERE name = ?1)",
                 [name], |row| row.get(0))?;
             if !applied {
+                // 2026-12-20：按实际表结构判断。未安装 010 时不登记，启用后在同一事务内补跑。
+                if name == "016_teacher_evidence_cleanup" {
+                    let ready: bool = migration.query_row(
+                        "SELECT COUNT(*) = 4 FROM sqlite_schema WHERE type = 'table' AND name IN
+                         ('learning_attempts','learning_evidence_snapshots','learning_evidence_items','learning_evidence_blobs')",
+                        [], |row| row.get(0),
+                    )?;
+                    if !ready { continue; }
+                }
                 migration.execute_batch(sql)?;
                 // 2026-12-10：同一事务内搬移已有有效录音，迁移失败可回滚。
                 if name == "013_workspace_audio" { audio::migrate(&migration).map_err(std::io::Error::other)?; }
@@ -152,12 +169,18 @@ impl Database {
             }
         }
         migration.commit()?;
+        // 2026-12-20：结构就绪后独立迁移。失败只回滚凭据，下次启动按旧记录重试，仍可进入设置重新配置。
+        if ai_models::migrate_credentials(&mut connection).is_err() {
+            eprintln!("文本模型 API Key 迁移未完成，已保留原凭据。请在 AI 模型设置中重新配置。");
+        }
         // 2026-11-19：应用初始化成功后提供正常 SQLite 连接。
-        Ok(Self(Some(Mutex::new(connection))))
+        // Ok(Self(Some(Mutex::new(connection))))
+        Ok(Self(Some(Mutex::new(connection)), Mutex::default()))
     }
 
     // 2026-11-19：用空连接表示启动时 SQLite 不可用。
-    pub fn unavailable() -> Self { Self(None) }
+    // pub fn unavailable() -> Self { Self(None) }
+    pub fn unavailable() -> Self { Self(None, Mutex::default()) }
 
     pub(crate) fn lock(&self) -> CommandResult<std::sync::MutexGuard<'_, Connection>> {
         // 2026-11-19：所有写操作在启动故障时返回明确错误。
@@ -165,6 +188,47 @@ impl Database {
         connection.lock().map_err(|_| "数据库暂时不可用".into())
     }
 }
+
+// 2026-12-20：听力按成绩主键定位，复用连接的预编译语句，仍核对正文 ID、科目与退役标记。
+fn practice_by_id(connection: &Connection, id: &str) -> CommandResult<Option<Value>> {
+    connection.prepare_cached("SELECT record_json FROM practice_records WHERE id = ?1").map_err(message)?
+        .query_row([id], |row| row.get::<_, String>(0)).optional().map_err(message)?
+        .map(read_json).transpose()
+}
+
+pub(crate) fn listening_by_id(connection: &Connection, id: &str, discarded: &HashSet<String>) -> CommandResult<Value> {
+    key(id)?;
+    if !discarded.contains(id) {
+        if let Some(record) = practice_by_id(connection, id)? {
+            if record["id"] == id && record["kind"] == "listening" && !legacy::retired_record(&record) {
+                return Ok(record);
+            }
+        }
+    }
+    Err("TEACHER_NATIVE_NOT_FOUND".into())
+}
+
+// 2026-12-20：仅复用本连接已过滤的退役 ID。同连接写入或其他实例提交后重新核对，不缓存成绩或报告。
+struct RetiredIds {
+    changes: u64,
+    data_version: i64,
+    ids: std::sync::Arc<HashSet<String>>,
+}
+
+impl Database {
+    pub(crate) fn listening_exclusions(&self, connection: &Connection) -> CommandResult<std::sync::Arc<HashSet<String>>> {
+        let changes = connection.total_changes();
+        let data_version = connection.pragma_query_value(None, "data_version", |row| row.get(0)).map_err(message)?;
+        let mut stored = self.1.lock().map_err(|_| "数据库暂时不可用")?;
+        if let Some(saved) = stored.as_ref().filter(|v| v.changes == changes && v.data_version == data_version) {
+            return Ok(saved.ids.clone());
+        }
+        let ids = std::sync::Arc::new(legacy::discarded_children(connection)?);
+        *stored = Some(RetiredIds { changes, data_version, ids: ids.clone() });
+        Ok(ids)
+    }
+}
+
 
 // 2026-11-19：支持生成可校验的备份及回退点。
 #[derive(Clone, Deserialize, Serialize)]
@@ -276,7 +340,8 @@ fn document_key(collection: &str, value: &str) -> CommandResult<()> {
     key(value)
 }
 
-fn collection(value: &str) -> CommandResult<()> {
+// 2026-12-20：可读取和可恢复集合使用同一清单，备份还需 validate_document；通用写入与删除另行按需放行。
+fn collection(value: &str) -> CommandResult<()> { // 读取和备份恢复
     match value {
         // 2026-11-19：将用户导入的听力题源保存到独立资料集合。
         // 2026-11-19：保存复盘批注和有版本控制的文章复习计划。
@@ -324,8 +389,23 @@ fn valid_writing_submission(document: &Document) -> bool {
 }
 
 // 2026-12-10：作文提交与草稿清理同属一次事务，同一次提交重试不会清除新作答。
+// 2026-12-20：同题重交必须基于打开作答时的最近一次提交，旧库无 bankId 时只认明确关联的原提交。
+fn check_task2_head(db: &Connection, source: &Value, expected: Option<&str>) -> CommandResult<()> {
+    let latest: Option<String> = db.query_row(
+        "SELECT id FROM workspace_documents WHERE collection='writing-submissions'
+         AND json_extract(document_json,'$.task')='2' AND json_extract(document_json,'$.questionId')=?1
+         AND (json_extract(document_json,'$.bankId')=?2 OR (json_extract(document_json,'$.bankId') IS NULL AND id=?3)
+              OR (?2 IS NULL AND json_extract(document_json,'$.previousId')=?3))
+         ORDER BY json_extract(document_json,'$.submittedAt') DESC, id DESC LIMIT 1",
+        params![source["questionId"].as_str(),source["bankId"].as_str(),expected], |r| r.get(0),
+    ).optional().map_err(message)?;
+    if latest.as_deref() != expected { return Err("作文已重新提交，请核对最新作答后再操作。".into()); }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, draft_ids: Vec<String>) -> CommandResult<()> {
+// pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, draft_ids: Vec<String>) -> CommandResult<()> {
+pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, draft_ids: Vec<String>, generation: Option<String>) -> CommandResult<()> {
     let id = submission["id"].as_str().ok_or("作文提交缺少标识。")?.to_owned();
     key(&id)?;
     let document = Document { collection: "writing-submissions".into(), id, value: submission };
@@ -335,8 +415,21 @@ pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, dra
     }
     let mut connection = db.lock()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
-    if let Some(existing) = reading::document(&transaction, &document.collection, &document.id)? {
+    // if let Some(existing) = reading::document(&transaction, &document.collection, &document.id)? {
+    // 2026-12-20：重试同一提交时忽略后续批改元数据，不改变原作文或再次清理草稿。
+    let task2 = document.value["task"] == "2";
+    if task2 { require_generation(&transaction, generation.as_deref().unwrap_or_default())?; }
+    if let Some(mut existing) = reading::document(&transaction, &document.collection, &document.id)? {
+        if task2 {
+            if let Some(fields) = existing.as_object_mut() {
+                fields.remove("analysisRequestId");
+                fields.remove("gradingFailures");
+            }
+        }
         return if existing == document.value { Ok(()) } else { Err("此作文提交标识已使用。".into()) };
+    }
+    if task2 {
+        check_task2_head(&transaction, &document.value, document.value["previousId"].as_str())?;
     }
     for draft_id in draft_ids {
         // key(&draft_id)?;
@@ -350,6 +443,8 @@ pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, dra
         }
     }
     reading::write_document(&transaction, &document.collection, &document.id, &document.value)?;
+    // 2026-12-20：同毫秒提交或时钟回拨时不允许新作答排到原版本之前。
+    if task2 { check_task2_head(&transaction, &document.value, Some(&document.id))?; }
     transaction.commit().map_err(message)
 }
 
@@ -399,6 +494,8 @@ fn valid_writing_analysis(document: &Document) -> bool {
 #[tauri::command]
 pub fn save_writing_task1_analysis(
     db: State<'_, Database>, document: Document, expected_created_at: Option<String>,
+    // 2026-12-19：同 ID 作文也不能复用另一个工作区的批改。
+    generation: String,
 ) -> CommandResult<()> {
     const SUBMISSIONS: &str = "writing-submissions";
     const ANALYSES: &str = "writing-analyses";
@@ -410,6 +507,7 @@ pub fn save_writing_task1_analysis(
     document_key(ANALYSES, &document.id)?;
     let mut connection = db.lock()?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    require_generation(&tx, &generation)?;
     let submission = reading::document(&tx, SUBMISSIONS, &document.id)?.ok_or("原作文提交已不存在。")?;
     if submission["task"] != document.value["task"] || submission["questionId"] != document.value["questionId"] {
         return Err("批改结果与作文题目不一致。".into());
@@ -486,7 +584,9 @@ pub(crate) fn teacher_native_record(connection: &Connection, subject: crate::ai_
     use crate::ai_teacher::Subject::*;
     key(id)?;
     let row = match subject {
-        Listening | Reading => read_records(connection)?.into_iter()
+        // Listening | Reading => read_records(connection)?.into_iter()
+        Listening => return listening_by_id(connection, id, &legacy::discarded_children(connection)?),
+        Reading => read_records(connection)?.into_iter()
             .find(|record| record["id"] == id && record["kind"] == subject.as_str()),
         Speaking => reading::document(connection, subject.store(), id)?.filter(speaking::valid_session),
         Writing => reading::document(connection, subject.store(), id)?.filter(|value| valid_writing_submission(&Document {
@@ -539,10 +639,18 @@ fn read_documents(connection: &Connection, category: Option<&str>) -> CommandRes
     //     "SELECT collection, id, document_json FROM workspace_documents
     //      WHERE (?1 IS NULL OR collection = ?1) ORDER BY collection, id",
     // ).map_err(message)?;
-    let mut query = connection.prepare(
+    // let mut query = connection.prepare(
+    // "SELECT collection, id, document_json FROM workspace_documents
+    // WHERE collection <> ?2 AND (?1 IS NULL OR collection = ?1) ORDER BY collection, id",
+    // ).map_err(message)?;
+    // 2026-12-20：按集合读取时直接命中现有复合主键，备份仍按原顺序遍历全部非私有文档。
+    let mut query = connection.prepare(if category.is_some() {
         "SELECT collection, id, document_json FROM workspace_documents
-         WHERE collection <> ?2 AND (?1 IS NULL OR collection = ?1) ORDER BY collection, id",
-    ).map_err(message)?;
+         WHERE collection = ?1 AND collection <> ?2 ORDER BY collection, id"
+    } else {
+        "SELECT collection, id, document_json FROM workspace_documents
+         WHERE ?1 IS NULL AND collection <> ?2 ORDER BY collection, id"
+    }).map_err(message)?;
     // let rows = query.query_map([category], |row| {
     let rows = query.query_map(params![category, pronunciation::PRIVATE], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
@@ -557,7 +665,9 @@ fn read_documents(connection: &Connection, category: Option<&str>) -> CommandRes
         // 2026-12-10：备份和兼容读取时恢复录音的可移植表示。
         audio::hydrate(connection, &document.collection, &document.id, &mut document.value)?;
         if sources.is_none() && (matches!(document.collection.as_str(),
-            "drafts" | "listening-drafts" | "annotations" | "review-plans" | "listening-highlights")
+            // "drafts" | "listening-drafts" | "annotations" | "review-plans" | "listening-highlights")
+            // 2026-12-20：导出、回退点和恢复预览一致排除明确指向退役作答的阅读分析。
+            "drafts" | "listening-drafts" | "annotations" | "review-plans" | "reading-analyses" | "listening-highlights")
             || document.collection == "settings" && document.id.starts_with("legacy-import:")) {
             let (records, discarded) = read_records_with_legacy(connection)?;
             sources = Some((discarded, records.into_iter()
@@ -591,8 +701,39 @@ fn add_record(connection: &Connection, value: &Value) -> CommandResult<bool> {
 }
 
 #[tauri::command]
-pub fn list_records(db: State<'_, Database>) -> CommandResult<Vec<Value>> {
-    read_records(&*db.lock()?)
+// pub fn list_records(db: State<'_, Database>) -> CommandResult<Vec<Value>> {
+// 2026-12-20：总览与成就共用精简结果，普通成绩列表仍返回完整记录。
+pub fn list_records(db: State<'_, Database>, overview: Option<bool>) -> CommandResult<Vec<Value>> {
+    // read_records(&*db.lock()?)
+    // 2026-12-20：列表已有完整过滤结果，随这次读事务的版本交给后续听力点查。
+    let mut connection = db.lock()?;
+    let tx = connection.transaction().map_err(message)?;
+    let data_version = tx.pragma_query_value(None, "data_version", |row| row.get(0)).map_err(message)?;
+    let (records, discarded) = read_records_with_legacy(&tx)?;
+    tx.commit().map_err(message)?;
+    *db.1.lock().map_err(|_| "数据库暂时不可用")? = Some(RetiredIds {
+        changes: connection.total_changes(), data_version, ids: std::sync::Arc::new(discarded),
+    });
+    // Ok(records)
+    // 2026-12-20：先按完整身份排除套题及子项，再裁去原文、答案和批注。
+    drop(connection);
+    let mut records = records;
+    if overview == Some(true) {
+        for record in &mut records {
+            let reading = record["kind"] == "reading";
+            if let Some(fields) = record.as_object_mut() {
+                let details = fields.remove("details");
+                fields.retain(|key, _| matches!(key.as_str(), "id" | "kind" | "bankId" | "examId" | "title"
+                    | "source" | "submittedAt" | "elapsedMs" | "points" | "possible"));
+                if reading {
+                    let types: std::collections::BTreeSet<&str> = details.as_ref().and_then(Value::as_array).into_iter().flatten()
+                        .filter_map(|detail| detail["type"].as_str()).filter(|name| !name.is_empty()).collect();
+                    fields.insert("readingTypes".into(), Value::from(types.into_iter().collect::<Vec<_>>()));
+                }
+            }
+        }
+    }
+    Ok(records)
 }
 
 // 2026-11-19：同一事务验证提交草稿，并更新评分产生的文章复习计划。
@@ -640,48 +781,54 @@ pub fn save_record(
 }
 
 #[tauri::command]
-// 2026-11-27：练习记录在同一事务中删除所选成绩、口语会话和正式作文。
-pub fn delete_records(
-    db: State<'_, Database>, ids: Vec<String>, speaking_session_ids: Option<Vec<String>>, writing_submission_ids: Option<Vec<String>>,
-) -> CommandResult<()> {
-    let mut connection = db.lock()?;
-    let transaction = connection.transaction().map_err(message)?;
-    for id in ids {
-        key(&id)?;
-        // 2026-11-19：已删除作答的回放批注和失去来源的复习计划一并清理。
-        if let Some(record) = reading::stored_record(&transaction, &Value::String(id.clone()))? {
-            reading::remove_replay_data(&transaction, &id)?;
-            // 2026-12-16：删除阅读成绩时同步移除对应的分析，防止留下孤立报告。
-            if record["kind"] == "reading" {
-                transaction.execute("DELETE FROM workspace_documents WHERE collection='reading-analyses' AND id=?1", [&id]).map_err(message)?;
-            }
-            // 2026-11-27：删除听力成绩时同步清理这次回看的批注。
-            if record["kind"] == "listening" {
-                transaction.execute(
-                    "DELETE FROM workspace_documents WHERE collection = 'listening-highlights' AND id = ?1",
-                    params![format!("question:{id}")],
-                ).map_err(message)?;
-                // 2026-11-28：删除本次复盘标注，题库通用标注独立保留。
-                transaction.execute(
-                    "DELETE FROM workspace_documents WHERE collection='listening-highlights' AND id IN (?1,?2)",
-                    params![format!("transcript-attempt:{id}"),format!("explanation-attempt:{id}")],
-                ).map_err(message)?;
-            }
-        }
-        transaction.execute("DELETE FROM practice_records WHERE id = ?1", [&id]).map_err(message)?;
-    }
-    for id in speaking_session_ids.unwrap_or_default() {
-        speaking::delete_finished_session(&transaction, &id)?;
-    }
-    for id in writing_submission_ids.unwrap_or_default() {
-        key(&id)?;
-        transaction.execute("DELETE FROM workspace_documents WHERE collection = 'writing-submissions' AND id = ?1", [&id]).map_err(message)?;
-    }
-    transaction.commit().map_err(message)
+// // 2026-11-27：练习记录在同一事务中删除所选成绩、口语会话和正式作文。
+// pub fn delete_records(
+// db: State<'_, Database>, ids: Vec<String>, speaking_session_ids: Option<Vec<String>>, writing_submission_ids: Option<Vec<String>>,
+// ) -> CommandResult<()> {
+// let mut connection = db.lock()?;
+// let transaction = connection.transaction().map_err(message)?;
+// for id in ids {
+// key(&id)?;
+// // 2026-11-19：已删除作答的回放批注和失去来源的复习计划一并清理。
+// if let Some(record) = reading::stored_record(&transaction, &Value::String(id.clone()))? {
+// reading::remove_replay_data(&transaction, &id)?;
+// // 2026-12-16：删除阅读成绩时同步移除对应的分析，防止留下孤立报告。
+// if record["kind"] == "reading" {
+// transaction.execute("DELETE FROM workspace_documents WHERE collection='reading-analyses' AND id=?1", [&id]).map_err(message)?;
+// }
+// // 2026-11-27：删除听力成绩时同步清理这次回看的批注。
+// if record["kind"] == "listening" {
+// transaction.execute(
+// "DELETE FROM workspace_documents WHERE collection = 'listening-highlights' AND id = ?1",
+// params![format!("question:{id}")],
+// ).map_err(message)?;
+// // 2026-11-28：删除本次复盘标注，题库通用标注独立保留。
+// transaction.execute(
+// "DELETE FROM workspace_documents WHERE collection='listening-highlights' AND id IN (?1,?2)",
+// params![format!("transcript-attempt:{id}"),format!("explanation-attempt:{id}")],
+// ).map_err(message)?;
+// }
+// }
+// transaction.execute("DELETE FROM practice_records WHERE id = ?1", [&id]).map_err(message)?;
+// }
+// for id in speaking_session_ids.unwrap_or_default() {
+// speaking::delete_finished_session(&transaction, &id)?;
+// }
+// for id in writing_submission_ids.unwrap_or_default() {
+// key(&id)?;
+// transaction.execute("DELETE FROM workspace_documents WHERE collection = 'writing-submissions' AND id = ?1", [&id]).map_err(message)?;
+// }
+// transaction.commit().map_err(message)
+// }
+// 2026-12-20：Records 页面已退役。保留旧命令名只为明确拒绝，不获取数据库句柄、不解析删除目标。
+pub fn delete_records() -> CommandResult<()> {
+    Err("批量删除练习记录的接口已停用，未删除任何数据。".into())
 }
 
 #[tauri::command]
-pub fn list_documents(db: State<'_, Database>, category: String) -> CommandResult<Vec<Document>> {
+// pub fn list_documents(db: State<'_, Database>, category: String) -> CommandResult<Vec<Document>> {
+// 2026-12-20：仅总览显式请求下列三个集合的统计字段。
+pub fn list_documents(db: State<'_, Database>, category: String, overview: Option<bool>) -> CommandResult<Vec<Document>> {
     collection(&category)?;
     // 2026-11-28：读取续做列表前仅清理过期的单篇草稿。
     if category == "drafts" {
@@ -701,28 +848,86 @@ pub fn list_documents(db: State<'_, Database>, category: String) -> CommandResul
             documents.retain(|document| current.as_deref() == Some(document.id.as_str()));
         }
     }
+    drop(connection);
+    if overview == Some(true) {
+        for document in &mut documents {
+            overview_document(&category, &mut document.value);
+        }
+    }
     Ok(documents)
 }
 
+// 2026-12-20：按前端 trim 和 /\s+/ 的空白规则判断报告非空、统计作文字数。
+fn overview_document(category: &str, value: &mut Value) {
+    let space = |c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace());
+    let Some(fields) = value.as_object_mut() else { return };
+    match category {
+        "writing-submissions" => {
+            let words = fields.get("answer").and_then(Value::as_str).unwrap_or_default()
+                .split(space).filter(|word| !word.is_empty()).count();
+            fields.retain(|key, _| matches!(key.as_str(), "task" | "questionId" | "bankId" | "file" | "submittedAt"));
+            fields.insert("words".into(), words.into());
+        }
+        "speaking-sessions" => {
+            fields.retain(|key, _| matches!(key.as_str(), "id" | "topicId" | "startedAt" | "updatedAt" | "phase"
+                | "part" | "elapsedMs" | "messages" | "revision" | "messageRevision"));
+            if let Some(messages) = fields.get_mut("messages").and_then(Value::as_array_mut) {
+                for message in messages {
+                    if let Some(entry) = message.as_object_mut() { entry.retain(|key, _| key == "role"); }
+                }
+            }
+        }
+        "speaking-analyses" => {
+            let present = fields.get("content").and_then(Value::as_str).is_some_and(|s| !s.trim_matches(space).is_empty());
+            fields.retain(|key, _| matches!(key.as_str(), "sessionId" | "topicId" | "sessionRevision" | "messages"));
+            fields.insert("hasContent".into(), present.into());
+        }
+        _ => {}
+    }
+}
+
 #[tauri::command]
-pub fn put_document(db: State<'_, Database>, mut document: Document, unless_record_id: Option<String>) -> CommandResult<()> {
+// pub fn put_document(db: State<'_, Database>, mut document: Document, unless_record_id: Option<String>) -> CommandResult<()> {
+// 2026-12-19：AI 报告和听力学习状态要求发起操作时的代次，普通文档调用保持不变。
+pub fn put_document(db: State<'_, Database>, mut document: Document, unless_record_id: Option<String>,
+    generation: Option<String>, expected_created_at: Option<String>) -> CommandResult<()> {
     collection(&document.collection)?;
     // key(&document.id)?;
     // 2026-12-10：新旧写作草稿均按支持的标识范围写入。
     document_key(&document.collection, &document.id)?;
-    // 2026-11-28：单篇阅读草稿仅由专用命令写入，避免绕过写者和版本检查。
-    if document.collection == "drafts" {
-        return Err("阅读草稿需要通过专用练习接口保存。".into());
+    // // 2026-11-28：单篇阅读草稿仅由专用命令写入，避免绕过写者和版本检查。
+    // if document.collection == "drafts" {
+    // return Err("阅读草稿需要通过专用练习接口保存。".into());
+    // }
+    // 2026-12-20：未列出的集合只能走专用命令或备份恢复。旧诊断、场景分析只读归档。
+    match document.collection.as_str() {
+        "drafts" => return Err("阅读草稿需要通过专用练习接口保存。".into()),
+        "settings" if document.id.starts_with(bank::RESTORE_SOURCE_PREFIX) =>
+            return Err("题库重连信息需要通过专用接口保存。".into()),
+        "vocabulary-edits" if document.value["kind"] != "replace" =>
+            return Err("移除词汇需要通过专用接口保存。".into()),
+        "settings" | "vocabulary" | "banks" | "listening" | "annotations" | "reading-words"
+        | "achievements" | "vocabulary-edits" | "listening-highlights" | "writing-drafts" | "writing-highlights"
+        | "answer-word-attempts" | "typing-captures" | "typing-sessions" | "typing-dismissals" => {}
+        // 下方经 save_workspace_result 检查工作区代次、预期版本和业务来源。Task 1 有独立保存接口。
+        "reading-analyses" | "speaking-analyses" | "study-summaries" => {}
+        "writing-analyses" if document.value["task"] == "2" => {}
+        _ => return Err("此类资料不允许通过通用接口保存。".into()),
     }
     // 2026-11-28：旧归档及其草稿标记只能经受控的备份恢复入口处理。
     if (document.collection == "settings" && document.id.starts_with("legacy-import:"))
         || !legacy::retain_document(&mut document, &Default::default()) {
         return Err("已停用的练习资料不能直接保存。".into());
     }
-    // 2026-11-23：只让题目关联和正文完整的作文进入正式记录。
-    if document.collection == "writing-submissions" && !valid_writing_submission(&document) {
-        return Err("作文提交记录格式无效".into());
-    }
+    // // 2026-11-23：只让题目关联和正文完整的作文进入正式记录。
+    // if document.collection == "writing-submissions" && !valid_writing_submission(&document) {
+    // return Err("作文提交记录格式无效".into());
+    // }
+    // // 2026-12-20：禁止从通用写入口绕过提交和会话的版本校验。
+    // if document.collection == "speaking-sessions" || (document.collection == "writing-submissions" && document.value["task"] == "2") {
+    // return Err("请通过作答提交接口保存。".into());
+    // }
+    // 2026-12-20：两个写作任务都只允许 commit_writing_submission 提交。
     // 2026-12-01：草稿和批改结果沿用同一套字段检查。
     if document.collection == "writing-drafts" && !valid_writing_draft(&document) {
         return Err("写作草稿格式无效".into());
@@ -738,10 +943,11 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
     if document.collection == "writing-highlights" && !valid_writing_highlights(&document.value) {
         return Err("写作高亮格式无效".into());
     }
-    // 2026-12-02：汇总报告必须带齐筛选范围、依据列表和报告正文。
-    if document.collection == "writing-diagnoses" && !valid_writing_diagnosis(&document) {
-        return Err("写作诊断报告格式无效".into());
-    }
+    // // 2026-12-02：汇总报告必须带齐筛选范围、依据列表和报告正文。
+    // if document.collection == "writing-diagnoses" && !valid_writing_diagnosis(&document) {
+    // return Err("写作诊断报告格式无效".into());
+    // }
+    // 2026-12-20：历史写作诊断仅在备份恢复时校验。
     // 2026-12-03：防止损坏的打字轮次或来源进入本机工作区。
     if typing::is_collection(&document.collection) && !typing::valid_document(&document) {
         return Err("打字练习记录格式无效".into());
@@ -753,24 +959,27 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
     if document.collection == "speaking-analyses" && !speaking::valid_analysis(&document.value) {
         return Err("口语分析记录格式无效".into());
     }
-    // 2026-12-10：直接写入录音的辅助入口也在同一事务中保存元数据与附件。
-    if audio::is_audio(&document.collection) {
-        if !document.value["wav"].is_string() { return Err("录音缺少音频数据。".into()); }
-        let mut connection = db.lock()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
-        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM practice_records WHERE id = ?1)",
-            [unless_record_id.as_deref()], |row| row.get(0)).map_err(message)?;
-        if !exists { reading::write_document(&tx, &document.collection, &document.id, &document.value)?; }
-        return tx.commit().map_err(message);
-    }
+    // // 2026-12-10：直接写入录音的辅助入口也在同一事务中保存元数据与附件。
+    // if audio::is_audio(&document.collection) {
+    // if !document.value["wav"].is_string() { return Err("录音缺少音频数据。".into()); }
+    // let mut connection = db.lock()?;
+    // let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    // let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM practice_records WHERE id = ?1)",
+    // [unless_record_id.as_deref()], |row| row.get(0)).map_err(message)?;
+    // if !exists { reading::write_document(&tx, &document.collection, &document.id, &document.value)?; }
+    // return tx.commit().map_err(message);
+    // }
+    // 2026-12-20：录音只随会话、发音练习或备份事务保存，不再接受直写。
     // 2026-12-16：模型返回时可能已经删除该次成绩，在同一数据库锁内核对记录。
-    let connection = db.lock()?;
-    if document.collection == "reading-analyses" {
-        let record = reading::stored_record(&connection, &Value::String(document.id.clone()))?;
-        if !record.is_some_and(|record| record["kind"] == "reading") {
-            return Err("关联的阅读成绩已不存在。".into());
-        }
+    // 2026-12-19：把阅读成绩复核连同代次校验移入同一写事务。
+    // if document.collection == "reading-analyses" { ... }
+    // if matches!(document.collection.as_str(), "reading-analyses" | "writing-analyses" | "speaking-analyses"
+    // | "writing-diagnoses" | "study-summaries" | "listening-scene-analyses")
+    if matches!(document.collection.as_str(), "reading-analyses" | "writing-analyses" | "speaking-analyses" | "study-summaries")
+        || (document.collection == "settings" && document.id == "listening-vocabulary-state-v1") {
+        return save_workspace_result(&mut *db.lock()?, &document, generation.as_deref().unwrap_or_default(), expected_created_at.as_deref());
     }
+    let connection = db.lock()?;
     connection.execute(
         "INSERT INTO workspace_documents (collection, id, document_json)
          SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM practice_records WHERE id = ?4)
@@ -833,6 +1042,10 @@ pub fn delete_document(db: State<'_, Database>, category: String, id: String) ->
     // key(&id)?;
     // 2026-12-10：删除使用与写入一致的标识检查。
     document_key(&category, &id)?;
+    // 2026-12-20：仅允许目录刷新、放弃写作草稿和词汇编辑撤销，拒绝孤立删除作答、报告与附件。
+    if !matches!(category.as_str(), "banks" | "listening" | "writing-drafts" | "vocabulary-edits") {
+        return Err("此类资料不允许通过通用接口删除。".into());
+    }
     db.lock()?.execute(
         "DELETE FROM workspace_documents WHERE collection = ?1 AND id = ?2",
         params![category, id],
@@ -850,6 +1063,135 @@ pub fn export_workspace(db: State<'_, Database>) -> CommandResult<WorkspaceBacku
     Ok(backup)
 }
 
+// 2026-12-19：所有实例读取同一行，旧请求不得在切换后重新获取新代次继续提交。
+pub(crate) fn generation_of(connection: &Connection) -> CommandResult<String> {
+    connection.query_row("SELECT token FROM workspace_generation WHERE id=1", [], |row| row.get(0)).map_err(message)
+}
+
+pub(crate) fn require_generation(connection: &Connection, expected: &str) -> CommandResult<()> {
+    if generation_of(connection)? != expected {
+        return Err("学习工作区已切换，本次结果未保存。请重新打开当前资料后再试。".into());
+    }
+    Ok(())
+}
+
+fn advance_generation(connection: &Connection) -> CommandResult<String> {
+    connection.execute("UPDATE workspace_generation SET token=lower(hex(randomblob(16))) WHERE id=1", []).map_err(message)?;
+    generation_of(connection)
+}
+
+#[tauri::command]
+pub fn workspace_generation(db: State<'_, Database>) -> CommandResult<String> {
+    generation_of(&*db.lock()?)
+}
+
+// 2026-12-20：用原作答上的请求标识区分同一版报告的两次重批。事务只覆盖本机读写。
+#[tauri::command]
+pub fn begin_report(db: State<'_, Database>, generation: String, version: Value) -> CommandResult<String> {
+    let id = version["id"].as_str().ok_or("缺少作答标识。")?;
+    key(id)?;
+    let (sources, reports) = match version["kind"].as_str() {
+        Some("task2") => ("writing-submissions", "writing-analyses"),
+        Some("speaking") => ("speaking-sessions", "speaking-analyses"),
+        _ => return Err("无效的报告类型。".into()),
+    };
+    let mut db = db.lock()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    require_generation(&tx, &generation)?;
+    let mut source = reading::document(&tx, sources, id)?.ok_or("原作答已不存在。")?;
+    if reports == "writing-analyses" {
+        if source["task"] != "2" || ["answer","questionId","submittedAt","bankId"].iter()
+            .any(|field| source[*field] != version[*field]) {
+            return Err("批改对象与原作文不一致。".into());
+        }
+        check_task2_head(&tx, &source, Some(id))?;
+    } else if source["revision"] != version["sessionRevision"] || source["topicId"] != version["topicId"] {
+        return Err("口语会话已更新，请核对最新回答。".into());
+    }
+    let latest = reading::document(&tx, reports, id)?.unwrap_or(Value::Null);
+    if latest["createdAt"] != version["expectedCreatedAt"] || latest["requestId"] != version["expectedRequestId"] {
+        return Err("报告已更新，请查看最新结果后再重新分析。".into());
+    }
+    if version["automatic"] == true && (source["analysisRequestId"].is_string() || !source["gradingFailures"].is_null()) {
+        return Err("该作答已有分析请求，请核对后手动重试。".into());
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    source["analysisRequestId"] = Value::String(token.clone());
+    reading::write_document(&tx, sources, id, &source)?;
+    tx.commit().map_err(message)?;
+    Ok(token)
+}
+
+// 2026-12-20：失败回执归属原作文，不作为成功报告参与诊断或词汇提取。
+#[tauri::command]
+pub fn save_writing_failure(db: State<'_, Database>, generation: String, id: String, failure: Value) -> CommandResult<()> {
+    let mut db = db.lock()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    require_generation(&tx, &generation)?;
+    let mut source = reading::document(&tx, "writing-submissions", &id)?.ok_or("原作文已不存在。")?;
+    if source["task"] != "2" || !failure["requestId"].is_string() || source["analysisRequestId"] != failure["requestId"] {
+        return Err("批改请求已失效。".into());
+    }
+    // 2026-12-20：连续失败分别保留，重试成功后仍可检查每次终止原因。
+    if source["gradingFailures"].is_null() { source["gradingFailures"] = Value::Array(Vec::new()); }
+    source["gradingFailures"].as_array_mut().ok_or("批改失败记录格式有误。")?.push(failure);
+    source.as_object_mut().unwrap().remove("analysisRequestId");
+    reading::write_document(&tx, "writing-submissions", &id, &source)?;
+    tx.commit().map_err(message)
+}
+
+// 2026-12-19：同库并发重批只接受基于当前成功报告的写入，失败或过期保留原报告。
+fn save_workspace_result(connection: &mut Connection, document: &Document, generation: &str, expected: Option<&str>) -> CommandResult<()> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    require_generation(&tx, generation)?;
+    if document.collection == "reading-analyses" {
+        // let record = reading::stored_record(&tx, &Value::String(document.id.clone()))?;
+        // if !record.is_some_and(|record| record["kind"] == "reading") {
+        //     return Err("关联的阅读成绩已不存在。".into());
+        // }
+        // 2026-12-19：仅新生成的阅读报告要求题面一致，读取与恢复原报告不受影响。
+        reading::check_analysis_source(&tx, &document.id, document.value["readingSourceHash"].as_str().unwrap_or_default())?;
+    }
+    if document.collection != "settings" {
+        let latest = reading::document(&tx, &document.collection, &document.id)?;
+        if latest.as_ref().and_then(|value| value["createdAt"].as_str()) != expected {
+            return Err("报告已更新，请查看最新结果后再重新生成。".into());
+        }
+        // 2026-12-20：发布时再次核对原作答和最后发起的请求，历史只从库内成功版本追加。
+        let writing = document.collection == "writing-analyses" && document.value["task"] == "2";
+        if writing || document.collection == "speaking-analyses" {
+            let sources = if writing { "writing-submissions" } else { "speaking-sessions" };
+            let mut source = reading::document(&tx, sources, &document.id)?.ok_or("原作答已不存在。")?;
+            let mut report = document.value.clone();
+            if !report["requestId"].is_string() || report["requestId"] != source["analysisRequestId"] {
+                return Err("请求已过期，原作答或批改已更新。请查看最新结果。".into());
+            }
+            if writing {
+                if source["task"] != "2" || report["task"] != "2" || report["submissionId"] != source["id"]
+                    || report["questionId"] != source["questionId"] || report["submittedAt"] != source["submittedAt"] {
+                    return Err("报告与原作文版本不一致。".into());
+                }
+                check_task2_head(&tx, &source, Some(&document.id))?;
+            } else if !report["sessionRevision"].is_u64() || !speaking::analysis_current(&source, &report) {
+                return Err("口语会话已更新，旧分析未发布。".into());
+            }
+            source.as_object_mut().unwrap().remove("analysisRequestId");
+            reading::write_document(&tx, sources, &document.id, &source)?;
+            report.as_object_mut().unwrap().remove("previousVersions");
+            if let Some(mut prior) = latest {
+                let mut history = prior.as_object_mut().and_then(|fields| fields.remove("previousVersions"))
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                history.as_array_mut().ok_or("原报告历史格式有误。")?.push(prior);
+                report["previousVersions"] = history;
+            }
+            reading::write_document(&tx, &document.collection, &document.id, &report)?;
+            return tx.commit().map_err(message);
+        }
+    }
+    reading::write_document(&tx, &document.collection, &document.id, &document.value)?;
+    tx.commit().map_err(message)
+}
+
 #[tauri::command]
 pub fn workspace_info(db: State<'_, Database>) -> CommandResult<Value> {
     let connection = db.lock()?;
@@ -863,7 +1205,20 @@ pub fn workspace_info(db: State<'_, Database>) -> CommandResult<Value> {
 #[tauri::command]
 // pub fn reset_workspace(db: State<'_, Database>) -> CommandResult<()> {
 // 2027-01-11：恢复默认题库时使用当前应用的用户资料根目录。
-pub fn reset_workspace(app: tauri::AppHandle, db: State<'_, Database>) -> CommandResult<()> {
+// pub fn reset_workspace(app: tauri::AppHandle, db: State<'_, Database>) -> CommandResult<()> {
+// 2026-12-19：清空成功后绑定失败只返回警告，重试命令不触发清空。
+pub fn reset_workspace(app: tauri::AppHandle, db: State<'_, Database>) -> CommandResult<Value> {
+    let generation = reset_data(&db)?;
+    let warning = bank::bind_default_library(&app, &db).err();
+    Ok(serde_json::json!({ "generation": generation, "bindingError": warning }))
+}
+
+#[tauri::command]
+pub fn retry_default_library(app: tauri::AppHandle, db: State<'_, Database>) -> CommandResult<()> {
+    bank::bind_default_library(&app, &db)
+}
+
+fn reset_data(db: &Database) -> CommandResult<String> {
     let mut connection = db.lock()?;
     let transaction = connection.transaction().map_err(message)?;
     transaction.execute("DELETE FROM practice_records", []).map_err(message)?;
@@ -883,10 +1238,13 @@ pub fn reset_workspace(app: tauri::AppHandle, db: State<'_, Database>) -> Comman
     backup::assistant::clear(&transaction)?;
     // 2026-12-10：重置明确清理分离保存的发音密钥。
     transaction.execute("DELETE FROM pronunciation_credentials", []).map_err(message)?;
+    // 2026-12-19：清空范围不变，工作区代次和数据一并提交或回滚。
+    let generation = advance_generation(&transaction)?;
     // 2026-11-23：重置后立即恢复默认题库的扫描入口。
     transaction.commit().map_err(message)?;
     drop(connection);
     // bank::bind_default_library(&db)
     // 2027-01-11：重置工作区沿用与启动相同的默认目录登记。
-    bank::bind_default_library(&app, &db)
+    // bank::bind_default_library(&app, &db)
+    Ok(generation)
 }

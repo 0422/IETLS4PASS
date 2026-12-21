@@ -64,12 +64,15 @@ fn chart_urls(db: &Database, bank_id: &str, paths: &[String]) -> Result<Vec<Stri
 
 #[tauri::command]
 pub async fn grade_writing_task1(
+    // 2026-12-19：校验题图与请求所属的工作区。
+    generation: String,
     app: AppHandle, db: State<'_, Database>, prompt_files: State<'_, PromptDocuments>, request: WritingTask1Request,
 ) -> Result<WritingTask1Completion, String> {
     let WritingTask1Request { mut variables, bank_id, image_paths, unresolved_images, structured_visual } = request;
     if variables.get("essay").is_none_or(|value| value.trim().is_empty()) {
         return Err("请先提交作文，再开始批改。".into());
     }
+    crate::store::require_generation(&*db.lock()?, &generation)?;
     let profile = load_text_model(db.inner(), None)?;
     let supports_images = profile.parameters.task1_image_models.contains(&profile.model);
     let (images, reason) = if unresolved_images {
@@ -101,6 +104,7 @@ pub async fn grade_writing_task1(
     };
     variables.insert("visual".into(), visual);
     let (system, user, prompt_revisions) = prompts::writing_task1_templates(&app, prompt_files.inner(), &variables)?;
+    crate::store::require_generation(&*db.lock()?, &generation)?;
     let completion = if images.is_empty() {
         generate_text(&profile, &[
             TextMessage { role: TextRole::System, content: system },

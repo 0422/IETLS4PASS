@@ -2,7 +2,9 @@
 use rusqlite::TransactionBehavior;
 // 2026-11-21：录音独立存档，试听时通过二进制 IPC 返回原始 WAV。
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use rusqlite::{params, Connection};
+// use rusqlite::{params, Connection};
+// 2026-12-20：批删已退役，停用仅该命令使用的会话删除逻辑。
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use tauri::{ipc::Response, State};
 
@@ -67,6 +69,16 @@ pub(super) fn valid_session(value: &Value) -> bool {
 }
 
 // 2026-11-29：口语 AI 分析按会话保存，随学习诊断和备份一起读写。
+// 2026-12-20：会话写入与助手读取复用同一判定，旧报告仍按原消息数核对。
+pub(crate) fn analysis_current(session: &Value, report: &Value) -> bool {
+    session["id"] == report["sessionId"] && session["topicId"] == report["topicId"]
+        && session["messages"].as_array().is_some_and(|items| report["messages"].as_u64() == Some(items.len() as u64))
+        // && (report["sessionRevision"].is_null() || report["sessionRevision"] == session["revision"])
+        // 2026-12-20：纯计时写入仍属于同一轮问答，报告修订号应在最近一次内容更新与当前修订之间。
+        && (report["sessionRevision"].is_null() || report["sessionRevision"].as_u64().zip(session["revision"].as_u64())
+            .is_some_and(|(at, now)| (session["messageRevision"].as_u64().unwrap_or(now)..=now).contains(&at)))
+}
+
 pub(super) fn valid_analysis(value: &Value) -> bool {
     value["id"].is_string() && value["sessionId"].is_string() && value["topicId"].is_string()
         && value["title"].is_string() && matches!(value["part"].as_u64(), Some(1..=3))
@@ -79,31 +91,34 @@ pub(super) fn valid_analysis(value: &Value) -> bool {
 }
 
 // 2026-11-27：在练习记录的批量删除事务中清理已结束会话及其录音。
-pub(super) fn delete_finished_session(connection: &Connection, id: &str) -> CommandResult<()> {
-    key(id)?;
-    let Some(session) = document(connection, COLLECTION, id)? else { return Ok(()); };
-    if session["phase"].as_str() != Some("finished") {
-        return Err("只能从练习记录删除已结束的口语会话。".into());
-    }
-    // 2026-11-29：会话删除时一并清掉它的 AI 分析，避免诊断里留下孤立结果。
-    connection.execute(
-        "DELETE FROM workspace_documents WHERE collection = 'speaking-analyses' AND id = ?1", [id],
-    ).map_err(message)?;
-    if let Some(messages) = session["messages"].as_array() {
-        for audio_id in messages.iter().filter_map(|item| item["audioId"].as_str()) {
-            connection.execute(
-                "DELETE FROM workspace_documents WHERE collection = ?1 AND id = ?2 AND json_extract(document_json, '$.sessionId') = ?3",
-                params![AUDIO_COLLECTION, audio_id, id],
-            ).map_err(message)?;
-        }
-    }
-    connection.execute("DELETE FROM workspace_documents WHERE collection = ?1 AND id = ?2", params![COLLECTION, id]).map_err(message)?;
-    Ok(())
-}
+// pub(super) fn delete_finished_session(connection: &Connection, id: &str) -> CommandResult<()> {
+// key(id)?;
+// let Some(session) = document(connection, COLLECTION, id)? else { return Ok(()); };
+// if session["phase"].as_str() != Some("finished") {
+// return Err("只能从练习记录删除已结束的口语会话。".into());
+// }
+// // 2026-11-29：会话删除时一并清掉它的 AI 分析，避免诊断里留下孤立结果。
+// connection.execute(
+// "DELETE FROM workspace_documents WHERE collection = 'speaking-analyses' AND id = ?1", [id],
+// ).map_err(message)?;
+// if let Some(messages) = session["messages"].as_array() {
+// for audio_id in messages.iter().filter_map(|item| item["audioId"].as_str()) {
+// connection.execute(
+// "DELETE FROM workspace_documents WHERE collection = ?1 AND id = ?2 AND json_extract(document_json, '$.sessionId') = ?3",
+// params![AUDIO_COLLECTION, audio_id, id],
+// ).map_err(message)?;
+// }
+// }
+// connection.execute("DELETE FROM workspace_documents WHERE collection = ?1 AND id = ?2", params![COLLECTION, id]).map_err(message)?;
+// Ok(())
+// }
+// 2026-12-20：旧批删不再受理会话删除。
 
 #[tauri::command]
 // 2026-11-21：语音与已校对的回答在同一个事务提交。
 pub fn save_speaking_session(
+    // 2026-12-19：考官回复和录音沿用开始练习时的工作区。
+    generation: String,
     db: State<'_, Database>, mut session: Value, expected_revision: Option<u32>, recording: Option<String>,
 ) -> CommandResult<Value> {
     if !valid_session(&session) { return Err("口语练习记录格式无效。".into()); }
@@ -111,6 +126,7 @@ pub fn save_speaking_session(
     key(&id)?;
     let mut connection = db.lock()?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
+    super::require_generation(&tx, &generation)?;
     let existing = document(&tx, COLLECTION, &id)?;
     let current = existing.as_ref().and_then(|value| value["revision"].as_u64());
     if current != expected_revision.map(u64::from) || (existing.is_some() && current.is_none()) {
@@ -128,6 +144,13 @@ pub fn save_speaking_session(
     }
     let revision = expected_revision.unwrap_or_default().checked_add(1).ok_or("无法更新口语练习版本。")?;
     session["revision"] = Value::from(revision);
+    // 2026-12-20：仅当问答及分析阶段不变时继承原消息版本和待发布请求，暂停计时不使报告过期。
+    session.as_object_mut().unwrap().remove("analysisRequestId");
+    session["messageRevision"] = Value::from(revision);
+    if let Some(prior) = existing.filter(|old| ["messages","phase","topicId","part"].iter().all(|k| old[*k] == session[*k])) {
+        session["messageRevision"] = prior.get("messageRevision").unwrap_or(&prior["revision"]).clone();
+        if let Some(token) = prior.get("analysisRequestId") { session["analysisRequestId"] = token.clone(); }
+    }
     write_document(&tx, COLLECTION, &id, &session)?;
     tx.commit().map_err(message)?;
     Ok(session)

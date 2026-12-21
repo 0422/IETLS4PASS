@@ -36,7 +36,10 @@ pub(crate) const WRITING_COACH: &str = "writing-task2.md";
 const WRITING_TASK1: &str = "writing-task1.md";
 pub(crate) const TEACHER_SYSTEM: &str = "ai-teacher-system.md";
 pub(crate) const TEACHER_REPAIR: &str = "ai-teacher-repair.md";
+// 2026-12-20：内嵌的两份协议仍随程序发布，管理页显示同一内容的版本，不读取同名个人文件。
 pub(crate) const TEACHER_LISTENING: &str = "ai-teacher-listening.md";
+const SYSTEM_PROTOCOL: &str = include_str!("../../default-prompts/protocol/ai-teacher-system.md");
+const REPAIR_PROTOCOL: &str = include_str!("../../default-prompts/protocol/ai-teacher-repair.md");
 // 2026-11-29：场景总体分析使用通用文本接口，单独提供 Prompt 文档。
 // pub(crate) const SCENE_ANALYSIS_PROMPT: &str = "ai-teacher-scene.md";
 // 2026-11-29：详细听力教学 Prompt 配合协议模板会超过旧 24 KiB，统一上限改为 48 KiB。
@@ -167,6 +170,8 @@ fn grouped_directory(dir: &Path, folder: &str, create: bool) -> CommandResult<Op
 
 // 2026-12-10：已注册文档优先使用归类后的文件，保留旧版根目录和显式子目录文档的读写。
 fn prompt_path(dir: &Path, id: &str) -> CommandResult<PathBuf> {
+    // 2026-12-20：同名分组模板存在时，根目录副本使用独立标识，只能定位普通 Markdown 文件。
+    if let Some(file) = id.strip_prefix("./") { return existing_note(dir, file); }
     if let Some((folder, file)) = id.split_once('/') {
         let group = grouped_directory(dir, folder, false)?.ok_or("找不到 Prompt 文件夹。")?;
         return existing_note(&group, file);
@@ -194,7 +199,15 @@ impl PromptDocuments {
 }
 
 #[derive(Serialize)]
+// 2026-12-20：编辑器区分实际文件与业务调用的逻辑 ID。
+#[serde(rename_all = "camelCase")]
 pub struct PromptEntry {
+    path: PathBuf,
+    kind: &'static str,
+    task: Option<&'static str>,
+    prompt_id: Option<&'static str>,
+    active_path: Option<PathBuf>,
+    protocols: Option<BTreeMap<&'static str, String>>,
     id: String,
     title: String,
     // 2026-12-10：文件树按实际子目录或旧版文档的模块归类。
@@ -286,14 +299,16 @@ pub(crate) fn list_prompt_at(dir: &std::path::Path) -> CommandResult<Vec<PromptE
     });
     */
     // 2026-12-10：同时列出一级子目录和旧版根目录，同一内置文档用一个稳定的标识。
-    list_prompt_entries(dir, None, &mut items)?;
+    // list_prompt_entries(dir, None, &mut items)?;
+    list_prompt_entries(dir, dir, None, &mut items)?;
     for entry in fs::read_dir(dir).map_err(message)? {
         let entry = entry.map_err(message)?;
         if !entry.file_type().map_err(message)?.is_dir() { continue; }
         let Ok(folder) = entry.file_name().into_string() else { continue; };
         if note_title(&format!("{folder}.md")).is_none() { continue; }
         if let Some(group) = grouped_directory(dir, &folder, false)? {
-            list_prompt_entries(&group, Some(&folder), &mut items)?;
+            // list_prompt_entries(&group, Some(&folder), &mut items)?;
+            list_prompt_entries(dir, &group, Some(&folder), &mut items)?;
         }
     }
     let folder_rank = |folder: &str| FOLDER_ORDER.iter().position(|name| *name == folder).unwrap_or(FOLDER_ORDER.len());
@@ -305,36 +320,99 @@ pub(crate) fn list_prompt_at(dir: &std::path::Path) -> CommandResult<Vec<PromptE
             .then_with(|| left.title.cmp(&right.title))
             .then_with(|| left.id.cmp(&right.id))
     });
-    items.dedup_by(|left, right| left.id == right.id);
+    // items.dedup_by(|left, right| left.id == right.id);
+
     Ok(items)
 }
 
 // 2026-12-10：内置文档的短标识独立于路径，自定义文件保留其真实文件夹名称。
-fn list_prompt_entries(dir: &Path, folder: Option<&str>, items: &mut Vec<PromptEntry>) -> CommandResult<()> {
+// fn list_prompt_entries(dir: &Path, folder: Option<&str>, items: &mut Vec<PromptEntry>) -> CommandResult<()> {
+// 2026-12-20：仅用已知旧文件名标注历史用途，不读取归档目录，也不推断任意个人文档的用途。
+fn historical_task(file: &str) -> Option<&'static str> {
+    match file {
+        "speaking-coach.md" => Some("旧版口语分析，现用 speaking-analysis.md"),
+        "speaking-progress.md" => Some("旧版口语对比，现用 study-summary.md"),
+        "ai-teacher-scene.md" => Some("旧版听力场景汇总，现用 study-summary.md"),
+        "writing-coach.md" => Some("旧版写作教练，现用 writing-task1.md 和 writing-task2.md"),
+        "writing-coach-task1-v2.md" | "IELTS-Writing-Task1-Skill.md" | "IELTS-Writing-Task1-Skill-V2.md" =>
+            Some("旧版小作文批改，现用 writing-task1.md"),
+        "IELTS-Writing-Task2-Skill.md" => Some("旧版大作文批改，现用 writing-task2.md"),
+        "写作Task1-整体汇总分析.md" | "写作Task1-题型汇总分析.md" | "写作Task2-整体汇总分析.md"
+        | "写作Task2-题型汇总分析.md" | "写作Task2-话题汇总分析.md"
+        | "writing-diagnosis-task1-overall.md" | "writing-diagnosis-task1-type.md"
+        | "writing-diagnosis-task2-overall.md" | "writing-diagnosis-task2-type.md" | "writing-diagnosis-task2-topic.md" =>
+            Some("旧版写作汇总，现用 study-summary.md"),
+        TEACHER_SYSTEM | TEACHER_REPAIR => Some("听力协议的历史副本，实际使用程序内嵌版本"),
+        _ => None,
+    }
+}
+
+fn list_prompt_entries(root: &Path, dir: &Path, folder: Option<&str>, items: &mut Vec<PromptEntry>) -> CommandResult<()> {
     for entry in fs::read_dir(dir).map_err(message)? {
         let entry = entry.map_err(message)?;
         if !entry.file_type().map_err(message)?.is_file() { continue; }
         let Ok(file) = entry.file_name().into_string() else { continue; };
         let Some(stem) = note_title(&file) else { continue; };
-        let group = prompt_folder(&file);
-        let builtin = DEFAULTS.iter().find(|(name, _, _)| *name == file.as_str())
-            .filter(|_| folder.is_none_or(|folder| folder == group));
-        let (id, title) = if let Some((_, title, _)) = builtin {
-            (file.clone(), (*title).to_owned())
-        } else {
-            (folder.map_or_else(|| file.clone(), |folder| format!("{folder}/{file}")), stem.to_owned())
+        // let group = prompt_folder(&file);
+        // let builtin = DEFAULTS.iter().find(|(name, _, _)| *name == file.as_str())
+        // .filter(|_| folder.is_none_or(|folder| folder == group));
+        // let (id, title) = if let Some((_, title, _)) = builtin {
+        // (file.clone(), (*title).to_owned())
+        // } else {
+        // (folder.map_or_else(|| file.clone(), |folder| format!("{folder}/{file}")), stem.to_owned())
+        // };
+        // items.push(PromptEntry { id, title, folder: folder.unwrap_or(if builtin.is_some() { group } else { "其他" }).to_owned() });
+        // 2026-12-20：与实际推理同用 prompt_path，保留所有同名文档供逐份查阅。
+        let builtin = DEFAULTS.iter().find(|(name, _, _)| *name == file
+            || (cfg!(windows) && name.eq_ignore_ascii_case(&file)));
+        let prompt_id = builtin.map(|entry| entry.0);
+        let active_path = prompt_id.and_then(|name| prompt_path(root, name).ok());
+        let path = entry.path();
+        let active = active_path.as_ref().is_some_and(|p| p == &path
+            || (cfg!(windows) && p.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())));
+        let legacy = historical_task(&file);
+        let kind = if active { "active" } else if builtin.is_some() { "shadowed" }
+            else if legacy.is_some() { "legacy" } else { "personal" };
+        let id = match (prompt_id, folder) {
+            (Some(name), _) if active => name.to_owned(),
+            (_, Some(folder)) => format!("{folder}/{file}"),
+            (Some(_), None) => format!("./{file}"),
+            _ => file.clone(),
         };
-        items.push(PromptEntry { id, title, folder: folder.unwrap_or(if builtin.is_some() { group } else { "其他" }).to_owned() });
+        let task = match builtin {
+            Some(&(SYSTEM_PROMPT, _, _)) => Some("听力、阅读、口语考官与分析、写作批改及学情汇总的系统指令"),
+            Some(&(_, title, _)) => Some(title),
+            None => legacy,
+        };
+        let title = if active { builtin.unwrap().1 } else { stem };
+        items.push(PromptEntry {
+            id, title: title.to_owned(), folder: folder.unwrap_or_else(|| prompt_id.map_or("其他", prompt_folder)).to_owned(),
+            kind, task, path, active_path, prompt_id,
+            protocols: (active && prompt_id == Some(TEACHER_LISTENING)).then(|| BTreeMap::from([
+                (TEACHER_SYSTEM, revision(SYSTEM_PROTOCOL)), (TEACHER_REPAIR, revision(REPAIR_PROTOCOL)),
+            ])),
+        });
+    }
+    Ok(())
+}
+
+// #[tauri::command]
+// pub fn read_prompt_document(app: AppHandle, prompts: State<'_, PromptDocuments>, id: String) -> CommandResult<PromptDocument> {
+// 2026-12-20：分组或绑定改变时拒绝把编辑内容写到同名的另一份文件。
+fn check_path(path: &Path, expected: Option<&Path>) -> CommandResult<()> {
+    if expected.is_some_and(|p| p != path) {
+        return Err("Prompt 生效路径已变化。请复制草稿并刷新文档列表。".into());
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn read_prompt_document(app: AppHandle, prompts: State<'_, PromptDocuments>, id: String) -> CommandResult<PromptDocument> {
+pub fn read_prompt_document(app: AppHandle, prompts: State<'_, PromptDocuments>, id: String, expected_path: Option<PathBuf>) -> CommandResult<PromptDocument> {
     let _lock = prompts.lock()?;
     // let path = existing_note(&directory(&app)?, &id)?;
     // 2026-12-10：编辑器从对应模块目录读取正文。
     let path = prompt_path(&directory(&app)?, &id)?;
+    check_path(&path, expected_path.as_deref())?;
     let content = fs::read_to_string(path).map_err(message)?;
     Ok(PromptDocument { revision: revision(&content), content })
 }
@@ -342,17 +420,26 @@ pub fn read_prompt_document(app: AppHandle, prompts: State<'_, PromptDocuments>,
 #[tauri::command]
 pub fn save_prompt_document(
     app: AppHandle, prompts: State<'_, PromptDocuments>, id: String, content: String, expected_revision: String,
+    expected_path: PathBuf,
 ) -> CommandResult<PromptDocument> {
     let _lock = prompts.lock()?;
     let dir = directory(&app)?;
-    save_prompt_at(&dir, &id, &content, &expected_revision)
+    // save_prompt_at(&dir, &id, &content, &expected_revision)
+    let path = prompt_path(&dir, &id)?;
+    check_path(&path, Some(&expected_path))?;
+    save_prompt_file(&path, &content, &expected_revision)
 }
 
 // 2026-11-28：设置页和隔离测试走同一保存及版本校验。
+#[cfg(test)]
 pub(crate) fn save_prompt_at(dir: &std::path::Path, id: &str, content: &str, expected_revision: &str) -> CommandResult<PromptDocument> {
     // let path = existing_note(dir, id)?;
     // 2026-12-10：保存用与阅读、推理相同的目录定位规则。
     let path = prompt_path(dir, id)?;
+    save_prompt_file(&path, content, expected_revision)
+}
+
+fn save_prompt_file(path: &Path, content: &str, expected_revision: &str) -> CommandResult<PromptDocument> {
     let original = fs::read_to_string(&path).map_err(message)?;
     if revision(&original) != expected_revision {
         return Err("文档已在外部修改。请复制当前编辑内容后重新打开文档。".into());
@@ -411,8 +498,10 @@ pub(crate) fn read_listening_templates(app: &AppHandle, prompts: &PromptDocument
 // 2026-12-16：用户编辑同一份系统提示词。结构协议和修复指令随应用提供，保留历史任务的三个协议标识。
 pub(crate) fn teacher_templates_at(dir: &Path) -> CommandResult<[PromptDocument; 2]> {
     let base = load_template(dir, SYSTEM_PROMPT)?;
-    let content = format!("{}\n\n{}", base.content, include_str!("../../default-prompts/protocol/ai-teacher-system.md"));
-    let repair = include_str!("../../default-prompts/protocol/ai-teacher-repair.md").to_owned();
+    // let content = format!("{}\n\n{}", base.content, include_str!("../../default-prompts/protocol/ai-teacher-system.md"));
+    // let repair = include_str!("../../default-prompts/protocol/ai-teacher-repair.md").to_owned();
+    let content = format!("{}\n\n{}", base.content, SYSTEM_PROTOCOL);
+    let repair = REPAIR_PROTOCOL.to_owned();
     Ok([PromptDocument { revision: revision(&content), content },
         PromptDocument { revision: revision(&repair), content: repair }])
 }
@@ -440,6 +529,14 @@ pub(crate) fn compose<'a>(
     app: &AppHandle, prompts: &PromptDocuments, ids: impl IntoIterator<Item = &'a str>,
     variables: &BTreeMap<String, String>,
 ) -> CommandResult<String> {
+    compose_checked(app, prompts, ids, variables, None)
+}
+
+// 2026-12-20：版本比对和实际发送的渲染共用一次读取，排除检查后再读文件的竞态。
+pub(crate) fn compose_checked<'a>(
+    app: &AppHandle, prompts: &PromptDocuments, ids: impl IntoIterator<Item = &'a str>,
+    variables: &BTreeMap<String, String>, expected: Option<&BTreeMap<String, String>>,
+) -> CommandResult<String> {
     let _lock = prompts.lock()?;
     let dir = markdown_directory(app, "prompts", true)?;
     // 2026-11-28：原有考官读取不依赖教师文档初始化。
@@ -454,6 +551,9 @@ pub(crate) fn compose<'a>(
         note_title(id).ok_or_else(|| format!("Prompt 文档标识无效：{id}。"))?;
         let path = prompt_path(&dir, id).map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
         let text = fs::read_to_string(path).map_err(|error| format!("无法读取 Prompt 文档 {id}。{error}"))?;
+        if expected.is_some_and(|versions| versions.get(id) != Some(&revision(&text))) {
+            return Err(format!("汇总已停止。Prompt {id} 已变化，请核对后重新汇总。"));
+        }
         let rendered = render(&text, variables).map_err(|error| format!("Prompt 文档 {id}：{error}"))?;
         if !rendered.trim().is_empty() { sections.push(rendered.trim().to_owned()); }
     }

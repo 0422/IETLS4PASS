@@ -24,6 +24,21 @@ export function resourceFile(kind: Exclude<StudyResourceKind, "kokoro">, relativ
   return resourceBase(kind) + relative.split("/").map(encodeURIComponent).join("/");
 }
 
+// 2026-12-20：首次启动可以没有阅读、9988 清单。只把 404 视为未提供，保留读取及格式错误。
+export async function optionalResourceIndex<T>(url: string): Promise<T | null> {
+  const response = await fetch(url);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`无法读取资料清单（${response.status}）。`);
+  try {
+    const data = await response.json();
+    if (data === null) throw new SyntaxError();
+    return data;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error("资料清单不是有效的 JSON，请检查资源目录中的文件。");
+    throw error;
+  }
+}
+
 // 2026-11-23：切换模型目录时重新加载推理线程和音色缓存。
 let modelDirectoryVersion = 0;
 export const kokoroDirectoryVersion = () => modelDirectoryVersion;

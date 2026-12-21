@@ -9,10 +9,53 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
   }
   return nextResolve(specifier, context);
 } });
-const { collectListeningCandidates, mergeListeningWords, listeningVocabularyWords } = await import("../src/domain/listeningVocabulary.ts");
+// const { collectListeningCandidates, mergeListeningWords, listeningVocabularyWords } = await import("../src/domain/listeningVocabulary.ts");
+// 2026-12-19：当前库重新提取来源，旧状态必须确认，不能重新带入旧库的原文。
+const { collectListeningCandidates, mergeListeningWords, listeningVocabularyWords, claimListeningState, listeningState,
+  listeningStateId, rebuildListeningWords, readLegacyListeningVocabulary, listeningVocabularyStorageKey } =
+  await import("../src/domain/listeningVocabulary.ts");
 hooks.deregister();
 
 const at = "2026-12-03T10:00:00Z";
+test("旧听力词表只读隔离，认领去重且不导入旧错答、出处或无关词", (t) => {
+  const value = JSON.stringify({ words: [
+    { word: "House", reviews: 8, mastered: true, times: 9, wrongAnswer: "old", context: "旧题", note: "旧笔记" },
+    { word: "unrelated", times: 2 },
+  ] });
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key) => { assert.equal(key, listeningVocabularyStorageKey); return value; },
+    setItem: assert.fail, removeItem: assert.fail,
+  } });
+  t.after(() => { if (storage) Object.defineProperty(globalThis, "localStorage", storage); else delete globalThis.localStorage; });
+  const before = readLegacyListeningVocabulary();
+  const items = [{ word: "house", source: "highlight", sourceTitle: "新题", context: "新题原文", occurrenceIds: ["new"] }];
+  assert.equal(rebuildListeningWords(items, [], at)[0].reviews, 0);
+  const states = claimListeningState([], before.words[0]);
+  assert.deepEqual(states, [{ key: "house", reviews: 8, mastered: true, legacyTimes: 9 }]);
+  assert.deepEqual(claimListeningState(states, before.words[0]), states);
+  const restored = listeningState([{ id: listeningStateId, value: JSON.parse(JSON.stringify(states)) }]);
+  const words = rebuildListeningWords(items, restored, at);
+  assert.equal(words.length, 1);
+  assert.equal(words[0].context, "新题原文");
+  assert.equal(words[0].wrongAnswer, undefined);
+  assert.equal(words[0].reviews, 8);
+  assert.equal(words[0].times, 9);
+  assert.deepEqual(rebuildListeningWords([], restored, at), []);
+  assert.deepEqual(readLegacyListeningVocabulary(), before);
+});
+
+test("同词换库只统计当前来源，重复刷新不会改变已有日期", () => {
+  const source = (context) => [{ id: "question:q1", value: [{ text: "House", learning: {
+    id: "same", reasons: ["word"], createdAt: at, context,
+  } }] }];
+  const build = (context, now) => rebuildListeningWords(collectListeningCandidates([], source(context), {}), [], now);
+  assert.equal(build("第一库", at)[0].context, "第一库");
+  const next = build("第二库", "2026-12-04");
+  assert.equal(next[0].context, "第二库");
+  assert.equal(next[0].times, 1);
+  assert.deepEqual(build("第二库", "2026-12-05"), next);
+});
 const mark = (id, text, reasons = ["unknown"], note = "") => ({ blockId: "example", start: 0, end: text.length, text,
   learning: { id, reasons, note } });
 
