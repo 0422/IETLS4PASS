@@ -6,7 +6,9 @@ import { Link } from "react-router-dom";
 import { planForCompletion, reviewPlanId } from "../../domain/readingReview";
 import type { ReviewPlan } from "../../domain/readingReview";
 import { initializeReadingTiming } from "../../domain/readingTiming";
-import { answeredReadingQuestions, scoreReading, SCORING_VERSION } from "../../domain/scoring";
+// 2026-12-21：与听力使用同一套超选检查。
+// import { answeredReadingQuestions, scoreReading, SCORING_VERSION } from "../../domain/scoring";
+import { answeredReadingQuestions, choiceProgress, scoreReading, SCORING_VERSION } from "../../domain/scoring";
 // import type { Answers, PracticeDraft, PracticeRecord, ReadingAnnotations, ReadingAsset } from "../../domain/types";
 // 2026-12-19：随判分冻结当时的题面摘要，恢复提交沿用原结果，不补填新摘要。
 import type { Answers, PracticeDraft, PracticeRecord, ReadingAnnotations } from "../../domain/types";
@@ -19,6 +21,10 @@ import { desktop, documentsKey, errorText, recordsKey } from "../../services/des
 // 2026-12-08：助手读取正在作答的篇目和当前答案。
 import { assistantPracticeData, useAssistantPageContext } from "../../services/assistantContext";
 import { AnswerReview } from "./AnswerReview";
+// 2026-12-21：本机交卷后可立即选择错因、复测或安排单题提醒。
+import { PracticeFeedback } from "../PracticeFeedback";
+// 2026-12-21：第一次复测前遮住原答案和解析，允许直接跳过进入原回放。
+import { ObjectiveRetest } from "../ObjectiveRetest";
 import { emptyAnnotations, ReadingNotes } from "./ReadingNotes";
 import { ReadingPaper } from "./ReadingPaper";
 // 2026-12-16：已保存的篇目可在题面旁查看单篇分析。
@@ -76,7 +82,12 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
   // useAssistantPageContext("阅读", () => ({
   const submitted = result ?? frozen;
   const verified = !submitted || readingVersion(submitted, asset.readingSourceHash) === "match";
-  useAssistantPageContext(verified ? "阅读" : undefined, () => ({
+  // 2026-12-21：独立复测不复用原答卷的助手页面信息。
+  const [revealed, setRevealed] = useState(false);
+  const blind = !revealed && writerId && result && verified && !!result.readingSourceHash
+    && (annotations.markedQuestions.length > 0 || result.details?.some((row) => row.points < row.possible));
+  // useAssistantPageContext(verified ? "阅读" : undefined, () => ({
+  useAssistantPageContext(verified && !blind ? "阅读" : undefined, () => ({
     module: "reading", title: exam.meta.title,
     // attempt: { kind: "reading", bankId: initial.bankId, examId: exam.examId, recordId: result?.id },
     attempt: { kind: "reading", bankId: initial.bankId, examId: exam.examId, readingSourceHash: asset.readingSourceHash, recordId: result?.id },
@@ -164,6 +175,21 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
 
   async function submit() {
     if (busy.current || ended.current || !coverage || coverage.missing.length || !writer.owned.current) return;
+    // 2026-12-21：冻结前检查空答、标记和未选足的题组，重试已冻结的交卷无需二次确认。
+    if (!latest.current.frozen) {
+      const values = latest.current.answers;
+      const extra = choiceProgress(exam, values).find(({ count, limit }) => count > limit);
+      if (extra) {
+        setError(`第 ${extra.label} 题已选 ${extra.count} 项，最多选 ${extra.limit} 项。请取消多余选项。`);
+        return;
+      }
+      const done = answeredReadingQuestions(exam, values);
+      const missing = exam.questionOrder.filter((id) => !done.has(id));
+      const labels = (ids: string[]) => ids.map((id) => exam.questionDisplayMap?.[id] ?? id.replace(/^q/, "")).join("、");
+      const marked = latest.current.annotations.markedQuestions;
+      const issues = [missing.length && `未答完第 ${labels(missing)} 题`, marked.length && `标记了第 ${labels(marked)} 题`].filter(Boolean);
+      if (issues.length && !window.confirm(`${issues.join("。")}。仍要提交吗？`)) return;
+    }
     busy.current = true;
     setPending(true);
     setError("");
@@ -225,6 +251,15 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
   const answered = answeredReadingQuestions(exam, answers);
   const editable = !paused && !pending && !frozen && !result;
   if (result && !verified) return <HistoricalReading record={result} current={asset.readingSourceHash} notes={annotations.notes} />;
+  // 2026-12-21：只公布总成绩，保留原稿和计时；当场重答不推迟次日复习。
+  if (result && blind) return <section className="practice reading-attempt" ref={root}>
+    <Link to="/library" className="back-link"><ArrowLeft size={16} />返回阅读题库</Link>
+    <h1>{exam.meta.title}</h1>
+    <p role="status">已交卷 · {accuracy(result)}。可先独立重答失分题和标记题，再看原作答与解析。</p>
+    <ObjectiveRetest exam={exam} record={result} marked={annotations.markedQuestions} reveal={() => setRevealed(true)}
+      renderPaper={(input) => <ReadingPaper {...input} exam={exam} mediaUrl={mediaUrl ?? media}
+        disableAnswerAutocomplete onCoverage={() => {}} />} />
+  </section>;
 
   // 2026-11-21：阅读作答的原文和题目随正文高度伸缩，交卷后恢复常规纵向布局。
   // 2026-11-21：作答页头按正文宽度安排返回、进度和计时操作。
@@ -311,6 +346,8 @@ export function ReadingAttempt({ asset, draftId, initial, recovered, writerId, m
         {historyOpen && <ReadingHistory bankId={initial.bankId} examId={exam.examId} title={result.title} onClose={() => setHistoryOpen(false)} />}
       </div>
       {writerId && <ReadingTimingPanel record={result} />}
+      {writerId && <PracticeFeedback record={result} marked={annotations.markedQuestions}
+        locate={(id) => { if (root.current) showReadingLocation(root.current, id); }} />}
       <AnswerReview details={result.details ?? []} explanation={explanation} onLocate={(id, note) => {
         if (root.current) showReadingLocation(root.current, id, note);
       }} />

@@ -34,7 +34,13 @@ import { applyVocabularyEdits, vocabularyRemovals } from "../services/vocabulary
 // 2026-12-03：下拉选项与打字训练共用词表登记和名称。
 import { useVocabularyEntries, vocabularyListLabels } from "./useVocabularyEntries";
 import { VocabularyBrowser } from "./VocabularyBrowser";
+// 2026-12-21：提取复习计算，错词必须先独立拼写，普通词卡保留翻面学习。
+import { reviewWord, spellingHint, spellingMatches, type ReviewChoice } from "../domain/vocabularyReview";
+import type { VocabularyEntry } from "../domain/vocabulary";
+import { typingDifference } from "../domain/typingDifference";
+import type { Document } from "../services/desktop";
 
+/* 2026-12-21：复习间隔和错词校验统一由 vocabularyReview 计算，旧算法保留供核对。
 const grades = { wrong: 0, hard: 3, good: 4, easy: 5 } as const;
 type Grade = keyof typeof grades;
 // 2026-11-19：词汇练习使用 IELTS 核心词表和阅读生词。
@@ -53,6 +59,45 @@ function schedule(previous: WordProgress | undefined, grade: Grade): WordProgres
   next.setDate(next.getDate() + interval);
   return { easeFactor, repetitions, interval, nextReview: next.toISOString(), lastReviewed: now.toISOString() };
 }
+*/
+type Round = NonNullable<WordProgress["pendingRound"]> & { due: number };
+
+// 2026-12-21：首次作答前不展示目标词，核对后复用打字练习的差异位置和已有复习保存按钮。
+function RecallCard({ entry, hint, disabled, onReview }: {
+  entry: VocabularyEntry; hint: string; disabled: boolean; onReview: (choice: ReviewChoice) => void;
+}) {
+  const [answer, setAnswer] = useState("");
+  const [recall, setRecall] = useState<WordProgress["lastRecall"]>();
+  const diff = recall === "different" && entry.word.length <= 120 ? typingDifference(entry.word, answer) : undefined;
+  return <section className="card flashcard" aria-label="错词复习">
+    <BookText size={22} />
+    <h2>回忆拼写</h2>
+    <p>{hint}</p>
+    {!recall ? <form className="table-actions" onSubmit={(event) => {
+      event.preventDefault();
+      if (answer.trim() && !disabled) setRecall(spellingMatches(entry, answer) ? "correct" : "different");
+    }}>
+      <input lang="en" aria-label="写出目标词" value={answer} maxLength={120} disabled={disabled}
+        autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+        onChange={(event) => setAnswer(event.target.value)} />
+      <button className="button primary" type="submit" disabled={disabled || !answer.trim()}>核对拼写</button>
+      <button type="button" className="text-button" disabled={disabled} onClick={() => setRecall("revealed")}>没想起，查看答案</button>
+    </form> : <>
+      <p role="status">{recall === "correct" ? "独立拼对了" : recall === "revealed" ? "已查看答案" : "与本词条的可接受拼写不同"}</p>
+      {recall !== "revealed" && <p>你的输入 · <span lang="en">{answer}</span></p>}
+      <p>目标词 · <strong lang="en">{Array.from(entry.word, (char, i) =>
+        diff?.targetMarks.includes(i) ? <mark key={i}>{char}</mark> : char)}</strong></p>
+      {entry.example && <p lang="en" className="muted">{entry.example}</p>}
+      <div className="flashcard-actions">
+        {recall === "correct" ? ([["hard", "困难"], ["good", "一般"], ["easy", "简单"]] as const).map(([grade, label]) =>
+          <button className="button secondary" key={grade} type="button" disabled={disabled}
+            onClick={() => onReview({ grade, recall })}>{label}</button>)
+          : <button className="button primary" type="button" disabled={disabled}
+              onClick={() => onReview({ grade: "wrong", recall })}>保存并明天再练</button>}
+      </div>
+    </>}
+  </section>;
+}
 
 export function Vocabulary() {
   // 2026-11-20：进入时浏览词表，复习由工具栏开启。
@@ -67,7 +112,9 @@ export function Vocabulary() {
   const [reviewing, setReviewing] = useState(scheduledOnly);
   const [editing, setEditing] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const [rounds, setRounds] = useState<Record<string, Round>>({});
+  // 2026-12-21：恢复未完成的新词练习，只有轮内间隔由本次页面管理。
+  // const [rounds, setRounds] = useState<Record<string, Round>>({});
+  const [turnsDue, setTurnsDue] = useState<Record<string, number>>({});
   const [turn, setTurn] = useState(0);
   const [spelling, setSpelling] = useState(false);
   const [typed, setTyped] = useState("");
@@ -125,6 +172,14 @@ export function Vocabulary() {
     queryKey: documentsKey("vocabulary"), queryFn: () => desktop.documents<WordProgress>("vocabulary"), enabled: desktopAvailable(),
   });
   const entries = new Map((progress.data ?? []).map((item) => [item.id, item.value]));
+  // 2026-12-21：只从已落库的进度重建轮内状态，恢复时优先处理未完成的词。
+  const rounds = useMemo(() => {
+    const pending: Record<string, Round> = {};
+    for (const { id, value } of progress.data ?? []) {
+      if (value.pendingRound) pending[id] = { ...value.pendingRound, due: turnsDue[id] ?? 0 };
+    }
+    return pending;
+  }, [progress.data, turnsDue]);
   const next = (value: string) => entries.get(value)?.nextReview ?? "";
   /* 2026-11-20：当前词表和复习队列同时应用改动，复习标识仍为原拼写。
   // 2026-11-23：先计算已保存的词表，再共享即时隐藏结果给列表、分页、复习和导出。
@@ -142,6 +197,7 @@ export function Vocabulary() {
   const word = due.find((item) => (rounds[item.id]?.due ?? Infinity) <= turn)
     ?? due.find((item) => !rounds[item.id]) ?? [...due].sort((a, b) => rounds[a.id].due - rounds[b.id].due)[0];
   const phase = word ? rounds[word.id] : undefined;
+  const hint = reviewing && word ? spellingHint(word, list) : undefined;
   function resetCard() {
     setRevealed(false);
     setSpelling(false);
@@ -150,6 +206,7 @@ export function Vocabulary() {
     setFeedback("");
   }
   const store = useMutation({
+    /* 2026-12-21：仅保留一处间隔和进度算法，拼写错误优先于主观难度。
     mutationFn: async (choice: Grade) => {
       if (!word) return undefined;
       // 2026-11-20：改拼写后继续写入原条目的复习进度。
@@ -173,21 +230,52 @@ export function Vocabulary() {
           progress: base, count: learning.count + 1, verification: false, due: repeatAfter(),
         };
       }
-      if (!nextRound) await desktop.put("vocabulary", key, schedule(base, grade));
+      // 2026-12-21：每次确认都保存，答错重置连续次数时保留累计次数。
+      // if (!nextRound) await desktop.put("vocabulary", key, schedule(base, grade));
+      const lastReviewed = new Date().toISOString();
+      const value: WordProgress = {
+        ...(nextRound ? nextRound.progress : schedule(base, grade)),
+        lastReviewed,
+        reviewCount: (previous?.reviewCount ?? (previous?.lastReviewed ? Math.max(1, previous.repetitions) : 0)) + 1,
+        countIsMinimum: Boolean(previous && (previous.countIsMinimum || previous.reviewCount == null)),
+        pendingRound: nextRound ? { count: nextRound.count, verification: nextRound.verification } : undefined,
+      };
+      if (nextRound) value.nextReview = lastReviewed;
+      await desktop.put("vocabulary", key, value);
       return { key, nextRound };
+    },
+    */
+    mutationFn: async (choice: ReviewChoice) => {
+      if (!word || !progress.isSuccess) return;
+      const key = word.id;
+      const { value, due } = reviewWord(entries.get(key), choice, turn, choice.recall ? 0 : mistakes);
+      await desktop.put("vocabulary", key, value);
+      return { key, value, due };
     },
     onSuccess: async (outcome) => {
       if (outcome) {
-        setRounds((current) => {
+        // 2026-12-21：先回填已确认的进度，避免延迟刷新时把上一张卡当作新题。
+        const queryKey = documentsKey("vocabulary");
+        await cache.cancelQueries({ queryKey });
+        cache.setQueryData<Document<WordProgress>[]>(queryKey, (rows) => [
+          ...(rows ?? []).filter(({ id }) => id !== outcome.key),
+          { collection: "vocabulary", id: outcome.key, value: outcome.value },
+        ]);
+        // 2026-12-21：轮内只保留下一张卡的次序，避免用旧缓存覆盖复习状态。
+        // setRounds((current) => {
+        setTurnsDue((current) => {
           const next = { ...current };
-          if (outcome.nextRound) next[outcome.key] = outcome.nextRound;
+          // if (outcome.nextRound) next[outcome.key] = outcome.nextRound;
+          if (outcome.due != null) next[outcome.key] = outcome.due;
           else delete next[outcome.key];
           return next;
         });
         setTurn((count) => count + 1);
       }
       resetCard();
-      if (!outcome?.nextRound) await cache.invalidateQueries({ queryKey: documentsKey("vocabulary") });
+      // 2026-12-21：所有轮次均有已保存的状态。
+      // if (!outcome?.nextRound) await cache.invalidateQueries({ queryKey: documentsKey("vocabulary") });
+      await cache.invalidateQueries({ queryKey: documentsKey("vocabulary") });
     },
   });
   // 2026-12-01：词表随地址切换时退出复习和编辑，避免沿用上一张词表的卡片。
@@ -308,7 +396,12 @@ export function Vocabulary() {
         onEditingChange={(active) => { update.reset(); setEditing(active); }} />}
     </div>
     {/* 2026-11-20：保留背词卡片与拼写训练，进入复习后显示。 */}
-    {reviewing && (word ? <section className="card flashcard">
+    {/* 2026-12-21：有可用提示的听力和写作错词先遮词复测，普通词和没有线索的词仍可查看。 */}
+    {/* {reviewing && (word ? <section className="card flashcard"> */}
+    {reviewing && (word && hint ? <RecallCard key={JSON.stringify([word.id, word.word, turn])}
+      entry={word} hint={hint} disabled={!desktopAvailable() || !progress.isSuccess || store.isPending}
+      onReview={(choice) => void trackWorkspaceWrite(store.mutateAsync(choice)).catch(() => {})} />
+      : word ? <section className="card flashcard">
       <BookText size={22} />
       <h2 lang={spelling ? "zh" : "en"}>{spelling ? "拼写练习" : word.word}</h2><p className="muted">{spelling ? "" : word.phonetic}</p>
       {phase && <p className="muted">{phase.verification ? "轮内复习 · 简单词验证" : `轮内复习 · 第 ${phase.count} 次`}</p>}
@@ -318,16 +411,23 @@ export function Vocabulary() {
       {revealed ? <><p>{word.meaning}</p>{!spelling && <p lang="en" className="muted">{word.example}</p>}
         {spelling ? <form className="table-actions" onSubmit={(event) => {
           event.preventDefault();
-          const correct = typed.trim().toLowerCase() === word.word.trim().toLowerCase();
+          // 2026-12-21：翻卡后练习也识别词条明确给出的其他正确拼法。
+          // const correct = typed.trim().toLowerCase() === word.word.trim().toLowerCase();
+          const correct = spellingMatches(word, typed);
           if (!correct) setMistakes((value) => value + 1);
           setFeedback(correct ? "拼写正确" : "拼写需要再试");
         }}><input value={typed} onChange={(event) => setTyped(event.target.value)} aria-label="输入单词拼写" />
-          <button className="button secondary" type="submit">核对拼写</button><span role="status">{feedback}</span>
+          {/* 2026-12-21：空答案不误记一次拼错。 */}
+          {/* <button className="button secondary" type="submit">核对拼写</button><span role="status">{feedback}</span> */}
+          <button className="button secondary" type="submit" disabled={!typed.trim()}>核对拼写</button><span role="status">{feedback}</span>
           <button type="button" className="text-button" onClick={() => setSpelling(false)}>显示单词</button></form>
           : <button type="button" className="text-button" onClick={() => setSpelling(true)}>试着拼写</button>}
         <div className="flashcard-actions">
           {([["wrong", "没想起"], ["hard", "困难"], ["good", "一般"], ["easy", "简单"]] as const).map(([grade, label]) =>
-            <button key={grade} className="button secondary" type="button" disabled={!desktopAvailable() || store.isPending} onClick={() => store.mutate(grade)}>{label}</button>)}
+            // 2026-12-21：等待本次复习写入，未读取到的历史进度不能当成新词覆盖。
+            // <button key={grade} className="button secondary" type="button" disabled={!desktopAvailable() || store.isPending} onClick={() => store.mutate(grade)}>{label}</button>)}
+            <button key={grade} className="button secondary" type="button" disabled={!desktopAvailable() || !progress.isSuccess || store.isPending}
+              onClick={() => void trackWorkspaceWrite(store.mutateAsync({ grade })).catch(() => {})}>{label}</button>)}
         </div></> : <button type="button" className="button primary" onClick={() => setRevealed(true)}>显示词义</button>}
     </section> : <p className="card">{loading || progress.isLoading ? "正在读取词表…" : "当前词表没有待复习的词。"}</p>)}
   </div>;

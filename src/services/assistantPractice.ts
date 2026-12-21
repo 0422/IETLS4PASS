@@ -6,6 +6,9 @@ export { maxPracticeQueries } from "../domain/assistantSession";
 import { cambridgeIdentity, listeningRows, listeningRowQuestionTypes, listeningRowTypesByQuestion, listeningScene,
   type ListeningDocument, type ListeningRow } from "../domain/listening";
 import { sceneForSection } from "../domain/listeningCatalog";
+// 2026-12-21：使用交卷当时记录的题型，避免后期换题库改变历史统计。
+import { listeningResultLabels } from "../domain/listeningExport";
+import { SCORING_VERSION } from "../domain/scoring";
 // import { mergeSpeakingTopics, speakingTopicId, type SpeakingTopic } from "../domain/speaking";
 // 2026-12-20：话题链接保留所属季度视图，历年题地址保持原样。
 import { mergeSpeakingTopics, speakingLink, speakingTopicId, type SpeakingTopic } from "../domain/speaking";
@@ -14,10 +17,14 @@ import { isSubmittedSpeakingSession, type SpeakingSession } from "../domain/spea
 import type { SpeakingAnalysis } from "../domain/speakingAnalysis";
 // import { speakingReportCurrent } from "../domain/studyDiagnosis";
 // 2026-12-20：按查询范围关联同一作答的有效分析，区分本机成绩、进行中反馈与正式提交。
-import { readingFeedback, speakingReportStatus, type ReadingAnalysis } from "../domain/studyDiagnosis";
+// 2026-12-21：助手及学情按同一套证据规则读取批改。
+// import { readingFeedback, speakingReportStatus, type ReadingAnalysis } from "../domain/studyDiagnosis";
+import { readingFeedback, speakingReportStatus, writingFeedback, type ReadingAnalysis } from "../domain/studyDiagnosis";
 // import type { ExamEntry, PassageHighlight, PracticeRecord, ReadingAnnotations, ReadingIndex } from "../domain/types";
 // 2026-12-13：逐题判分用于题型成绩，区分目录的分组覆盖。
 import type { AnswerResult, ExamEntry, PassageHighlight, PracticeRecord, ReadingAnnotations, ReadingIndex, ReadingWord } from "../domain/types";
+// 2026-12-21：助手与词表使用同份本地复习次数。
+import type { WordProgress } from "../domain/types";
 import type { WritingAnalysis, WritingQuestion, WritingSubmission } from "../domain/writing";
 // import { collectListeningCandidates, readListeningVocabulary } from "../domain/listeningVocabulary";
 // 2026-12-19：助手从当前工作区重建听力词表，沿用当前词条修改与删除标记。
@@ -195,8 +202,12 @@ function coverage(items: readonly Item[], attempts: Attempt[], axis: "科目" | 
       // result.points += source.record.points;
       // result.possible += source.record.possible;
       // 2026-12-13：指定题型时，汇总分只纳入该题型的已判分小题。
-      const scores = questionType ? (source.record.details ?? []).filter((answer) =>
-        answer.possible > 0 && listeningAnswerType(item, answer) === questionType) : undefined;
+      // 2026-12-21：传递原成绩用来区分新记录和需要兼容的旧记录。
+      const record = source.record;
+      // const scores = questionType ? (source.record.details ?? []).filter((answer) =>
+      //   answer.possible > 0 && listeningAnswerType(item, answer) === questionType) : undefined;
+      const scores = questionType ? (record.details ?? []).filter((answer) =>
+        answer.possible > 0 && listeningAnswerType(item, answer, record) === questionType) : undefined;
       if (!scores || scores.length) {
         result.gradedAttempts++;
         result.points += scores ? scores.reduce((sum, { points }) => sum + points, 0) : source.record.points;
@@ -243,7 +254,11 @@ function coverage(items: readonly Item[], attempts: Attempt[], axis: "科目" | 
 }
 
 // 2026-12-13：旧判分格式可能将单选、多选或匹配合并为同一种控件。优先用同题源题号区分。
-function listeningAnswerType(item: Item, answer: AnswerResult) {
+// 2026-12-21：仅已按新版保存的分类可以优先于索引。
+// function listeningAnswerType(item: Item, answer: AnswerResult) {
+function listeningAnswerType(item: Item, answer: AnswerResult, record: PracticeRecord) {
+  const saved = listeningResultLabels.get(answer.type);
+  if (saved && (record.raw as { scoringVersion?: string } | undefined)?.scoringVersion === SCORING_VERSION) return saved;
   const row = item.source?.kind === "listening" ? item.source.row : undefined;
   const typesByQuestion = listeningRowTypesByQuestion(row);
   if (Object.hasOwn(typesByQuestion, answer.questionId)) return typesByQuestion[answer.questionId];
@@ -275,7 +290,9 @@ function scoresByType(attempts: Attempt[], query: PracticeQuery, byScene = false
       // const type = answer.type || "未标注";
       // const key = JSON.stringify([item.subject, type]);
       // const result = entries.get(key) ?? { subject: item.subject, type, graded: 0, incorrect: 0, points: 0, possible: 0 };
-      const type = item.subject === "listening" ? listeningAnswerType(item, answer) : answer.type || "未标注";
+      // 2026-12-21：题型对比与目录筛选使用相同的历史分类规则。
+      // const type = item.subject === "listening" ? listeningAnswerType(item, answer) : answer.type || "未标注";
+      const type = item.subject === "listening" ? listeningAnswerType(item, answer, source.record) : answer.type || "未标注";
       if (query.questionType && type !== query.questionType) continue;
       const scene = byScene ? item.categories[0] : undefined;
       const key = JSON.stringify([item.subject, scene, type]);
@@ -546,7 +563,9 @@ export function createPracticeReader(currentPage?: () => AssistantPageContext | 
       }
       const writing = bySubmission.get(id);
       // return { ...summary, analysis: clip(report?.content, 3000), createdAt: report?.createdAt, model: report?.model,
-      return { ...summary, analysis: clip(writing?.content, 3000), createdAt: writing?.createdAt, model: writing?.model,
+      // 2026-12-21：排除不可靠的分数，保留同次作文的教学反馈。
+      // return { ...summary, analysis: clip(writing?.content, 3000), createdAt: writing?.createdAt, model: writing?.model,
+      return { ...summary, analysis: clip(writing ? writingFeedback(writing) : undefined, 3000), createdAt: writing?.createdAt, model: writing?.model,
         spellingErrors: writing?.spellingErrors?.slice(0, 16) };
     }));
     return { ...result, rows, reportWarnings: warnings, eligibleAttempts: attempts.length,
@@ -657,11 +676,14 @@ export function createPracticeReader(currentPage?: () => AssistantPageContext | 
     const listeningRequested = !query.subject || query.subject === "listening";
     const readingRequested = !query.subject || query.subject === "reading";
     // const [savedReading, savedHighlights] = await Promise.all([
-    const [savedReading, savedHighlights, settings, edits] = await Promise.all([
+    // 2026-12-21：仅在获准查询听力词汇时合并对应词条的进度。
+    // const [savedReading, savedHighlights, settings, edits] = await Promise.all([
+    const [savedReading, savedHighlights, settings, edits, progress] = await Promise.all([
       readingRequested ? desktop.documents<ReadingWord>("reading-words") : [],
       listeningRequested ? getHighlights() : [],
       listeningRequested ? desktop.documents<unknown>("settings") : [],
       listeningRequested ? desktop.documents<VocabularyEdit>("vocabulary-edits") : [],
+      listeningRequested ? desktop.documents<WordProgress>("vocabulary") : [],
     ]);
     const filtered = Boolean(query.part || query.category || query.itemId || query.recordId);
     // const candidates = listeningRequested ? collectListeningCandidates([], savedHighlights,
@@ -683,7 +705,9 @@ export function createPracticeReader(currentPage?: () => AssistantPageContext | 
     }
     const candidates = listeningRequested ? collectListeningCandidates(entries, savedHighlights, {}, records,
       new Map((await listening)?.rows.map((row) => [row.id, row.title]))) : [];
-    const words = rebuildListeningWords(candidates, listeningState(settings), new Date().toISOString());
+    // 2026-12-21：词表与助手共用同一个次数计算规则。
+    // const words = rebuildListeningWords(candidates, listeningState(settings), new Date().toISOString());
+    const words = rebuildListeningWords(candidates, listeningState(settings), new Date().toISOString(), progress);
     const stored = vocabularyEntries("listening", listeningVocabularyWords({ words }), edits)
       .map((entry) => ({ ...entry, ...entry.listening! }));
     const sourceTitles = new Set(attempts.map(({ item }) => n(item.title)));
@@ -692,9 +716,12 @@ export function createPracticeReader(currentPage?: () => AssistantPageContext | 
     const term = n(query.search);
     const rows = [
       ...stored.filter((word) => (!filtered || sourceTitles.has(n(word.sourceTitle))) && inDateRange(word.lastSeen, query))
-        .map(({ word, sourceTitle, meaning, source, context, wrongAnswer, note, times, mastered, lastSeen }) =>
+        // 2026-12-21：明确区分出现次数与实际复习次数。
+        // .map(({ word, sourceTitle, meaning, source, context, wrongAnswer, note, times, mastered, lastSeen }) =>
+        .map(({ word, sourceTitle, meaning, source, context, wrongAnswer, note, times, mastered, reviews, countIsMinimum, nextReview, lastSeen }) =>
           ({ subject: "listening", word, sourceTitle, meaning: clip(meaning, 500), source, context: clip(context, 600), wrongAnswer,
-            note: clip(note, 500), times, mastered, lastSeen })),
+            // note: clip(note, 500), times, mastered, lastSeen })),
+            note: clip(note, 500), times, mastered, reviews, countIsMinimum, nextReview, lastSeen })),
       // ...candidates.filter((word) => !stored.some(({ word: saved, sourceTitle }) => n(saved) === n(word.word)
       // && sourceTitle === word.sourceTitle) && (!(filtered || query.from || query.to) || sourceTitles.has(n(word.sourceTitle))))
       // .map(({ word, sourceTitle, context, note }) => ({ subject: "listening", word, sourceTitle, source: "已标记高亮",

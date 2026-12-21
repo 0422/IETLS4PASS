@@ -35,9 +35,15 @@ export function ListeningAnswerReview({ record, autoReveal = false }: {
     const container = element?.closest<HTMLElement>(".listening-question-content");
     if (!element || !container) return;
     const bounds = container.getBoundingClientRect();
-    const own = element.getBoundingClientRect();
-    if (own.top >= bounds.top && own.bottom <= bounds.bottom) return;
-    element.scrollIntoView({ block: "start" });
+    // 2026-12-21：跳到解析时优先让错因、提醒和答案一起出现，只滚动题目区域。
+    // const own = element.getBoundingClientRect();
+    // if (own.top >= bounds.top && own.bottom <= bounds.bottom) return;
+    // element.scrollIntoView({ block: "start" });
+    const actions = container.querySelector<HTMLElement>(".practice-feedback");
+    const top = (actions ?? element).getBoundingClientRect().top;
+    const bottom = element.getBoundingClientRect().bottom;
+    if (top >= bounds.top && bottom <= bounds.bottom) return;
+    container.scrollTop += top - bounds.top;
   }, [autoReveal]);
   const details = record.details ?? [];
   return <section ref={section} className="listening-review" aria-label="正确答案与答题笔记">

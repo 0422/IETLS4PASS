@@ -39,6 +39,31 @@ test("Task 2 正常终止与缺省终止均校验正文和附录", () => {
 
 const source = { id: "essay", questionId: "q", bankId: "bank", file: "q.json", task: "2", title: "Task 2" };
 const essay = { ...source, answer: "The enviroment matters. The enviroment needs care. We recieve aid. A student likes colour." };
+
+// 2026-12-21：用同一份合成作文检查越界评分、算术矛盾与错误的原文依据。
+test("大作文按四个有原文依据的整数分项重算，证据不足只保留教学反馈", () => {
+  const body = (section) => Array.from({length:7},(_,i)=>`### ${i}. 反馈\n\n${i===1 ? section : "教学内容"}`).join("\n")
+    + "\n<!-- writing-spelling-errors -->\n[]";
+  const rubric = "| TR | 7 | 观点 \`The enviroment\` | 深入 |\n| CC | 6 | 衔接 \`matters\` | 展开 |\n"
+    + "| LR | 6 | 搭配 \`needs care\` | 多样 |\n| GRA | 6 | 语法 \`A student\` | 改句 |";
+  assert.throws(()=>checkTask2Reply(body("TR 10 / 9，CC 5，LR 5，GRA 5，估分 9.0")),/0–9/);
+  assert.throws(()=>checkTask2Reply(body(rubric.replace("TR | 7","TR | 6.5"))),/整数/);
+  assert.throws(()=>checkTask2Reply(body(rubric).replace("[]","[1]")),/附录/);
+  const full = body("单篇 Band 9.0\n" + rubric);
+  checkTask2Reply(full);
+  const valid = writingAnalysisDocument(essay,full,"model");
+  assert.equal(valid.task2Score.mean,6.25);
+  assert.equal(valid.task2Score.overall,6.5);
+  assert.doesNotMatch(valid.content,/9\.0/);
+  // 2026-12-21：错引单词的一部分、缺失下一档差距都只能保留教学反馈。
+  for (const bad of [full.replace("needs care","invented quote"),full.replace("GRA","TR"),body("没有评分依据"),
+    full.replace("matters","matter"), full.replace("深入","")]) {
+    const result = writingAnalysisDocument(essay,bad,"model");
+    assert.equal(result.task2Score,null);
+    assert.doesNotMatch(result.content,/invented quote|9\.0/);
+    assert.match(result.content,/教学内容/);
+  }
+});
 const text = "### 4. 用词评价与示例\n\n| 原表达及位置 | 类型 | 推荐表达 | 原因 |\n|---|---|---|---|\n"
   + "| `enviroment`（第1段） | Error（拼写） | `environment` | 漏字 |\n"
   + "| `recieve` | Error | `receive` | 拼写错误，字母颠倒 |\n"

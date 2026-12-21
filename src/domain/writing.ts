@@ -48,6 +48,9 @@ export interface GradingFailure {
 }
 
 export interface WritingSubmission {
+  // 2026-12-21：明确区分基于原稿的修订和全新作答，修订目标只在本机查看。
+  revisionOf?: string;
+  revisionGoal?: string;
   previousId?: string | null;
   gradingFailures?: GradingFailure[];
   id: string;
@@ -67,6 +70,9 @@ export interface WritingSubmission {
 
 // 2026-12-01：未提交的正文和计时按题目保存，离开后可以继续。
 export interface WritingDraft {
+  // 2026-12-21：恢复正文时也恢复本次修改的来源与核对目标。
+  revisionOf?: string;
+  revisionGoal?: string;
   // 2026-12-20：恢复草稿时仍以开始作答时的提交为基础。
   previousId?: string | null;
   id: string;
@@ -82,6 +88,8 @@ export interface WritingDraft {
 
 // 2026-12-01：AI 批改按提交标识保存，重新批改覆盖同一次提交的结果。
 export interface WritingAnalysis {
+  // 2026-12-21：经本机核对的 Task 2 单篇成绩。null 表示只有教学反馈，旧记录没有这一字段。
+  task2Score?: import("./writingAssessment").EssayScore | null;
   // 2026-12-20：Task 2 报告记录原作答时间和发布请求，历史数据仍按提交 ID 读取。
   submittedAt?: string;
   requestId?: string;

@@ -552,7 +552,9 @@ fn listening_job_commits_valid_parts_and_explains_omissions() {
     let projection = |purpose| commands::listening_reports(&db, &["partial-reply".into()], purpose)
         .unwrap()["partial-reply"]["report"].clone();
     let words = projection(commands::ListeningPurpose::Vocabulary);
-    assert_eq!(words, json!({"weaknesses":[{"code":"L_SPELLING_FORM"}]}));
+    // 2026-12-21：最小词表投影随题号返回，仍不传原文、报告正文或证据。
+    // assert_eq!(words, json!({"weaknesses":[{"code":"L_SPELLING_FORM"}]}));
+    assert_eq!(words, json!({"weaknesses":[{"code":"L_SPELLING_FORM","questionId":"q1","reliability":"supported"}]}));
     let summary = projection(commands::ListeningPurpose::Diagnosis);
     assert_eq!(summary["findings"][0]["statement"], saved.findings[0].statement);
     assert_eq!(summary["subjectData"]["narrative"]["summary"]["statement"], "Review the answer spelling.");

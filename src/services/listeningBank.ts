@@ -1,6 +1,8 @@
 // 2026-12-20：练习页、回放和本轮助手查询共用听力题源读取、题号转换与补充原文。
 import { baseName, legacyHtmlPaper, localImageRefs, parent, safeRelative } from "../domain/bankSource";
 import { listeningExam, parseListeningPaper, questionsPerSection, type ListeningPart, type ListeningRow } from "../domain/listening";
+// 2026-12-21：将打开的题面自带的逐题分类传给判分，避免用控件外观推测。
+import { listeningPaperTypesByQuestion, type ListeningQuestionType } from "../domain/listening";
 import { listeningExportImagePath, parseListeningExport, type ListeningAnswerPair, type ListeningExportBlock,
   type ListeningSentence } from "../domain/listeningExport";
 import type { ListeningSourceRequest } from "../domain/aiTeacher/contracts";
@@ -16,6 +18,8 @@ export function sourceRequest(row: ListeningRow): ListeningSourceRequest {
 }
 
 export interface SectionContent {
+  // 2026-12-21：题型映射使用本次已读到的题面，避免使用过期目录索引。
+  questionTypesById?: Record<string, ListeningQuestionType>;
   exam?: ReadingExam;
   part?: ListeningPart;
   graded: boolean;
@@ -58,7 +62,9 @@ function assistantListeningExcerpt(source: SectionContent | undefined, time: num
 //   answers: Answers = {}, record?: PracticeRecord, supplement?: SectionContent): AssistantPageContext {
 // 2026-12-13：保留快照具体字段类型，供真题查询逐句分页。
 export function assistantListeningPage(row: ListeningRow, source: SectionContent, phase: string, position: number | undefined,
-  answers: Answers = {}, record?: PracticeRecord, supplement?: SectionContent) {
+  // 2026-12-21：显式区分作答页和用户主动查询题库，避免交卷前把答案和原文附到当前页面。
+  // answers: Answers = {}, record?: PracticeRecord, supplement?: SectionContent) {
+  answers: Answers = {}, record?: PracticeRecord, supplement?: SectionContent, inProgress = false) {
   // 2026-12-12：主资料只有音频或 PDF 时，使用已匹配的同节导出题面。
   const exam = source.exam ?? supplement?.exam;
   const display = exam?.questionDisplayMap;
@@ -86,10 +92,14 @@ export function assistantListeningPage(row: ListeningRow, source: SectionContent
       // explanation: record ? assistantText(question.explanation, 300) : undefined,
       text: assistantText(question.prompt, 1000),
       options: question.options?.map((option) => assistantText(option, 400)),
-      explanation: assistantText(question.explanation, 1800),
+      // 2026-12-21：未交卷时只共享可见题面、选项和本人的输入。
+      // explanation: assistantText(question.explanation, 1800),
+      explanation: inProgress ? undefined : assistantText(question.explanation, 1800),
     })),
-    standardAnswers,
-    answerExplanations: explanation?.questionExplanations?.map((group) => ({
+    // standardAnswers,
+    // answerExplanations: explanation?.questionExplanations?.map((group) => ({
+    standardAnswers: inProgress ? undefined : standardAnswers,
+    answerExplanations: inProgress ? undefined : explanation?.questionExplanations?.map((group) => ({
       section: group.sectionTitle,
       text: assistantText(group.text, 5500),
       questions: group.items?.map((item) => ({
@@ -99,7 +109,9 @@ export function assistantListeningPage(row: ListeningRow, source: SectionContent
     sourceIssue: source.problem,
   };
   // 2026-12-12：优先保留当前题源原文，在请求大小许可范围内按顺序附带整句和时间戳。
-  const available = source.transcript?.length ? source.transcript : supplement?.transcript ?? [];
+  // 2026-12-21：练习中不附带题库或补充来源里的完整听力稿。
+  // const available = source.transcript?.length ? source.transcript : supplement?.transcript ?? [];
+  const available = inProgress ? [] : source.transcript?.length ? source.transcript : supplement?.transcript ?? [];
   const transcript: ListeningSentence[] = [];
   const encoder = new TextEncoder();
   let remaining = 136 * 1024 - encoder.encode(JSON.stringify(data)).length;
@@ -115,13 +127,18 @@ export function assistantListeningPage(row: ListeningRow, source: SectionContent
       kind: "listening", bankId: row.bankId, examId: row.examId,
       legacyExamId: row.legacyExamId, recordId: record?.id,
     },
-    data: { ...data, transcript, transcriptStatus },
+    // 2026-12-21：明确提示助手不要在作答期间主动给出答案。
+    // data: { ...data, transcript, transcriptStatus },
+    data: { ...data, transcript, transcriptStatus: inProgress ? "作答中，仅提供方法提示，勿代答或查询答案与原文" : transcriptStatus },
   // };
   } satisfies AssistantPageContext;
 }
 
 function jsonSection(row: ListeningRow, part?: ListeningPart): SectionContent {
-  return part ? { exam: listeningExam(row, part), part, graded: part.questions.length === questionsPerSection } : { graded: false };
+  // 2026-12-21：结构化 JSON 和导出卷共用同一判分入口。
+  // return part ? { exam: listeningExam(row, part), part, graded: part.questions.length === questionsPerSection } : { graded: false };
+  return part ? { exam: listeningExam(row, part), part, graded: part.questions.length === questionsPerSection,
+    questionTypesById: listeningPaperTypesByQuestion(part) } : { graded: false };
 }
 
 // 2026-11-20：保留现有题面排版，构建阅读答题组件可复用的单选、多选和匹配控件。
@@ -290,6 +307,8 @@ export async function loadSection(row: ListeningRow, teacherEnabled = false): Pr
         //   transcript: exported.transcript, questionText: exported.questionText, explanation: exported.explanation };
         // 2026-12-12：独立保留可用于资料预览和助手引用的答案。
         return { ...jsonSection(row, exported.part), ...practice, ...receipt, audio: entry.audio, audioHint: exported.audioFile,
+          // 2026-12-21：复用目录解析器已识别的地图、匹配和选择题分类。
+          questionTypesById: exported.questionTypesById,
           transcript: exported.transcript, questionText: exported.questionText, explanation: exported.explanation, answerKey: exported.keys };
       }
       const source = parseListeningPaper(data, baseName(entry.file));

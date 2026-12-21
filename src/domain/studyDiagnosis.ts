@@ -58,8 +58,10 @@ export function accuracy(record: PracticeRecord) {
 
 // 2026-12-20：助手只读取同次交卷的本机正确率和已有 AI 报告节选，不展开题源、答案或批注。
 export function readingFeedback(record: PracticeRecord, report: ReadingAnalysis) {
-  if (record.kind !== "reading" || report.recordId !== record.id || !report.content.trim()
-    || (report.readingSourceHash && report.readingSourceHash !== record.readingSourceHash)) return undefined;
+  // 2026-12-21：助手使用与诊断相同的报告状态，避免新作答引用缺失题面版本的旧反馈。
+  // if (record.kind !== "reading" || report.recordId !== record.id || !report.content.trim()
+  //   || (report.readingSourceHash && report.readingSourceHash !== record.readingSourceHash)) return undefined;
+  if (record.kind !== "reading" || readingReportState(record, report) !== "已分析") return undefined;
   return { localAccuracy: accuracy(record), aiFeedback: excerpt(report.content, 1600).slice(0, 1600), createdAt: report.createdAt };
 }
 
@@ -133,6 +135,32 @@ export function speakingSources(sessions: SpeakingSession[], reports: SpeakingAn
   });
 }
 
+// 2026-12-21：不能只在标题提醒模型忽略不可靠分数。按校验结果实际移除该评分节和散落的估分。
+export function writingFeedback(report: WritingAnalysis) {
+  const check = report.task1V2;
+  // 2026-12-21：按分项排除，缺图仍保留可验证的三个语言维度，兼容未使用新版协议的历史小作文。
+  if (report.task === "1") {
+    if (!check) return report.content;
+    const excluded = new Set(check.invalidDimensions ?? []);
+    if (check.scores?.TA == null || check.evidence?.kind === "none") excluded.add("TA");
+    if (!excluded.size && check.overall != null) return report.content;
+    const usable = report.content.split(/\r?\n/u).filter((line) => {
+      const plain = line.replace(/[*_`]/gu, "");
+      if (!/\d/u.test(plain)) return true;
+      if (/(?:总分|均值|平均|估分|overall|band)\s*[:：|=]?\s*\d|\d(?:\.\d+)?\s*分/iu.test(plain)) return false;
+      return ![...excluded].some((dimension) => new RegExp(`\\b${dimension}\\b`, "iu").test(plain));
+    }).join("\n").trim();
+    return usable || "本次评分未通过核验，无可用的语言反馈。";
+  }
+  if (report.task2Score) return report.content;
+  const content = report.content
+    .replace(/^[ \t]*(?:#{1,6}\s*\**|\*\*)(?:第\s*)?1(?:\s*节|[.．、:：)）]|[ \t])[\s\S]*?(?=^[ \t]*(?:#{1,6}\s*\**|\*\*)(?:第\s*)?[2-6](?:\s*节|[.．、:：)）]|[ \t])|(?![\s\S]))/gmu, "")
+    .split(/\r?\n/u)
+    .filter((line) => !(/(?:\b(?:TR|CC|TA|LR|GRA|overall|band)\b|总分|估分|评分|分项|均值|预估|[0-9]\s*分)/iu.test(line) && /\d/u.test(line)))
+    .join("\n").trim();
+  return content || "本次评分未通过核验，无可用的语言反馈。";
+}
+
 export function writingSources(task: "1" | "2", submissions: WritingSubmission[], reports: WritingAnalysis[],
   recordKey: (item: WritingSubmission) => string | null | undefined): DiagnosisSource[] {
   const source = submissions.filter((s) => s.task === task && recordKey(s));
@@ -152,8 +180,12 @@ export function writingSources(task: "1" | "2", submissions: WritingSubmission[]
       check?.invalidQuotes ? "存在未通过校验的引用，请忽略未经核实的引文。" : "",
       check?.invalidDimensions?.length ? `忽略 ${check.invalidDimensions.join("、")} 相关评分和总分。` : "",
     ].join("");
-    return [{ id: s.id, title: [s.title, s.category, warning].filter(Boolean).join(" · "),
-      createdAt: report.createdAt, content: report.content }];
+    // 2026-12-21：仅汇总已核实的成绩与教学反馈，旧报告保留在本机。
+    // return [{ id: s.id, title: [s.title, s.category, warning].filter(Boolean).join(" · "),
+    //   createdAt: report.createdAt, content: report.content }];
+    const content = writingFeedback(report);
+    return [{ id: s.id, title: [s.title, s.category, warning, content !== report.content && "评分已排除，仅参考教学反馈"].filter(Boolean).join(" · "),
+      createdAt: report.createdAt, content }];
   });
 }
 
@@ -162,20 +194,68 @@ export function writingSources(task: "1" | "2", submissions: WritingSubmission[]
 export function latestListeningAttempts(records: PracticeRecord[],
   rows: readonly { bankId: string; examId: string; legacyExamId?: string }[],
   states: Record<string, { hasReport: boolean }>) {
+  // 2026-12-21：先保留每节最近一次正式作答用于本地统计，AI 汇总另行筛选有效报告。
+  return latestListeningRecords(records, rows).filter((r) => states[r.id]?.hasReport);
+}
+
+export function latestListeningRecords(records: PracticeRecord[],
+  rows: readonly { bankId: string; examId: string; legacyExamId?: string }[]) {
   const aliases = new Map<string, string>();
   for (const row of rows) {
     if (row.legacyExamId) aliases.set(JSON.stringify([row.bankId, row.legacyExamId]), row.examId);
   }
   return newestBy(records.filter((r) => r.kind === "listening"), (r) => recordIdentity({
     ...r, examId: aliases.get(JSON.stringify([r.bankId, r.examId])) ?? r.examId,
-  }), (r) => r.submittedAt).filter((r) => states[r.id]?.hasReport);
+  // }), (r) => r.submittedAt).filter((r) => states[r.id]?.hasReport);
+  }), (r) => r.submittedAt);
+}
+
+// 2026-12-21：按可用逐题分值加权；成绩来源和模型报告覆盖量分开计算。
+export function objectiveBreakdown(records: readonly PracticeRecord[]) {
+  const byType = new Map<string, { type: string; points: number; possible: number; mistakes: number }>();
+  let scored = 0;
+  for (const record of records) {
+    const rows = record.details ?? [];
+    if (!rows.length || rows.some((row) => !Number.isSafeInteger(row.possible) || row.possible <= 0
+      || !Number.isSafeInteger(row.points) || row.points < 0 || row.points > row.possible)
+      || rows.reduce((sum, row) => sum + row.points, 0) !== record.points
+      || rows.reduce((sum, row) => sum + row.possible, 0) !== record.possible) continue;
+    scored++;
+    for (const row of rows) {
+      const type = row.type || "other";
+      const item = byType.get(type) ?? { type, points: 0, possible: 0, mistakes: 0 };
+      item.points += row.points;
+      item.possible += row.possible;
+      if (row.points < row.possible) item.mistakes++;
+      byType.set(type, item);
+    }
+  }
+  const groups = [...byType.values()].sort((a, b) => (b.possible - b.points) - (a.possible - a.points));
+  return { scored, groups, points: groups.reduce((n, row) => n + row.points, 0),
+    possible: groups.reduce((n, row) => n + row.possible, 0) };
+}
+
+export function summaryRequests(size: number) {
+  if (!Number.isSafeInteger(size) || size <= 0) return 0;
+  let total = 1;
+  while (size > 100) {
+    size = Math.ceil(size / 100);
+    total += size;
+  }
+  return total;
 }
 
 export function listeningSource(record: PracticeRecord, report: ListeningReportFields["diagnosis"]): DiagnosisSource[] {
   const data = report.subjectData;
   if (data.subject !== "listening" || report.mode !== "model") return [];
+  // 2026-12-21：只保留题号和复测方法，避免合并为没有出处的长期结论。
+  // const content = [data.narrative?.summary?.statement,
+  //   ...report.findings.map((f) => `${f.kind === "hypothesis" ? "待核实：" : ""}${f.statement}`),
   const content = [data.narrative?.summary?.statement,
-    ...report.findings.map((f) => `${f.kind === "hypothesis" ? "待核实：" : ""}${f.statement}`),
+    ...report.findings.map((f) => [
+      f.questionIds?.length && f.questionIds.join("、"), `${f.kind === "hypothesis" ? "待核实：" : ""}${f.statement}`,
+      f.kind === "hypothesis" && f.verifyBy,
+    ].filter(Boolean).join(" · ")),
     ...(data.narrative?.highlights ?? []).map((h) => h.explanation + " " + h.practice),
     ...data.tips.map((t) => t.action + " " + t.successCriterion)].filter(Boolean).join("\n");
   return content.trim() ? [{ id: report.reportId, title: record.title + " · " + accuracy(record),
@@ -204,13 +284,19 @@ export function summaryRequest(view: DiagnosisView, sources: DiagnosisSource[]) 
   const budget = Math.floor(48000 / sources.length);
   // 2026-12-16：分组由请求层完成，不要求用户手动拆分素材。
   // if (budget < 120) throw new Error("单次素材过多，请先分批整理报告。");
-  const reports = sources.map(({ title, content }, index) => ({
+  // 2026-12-21：只提供报告日期，不传时间戳和私有记录 ID，避免把报告顺序当作训练进度。
+  // const reports = sources.map(({ title, content }, index) => ({
+  const reports = sources.map(({ title, content, createdAt }, index) => ({
+    报告日期: /^\d{4}-\d{2}-\d{2}/u.exec(createdAt)?.[0],
     序号: index + 1, 题目: title, 单题分析: excerpt(content, budget),
   }));
   return {
     promptIds: ["study-summary.md"],
     messages: [{ role: "user" as const, content: JSON.stringify({
       科目: diagnosisViews[view], 素材数量: reports.length, 含节选: sources.some((s) => s.content.length > budget), 报告: reports,
+      // 2026-12-21：明确同题只选最近作答，未分析与已过期记录不能用来推断进步。
+      取样限制: "只含各题最近作答的有效报告。报告日期可能晚于作答，不据此推断提分或复练效果。"
+        + (view === "listening" ? "听力报告重点覆盖错题和困难标注，不能据此判断整体优势。" : ""),
     }) }],
   };
 }

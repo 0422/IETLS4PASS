@@ -2,7 +2,9 @@
 import { useLayoutEffect, useRef } from "react";
 // 2026-11-19：通过题面事件选择计时单位，并恢复原文高亮。
 import type { Answer, Answers, PassageHighlight, ReadingExam } from "../../domain/types";
-import { isCheckboxGroup } from "../../domain/scoring";
+// 2026-12-21：共享题组的可选数量、提示和判分规则。
+// import { isCheckboxGroup } from "../../domain/scoring";
+import { choiceGroups, choiceProgress, isCheckboxGroup } from "../../domain/scoring";
 import { questionIds, readingFragment } from "./readingHtml";
 import { paintHighlights } from "./passageHighlights";
 
@@ -24,14 +26,20 @@ interface Props {
   // 2026-11-27：题面根据调用方提供的已保存判分展示颜色。
   answerFeedback?: AnswerFeedback;
   disableAnswerAutocomplete?: boolean;
+  // 2026-12-21：独立复测限定答题范围，其他题保留上下文但不显示旧答案。
+  enabledIds?: ReadonlySet<string>;
 }
 
 const selection = (answer: Answer | undefined) => Array.isArray(answer) ? answer : answer ? [answer] : [];
 
-export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCoverage, onSelection, highlights, answerFeedback,disableAnswerAutocomplete }: Props) {
+// 2026-12-21：复测复用同一份题面。
+// export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCoverage, onSelection, highlights, answerFeedback,disableAnswerAutocomplete }: Props) {
+export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCoverage, onSelection, highlights, answerFeedback,disableAnswerAutocomplete, enabledIds }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const passage = useRef<HTMLDivElement>(null);
   const groups = useRef<HTMLDivElement>(null);
+  // 2026-12-21：只对当前试卷的真实复选组提示数量，不改动选项文字或题号。
+  const counters = useRef(new Map<string, HTMLOutputElement>());
   const latest = useRef({ onChange, onCoverage, disabled, onSelection });
   latest.current = { onChange, onCoverage, disabled, onSelection };
 
@@ -41,6 +49,9 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
     const exercises = groups.current;
     if (!paper || !article || !exercises) return;
     const order = new Set(exam.questionOrder);
+    // 2026-12-21：按实际计分组绑定计数器，支持旧 HTML 同一块内多个单独题号。
+    const limits = choiceGroups(exam);
+    counters.current.clear();
     const ready = new Set<string>();
     const timingReady = new Set<string>();
     const groupMap = new Map(exam.questionGroups.flatMap((group) => group.questionIds.map((id) => [id, group] as const)));
@@ -104,6 +115,15 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
         continue;
       }
       field.dataset.answerIds = ids.join(" ");
+      // 2026-12-21：仅展示应选数，不暴露正确选项。
+      const limit = limits.get(ids[0]);
+      if (limit && field instanceof HTMLInputElement && field.type === "checkbox" && !counters.current.has(limit.ids[0])) {
+        const status = document.createElement("output");
+        status.className = "choice-progress";
+        status.setAttribute("aria-live", "polite");
+        (field.closest("label") ?? field).before(status);
+        counters.current.set(limit.ids[0], status);
+      }
       const source = (field.name || field.dataset.questionId || field.dataset.question || field.id).replace(/^reading-/, "");
       if (/^q?\d+(?:[-_–]q?\d+)*(?:[-_](?:input|anchor|target))?$/i.test(source)) {
         field.dataset.timingIds = ids.join(" ");
@@ -143,15 +163,30 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
     function update(event: Event) {
       const field = event.target as Field;
       const ids = field?.dataset?.answerIds?.split(" ");
-      if (!ids || latest.current.disabled) return;
+      // 2026-12-21：被排除的题也禁止通过拖放写入。
+      // if (!ids || latest.current.disabled) return;
+      if (!ids || latest.current.disabled || field.disabled) return;
       if (event.isTrusted) latest.current.onSelection?.(field.dataset.timingIds?.split(" ") ?? []);
       const radio = field instanceof HTMLInputElement && field.type === "radio";
       const check = field instanceof HTMLInputElement && field.type === "checkbox";
       if (radio && !field.checked) return;
       if (check) {
+        // 2026-12-21：只回退超额的这次勾选，已保存的旧超选草稿仍可逐项取消。
+        // const checked = [...paper!.querySelectorAll<HTMLInputElement>("input[type=checkbox]:checked")]
+        //   .filter((candidate) => candidate.name === field.name).map((candidate) => candidate.value);
+        // latest.current.onChange(Object.fromEntries(ids.map((id) => [id, checked])));
+        const choice = limits.get(ids[0]);
+        const targetIds = choice?.ids ?? ids;
         const checked = [...paper!.querySelectorAll<HTMLInputElement>("input[type=checkbox]:checked")]
-          .filter((candidate) => candidate.name === field.name).map((candidate) => candidate.value);
-        latest.current.onChange(Object.fromEntries(ids.map((id) => [id, checked])));
+          .filter((candidate) => targetIds.includes(candidate.dataset.answerIds?.split(" ")[0] ?? ""))
+          .map((candidate) => candidate.value);
+        if (choice && field.checked && checked.length > choice.limit) {
+          field.checked = false;
+          const status = counters.current.get(choice.ids[0]);
+          if (status) status.textContent = `已选 ${checked.length - 1}/${choice.limit}，请先取消一个选项`;
+          return;
+        }
+        latest.current.onChange(Object.fromEntries(targetIds.map((id) => [id, checked])));
         return;
       }
       latest.current.onChange({ [ids[0]]: field.value });
@@ -167,7 +202,9 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
     function dropTarget(event: DragEvent) {
       const zone = (event.target as HTMLElement).closest("[data-drop-answer]");
       const select = zone?.querySelector("select");
-      return !latest.current.disabled && select && dragged && select.dataset.dropGroup === dragged.group ? select : null;
+      // 2026-12-21：禁用题号不接受拖放，否则即使拒绝写入也会显示一个未保存的选项。
+      // return !latest.current.disabled && select && dragged && select.dataset.dropGroup === dragged.group ? select : null;
+      return !latest.current.disabled && select && !select.disabled && dragged && select.dataset.dropGroup === dragged.group ? select : null;
     }
     function dragOver(event: DragEvent) {
       if (dropTarget(event)) event.preventDefault();
@@ -214,13 +251,23 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
     const fields = root.current?.querySelectorAll<Field>("[data-answer-ids]");
     if (!fields) return;
     const usedByGroup = new Map<string, Set<string>>();
+    // 2026-12-21：重载草稿与复测时同步数量，回放时不提示操作。
+    for (const { ids, count, limit } of choiceProgress(exam, answers)) {
+      const status = counters.current.get(ids[0]);
+      if (status) {
+        status.hidden = disabled;
+        status.textContent = `已选 ${count}/${limit}${count > limit ? "，请取消多余选项" : ""}`;
+      }
+    }
     // 2026-11-27：分开排版的选项标签也跟随对应控件着色。
     const feedbackLabels = new Set<HTMLLabelElement>();
     for (const field of fields) {
       const ids = field.dataset.answerIds?.split(" ") ?? [];
       const id = ids[0] ?? "";
       const values = selection(answers[id]);
-      field.disabled = disabled;
+      // 2026-12-21：复测只启用原错题、标记题及其计分组。
+      // field.disabled = disabled;
+      field.disabled = disabled || (!!enabledIds && !ids.some((key) => enabledIds.has(key)));
       if (field instanceof HTMLInputElement && ["radio", "checkbox"].includes(field.type)) {
         field.checked = values.includes(field.value);
       } else if (field.value !== (values[0] ?? "")) field.value = values[0] ?? "";
@@ -256,7 +303,9 @@ export function ReadingPaper({ exam, answers, disabled, mediaUrl, onChange, onCo
       fields.forEach((field) => { delete field.dataset.answerFeedback; });
       feedbackLabels.forEach((label) => { delete label.dataset.answerFeedback; });
     };
-  }, [answers, disabled, exam, mediaUrl, answerFeedback]);
+  // 2026-12-21：刷新复测目标时立即更新输入范围。
+  // }, [answers, disabled, exam, mediaUrl, answerFeedback]);
+  }, [answers, disabled, exam, mediaUrl, answerFeedback, enabledIds, disableAnswerAutocomplete]);
 
   return <div className="reading-paper" ref={root}>
     <article className="passage-paper paper-column" ref={passage} tabIndex={0} aria-label="阅读原文" />

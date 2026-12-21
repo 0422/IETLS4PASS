@@ -52,7 +52,9 @@ function normalized(value: string) {
 }
 
 // 2026-12-10：原文匹配保留大小写、词形和标点，防止引文只匹配到单词的一部分。
-function quoteOffsets(essay: string, quote: string) {
+// 2026-12-21：两类作文都用相同词界检查，避免把词中一段字母当成引用证据。
+// function quoteOffsets(essay: string, quote: string) {
+export function quoteOffsets(essay: string, quote: string) {
   const positions: number[] = [];
   if (!quote) return positions;
   const wordChar = /[\p{L}\p{N}\p{M}]/u;

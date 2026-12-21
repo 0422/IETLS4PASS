@@ -14,6 +14,8 @@ import { recordsKey } from "../services/desktop";
 // import type { PassageHighlight } from "../domain/types";
 // 2026-12-03：本地高亮可独立于 AI 报告进入词表。
 import type { PassageHighlight } from "../domain/types";
+// 2026-12-21：与普通词表共用进度查询，避免状态与已练次数不同步。
+import type { WordProgress } from "../domain/types";
 // import { vocabularyMedia } from "../services/banks";
 import { useVocabularyDictionary } from "./useVocabularyDictionary";
 // import { desktop, desktopAvailable, documentsKey } from "../services/desktop";
@@ -95,14 +97,23 @@ export function useListeningVocabulary(enabled: boolean) {
   const candidates = enabled ? collectListeningCandidates(diagnosis.entries, highlights.data ?? [], dictionary.data ?? {},
     diagnosis.listening, new Map(diagnosis.rows.map((row) => [row.id, row.title]))) : [];
   const states = listeningState(settings.data);
+  // 2026-12-21：状态跟随实际完成的词表练习，无需再向旧设置写入。
+  // const key = JSON.stringify([candidates, states]);
+  // const words = useMemo(() => rebuildListeningWords(candidates, states, new Date().toISOString()), [key]);
+  const progress = useQuery({ queryKey: documentsKey("vocabulary"), queryFn: () => desktop.documents<WordProgress>("vocabulary"),
+    enabled: enabled && desktopAvailable() });
   const key = JSON.stringify([candidates, states]);
-  const words = useMemo(() => rebuildListeningWords(candidates, states, new Date().toISOString()), [key]);
+  const words = useMemo(() => rebuildListeningWords(candidates, states, new Date().toISOString(), progress.data), [key, progress.data]);
   const refresh = () => Promise.all([recordsKey, documentsKey("listening-highlights"), documentsKey("settings"),
-    ["teacher-listening"]].map((queryKey) => cache.invalidateQueries({ queryKey })));
+    // 2026-12-21：手动刷新也反映合并或恢复后的实际进度。
+    // ["teacher-listening"]].map((queryKey) => cache.invalidateQueries({ queryKey })));
+    documentsKey("vocabulary"), ["teacher-listening"]].map((queryKey) => cache.invalidateQueries({ queryKey })));
   return {
     words, states, refresh,
     refreshedAt: highlights.dataUpdatedAt || undefined,
     isLoading: diagnosis.recordsLoading || highlights.isLoading || dictionary.isLoading || settings.isLoading,
-    error: settings.error ?? highlights.error ?? diagnosis.recordsError ?? (words.length ? undefined : dictionary.error),
+    // 2026-12-21：读取失败须提示，避免把缺失误判为零次。
+    // error: settings.error ?? highlights.error ?? diagnosis.recordsError ?? (words.length ? undefined : dictionary.error),
+    error: settings.error ?? progress.error ?? highlights.error ?? diagnosis.recordsError ?? (words.length ? undefined : dictionary.error),
   };
 }

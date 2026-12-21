@@ -12,6 +12,10 @@ use crate::store::prompts::{self, PromptDocuments, MODEL_TEST_PROMPT, SYSTEM_PRO
 
 // 2026-12-03：同一次写作批改附带机器可读的拼写证据，兼容工作区内已复制或自定义的 Prompt。
 const WRITING_SPELLING_ADDENDUM: &str = concat!(
+    // 2026-12-21：即使工作区已有旧版模板，也能核对作文证据并独立重算四项均值。
+    "\n\n第 1 节用四列 Markdown 表格，第一列依次只写 TR、CC、LR、GRA，第二列只写 0 至 9 的整数，",
+    "第三列提供用反引号包围的原作文连续原句或短语作为证据及中文理由，第四列说明差距。",
+    "证据不足可写无法评估。分数只出现在本节，单篇估分由程序核算，后续各节只给教学反馈。",
     "\n\n正式评分与可见 Markdown 正文沿用上面的写作 Skill 和批改要求。可见正文完整结束后，",
     "作为正文格式的唯一例外，另起一行输出 <!-- writing-spelling-errors -->，随后输出 JSON 数组。",
     "逐词检查整篇作文，列出每一处可确认的拼写错误，附录不受正文代表案例数量限制。",
@@ -124,6 +128,8 @@ pub struct TextMessage {
 #[serde(rename_all = "camelCase")]
 // 2026-12-20：每次汇总只接受启动时的模型目的地与两份模板版本，密钥留在后端。
 pub struct TextRequest {
+    // 2026-12-21：仅用于评分前核对接收连接，不加入外发消息。
+    analysis_approval: Option<AnalysisApproval>,
     summary_target: Option<SummaryTarget>,
     // 2026-12-19：阅读单篇分析只接受用户这次预览过的模型和交卷版本。
     reading_approval: Option<ReadingApproval>,
@@ -142,6 +148,23 @@ struct SummaryTarget {
     base_url: String,
     model: String,
     prompt_revisions: BTreeMap<String, String>,
+}
+
+// 2026-12-21：在实际发送时核对用户确认的连接，阻止确认期间切换到其他服务。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalysisApproval {
+    id: i64,
+    base_url: String,
+    model: String,
+}
+
+fn check_analysis_approval(approval: Option<&AnalysisApproval>, profile: &TextModel) -> Result<(), String> {
+    let target = approval.ok_or("请先确认本次分析的资料范围和接收模型。")?;
+    if target.id != profile.connection_id || target.base_url != profile.base_url || target.model != profile.model {
+        return Err("接收模型已变化，请重新确认分析。".into());
+    }
+    Ok(())
 }
 
 impl SummaryTarget {
@@ -183,13 +206,20 @@ fn summary_destination_matches_the_dispatched_profile() {
     let target = SummaryTarget { id: 1, base_url: profile.base_url.clone(), model: profile.model.clone(),
         prompt_revisions: BTreeMap::new() };
     target.check_model(&profile).unwrap();
+    // 2026-12-21：验证分析接收方必须经过确认，并绑定当次实际发送的模型和地址。
+    let approval = AnalysisApproval { id: 1, base_url: profile.base_url.clone(), model: profile.model.clone() };
+    assert!(check_analysis_approval(None, &profile).is_err());
+    check_analysis_approval(Some(&approval), &profile).unwrap();
     profile.model.push('2');
+    assert!(check_analysis_approval(Some(&approval), &profile).is_err());
     assert!(target.check_model(&profile).is_err());
     profile.model = target.model.clone();
     profile.base_url.push_str("/other");
+    assert!(check_analysis_approval(Some(&approval), &profile).is_err());
     assert!(target.check_model(&profile).is_err());
     profile.base_url = target.base_url.clone();
     profile.connection_id = 2;
+    assert!(check_analysis_approval(Some(&approval), &profile).is_err());
     assert!(target.check_model(&profile).is_err());
 }
 
@@ -328,7 +358,20 @@ pub async fn generate_llm_text(
     let mut system = prompts::compose_checked(&app, prompt_files.inner(), ids, &request.variables,
         summary.map(|target| &target.prompt_revisions))?;
     if request.prompt_ids.iter().any(|id| id.as_str() == prompts::WRITING_COACH) {
+        // 2026-12-21：旧版工作区模板没有目标占位符时，仍仅将用户目标用于教学。
+        if let Some(target) = request.variables.get("target_band").and_then(|s| s.parse::<f64>().ok())
+            .filter(|value| (0.0..=9.0).contains(value)) {
+            system.push_str(&format!("\n教学目标 {target:.1}，仅影响复练建议，严禁影响评分。"));
+        }
         system.push_str(WRITING_SPELLING_ADDENDUM);
+    }
+    // 2026-12-21：文本分析只评价有文字依据的内容，口语训练建议按目标给出再次作答的检验方法。
+    if request.prompt_ids.iter().any(|id| id == "speaking-analysis.md") {
+        system.push_str("\n仅收到问答文字，basis 表示键入、手动听写或语音转写来源。严禁推断真实发音、停顿、语速或给出口语总分。请引用原句，给出一个能在同题重答时验证的具体修改目标和检查标准。");
+        if let Some(target) = request.variables.get("target_band").and_then(|s| s.parse::<f64>().ok())
+            .filter(|value| (0.0..=9.0).contains(value)) {
+            system.push_str(&format!("\n口语练习目标 {target:.1}，只用于分层教学。"));
+        }
     }
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
     if !system.is_empty() {
@@ -342,6 +385,12 @@ pub async fn generate_llm_text(
     crate::store::require_generation(&*db.lock()?, &generation)?;
     if reading {
         check_reading_approval(&*db.lock()?, request.reading_approval.as_ref(), &profile)?;
+    }
+    // 2026-12-21：仅对单次写作/口语评价校验；不影响普通考官问答、助手和学情汇总。
+    // 2026-12-21：追问也要使用用户本轮允许的接收者，切换连接后需重新确认。
+    // if request.prompt_ids.iter().any(|id| matches!(id.as_str(), prompts::WRITING_COACH | "speaking-analysis.md")) {
+    if request.prompt_ids.iter().any(|id| matches!(id.as_str(), prompts::WRITING_COACH | "speaking-analysis.md" | "speaking-examiner.md")) {
+        check_analysis_approval(request.analysis_approval.as_ref(), &profile)?;
     }
     // let result = generate_text(&profile, &messages).await?;
     // 2026-12-20：Task 2 空响应仍回传模型与终止原因，由批改页保存失败回执。

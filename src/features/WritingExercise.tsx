@@ -33,6 +33,11 @@ import { sameWritingSource, writingQuestionKey, writingWordCount } from "../doma
 import { registerWorkspaceWriter, trackWorkspaceWrite } from "../services/workspaceWrites";
 import { useWorkspace } from "../components/WorkspaceGuard";
 import type { WritingDraft, WritingQuestion, WritingSubmission } from "../domain/writing";
+// 2026-12-21：修订保留上稿来源与本轮目标，对照只取本题本库的已核验报告。
+import { comparableWritingScores, firstChange, revisionParent } from "../domain/writingRevision";
+import { writingFeedback } from "../domain/studyDiagnosis";
+type WritingInitial = Pick<WritingDraft, "answer" | "elapsedMs" | "previousId" | "revisionOf" | "revisionGoal">
+  & { editing: boolean; draftId?: string };
 import { desktop, desktopAvailable, errorText, type Document } from "../services/desktop";
 // 2026-12-08：写作页提供当前题面、作文和已加载的批改。
 import { assistantText, useAssistantPageContext } from "../services/assistantContext";
@@ -149,7 +154,9 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
   // const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean }>();
   // 2026-12-10：记住此次恢复的旧草稿标识，以便提交时一并清理。
   // const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string }>();
-  const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string; previousId?: string | null }>();
+  // 2026-12-21：恢复上次未完成的修订。
+  // const [initial, setInitial] = useState<{ answer: string; elapsedMs: number; editing: boolean; draftId?: string; previousId?: string | null }>();
+  const [initial, setInitial] = useState<WritingInitial>();
   useEffect(() => {
     if (initial || drafts.isLoading || submissions.isLoading) return;
     setInitial({
@@ -160,6 +167,7 @@ export function WritingExercise({ question, folderId, files, mode, back, practic
       editing: Boolean(savedDraft) || !latest,
       // 2026-12-10：只清理当前题库实际恢复过的旧草稿。
       draftId: savedDraft?.id,
+      revisionOf: savedDraft?.revisionOf, revisionGoal: savedDraft?.revisionGoal,
       previousId: savedDraft?.previousId === undefined ? latest?.id ?? null : savedDraft.previousId,
     });
   // }, [initial, drafts.isLoading, submissions.isLoading, savedDraft, questionSubmissions.length]);
@@ -192,7 +200,9 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // initial: { answer: string; elapsedMs: number; editing: boolean };
   // 2026-12-10：旧草稿标识仅在当前作答会话内使用。
   // initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string };
-  initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string; previousId?: string | null };
+  // 2026-12-21：草稿元数据和初始化使用同一约束。
+  // initial: { answer: string; elapsedMs: number; editing: boolean; draftId?: string; previousId?: string | null };
+  initial: WritingInitial;
   // submissions: WritingSubmission[];
   // 2026-12-11：会话只使用最新提交。
   // latest?: WritingSubmission;
@@ -207,8 +217,15 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // const latest = submissions[0];
   // 2026-12-16：分开处理小作文范文讲解与最近一次作答。
   const latest = submissions[0];
-  const workspaceId = useWorkspace().generation;
+  // 2026-12-21：改稿中允许放弃本次编辑，删除草稿前二次确认。
+  // const workspaceId = useWorkspace().generation;
+  const { generation: workspaceId, confirm } = useWorkspace();
   const previousId = useRef(initial.previousId);
+  // 2026-12-21：改稿来源独立于并发写入所用的上一版本标识。
+  const [revisionOf, setRevisionOf] = useState(initial.revisionOf);
+  const [revisionGoal, setRevisionGoal] = useState(initial.revisionGoal ?? "");
+  // 2026-12-21：等待放弃修订的持久化操作结束，防止编辑、提交或重复清理互相覆盖。
+  const [clearingRevision, setClearingRevision] = useState(false);
   const inlineExplanation = mode === "model" && question.task === "1";
   // 2026-12-03：保存选区快照，弹窗获得焦点后仍能收录原文。
   const [typingSelection, setTypingSelection] = useState<ReturnType<typeof readTypingSelection>>();
@@ -235,6 +252,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     // await desktop.remove("writing-drafts", writingQuestionKey(question.task, question.id)).catch(() => {});
     // 2026-12-10：重新作答先清理本题草稿，清理失败时保留现有编辑内容。
     await trackWorkspaceWrite(Promise.all(draftIds.map((id) => desktop.remove("writing-drafts", id))));
+    // 2026-12-21：同页来回切换不重新读到被放弃的旧修订。
+    cache.setQueryData<Document<WritingDraft>[]>(writingDraftsKey, (all) => all?.filter((row) => !draftIds.includes(row.id)));
   // }, [question.task, question.id]);
   }, [draftId, initial.draftId]);
   // 2026-11-23：失败时保留作文和同一次提交的标识，重试可安全覆盖同一条记录。
@@ -275,6 +294,13 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // 2026-12-01：AI 分析在右侧展开，默认权重与题面、作答保持均衡。
   // 2026-12-02：这次提交已有批改结果时，进入题目直接展开右侧分析，回看上次作答与分析。
   const analyses = useWritingAnalyses();
+  // 2026-12-21：新稿未批改时仍能对照正文；从未核验的旧报告中不提取分数。
+  const base = revisionParent(submissions, viewingSubmission ? latest?.revisionOf : revisionOf);
+  const difference = useMemo(() => base && firstChange(base.answer, answer), [base, answer]);
+  const checkedReport = (item?: WritingSubmission) => item && analyses.data?.find(({ value }) =>
+    value.submissionId === item.id && value.task === item.task && value.questionId === item.questionId
+    && (!value.submittedAt || value.submittedAt === item.submittedAt))?.value;
+  const scores = viewingSubmission ? comparableWritingScores(checkedReport(base), checkedReport(latest)) : [];
   // 2026-12-16：范文只读现有报告，补做分析后随查询缓存刷新。
   // 2026-12-17：范文分析改由题源字段维护，旧的提交批改报告匹配停止使用。
   // const explanations = useMemo(() => inlineExplanation
@@ -301,7 +327,9 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     const contextAnswer = inlineExplanation ? question.examples[0]?.text ?? "" : current?.answer ?? answer;
     const contextExplanation = inlineExplanation
       ? [question.explanation, question.examples[0]?.analysis].filter((part): part is string => Boolean(part)).join("\n\n")
-      : currentAnalysis?.content ?? "";
+      // 2026-12-21：当前页助手与学习诊断共用评分证据过滤。
+      // : currentAnalysis?.content ?? "";
+      : currentAnalysis ? writingFeedback(currentAnalysis) : "";
     // 2026-12-10：兼容仅提供富文本的题库，并把页面有图和已提供图表数据区分开。
     const questionText = assistantText(question.prompt.text, 5500)
       || assistantText(readingFragment(question.prompt.html, () => undefined).textContent ?? undefined, 5500);
@@ -451,6 +479,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
       // 2026-12-10：持久化使用题库内的草稿标识。
       id: draftId, task: question.task, questionId: question.id, title: question.title, bankId: folderId,
       file: question.file, answer: text, elapsedMs: ms, updatedAt: new Date().toISOString(),
+      // 2026-12-21：按现有草稿队列合并写入修订目标。
+      revisionOf, revisionGoal: revisionOf ? revisionGoal.trim() || undefined : undefined,
       previousId: question.task === "2" ? previousId.current : undefined,
     };
     // draftWrite.current = draftWrite.current
@@ -458,12 +488,23 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     //   .then(() => setDraftError(""))
     //   .catch((reason) => setDraftError(errorText(reason)));
     // 2026-12-10：保留失败通知，也让关窗和备份收到实际写入结果。
-    const write = trackWorkspaceWrite(draftWrite.current.then(() => text.trim() || ms > 0
+    // const write = trackWorkspaceWrite(draftWrite.current.then(() => text.trim() || ms > 0
+    const write = trackWorkspaceWrite(draftWrite.current.then(() => text.trim() || ms > 0 || revisionOf
       ? desktop.put("writing-drafts", draftId, value) : desktop.remove("writing-drafts", draftId)));
-    draftWrite.current = write.then(() => setDraftError(""), (reason) => setDraftError(errorText(reason)));
+    // 2026-12-21：同一队列同步本地缓存，短时间内重开题目也能恢复刚保存的正文及目标。
+    // draftWrite.current = write.then(() => setDraftError(""), (reason) => setDraftError(errorText(reason)));
+    draftWrite.current = write.then(() => {
+      cache.setQueryData<Document<WritingDraft>[]>(writingDraftsKey, (all) => {
+        if (!all) return all;
+        const rest = all.filter((row) => row.id !== draftId);
+        return text.trim() || ms > 0 || revisionOf ? [...rest, { collection: "writing-drafts", id: draftId, value }] : rest;
+      });
+      setDraftError("");
+    }, (reason) => setDraftError(errorText(reason)));
     return write;
   // }, [elapsed, folderId, question, viewingSubmission]);
-  }, [elapsed, folderId, question, viewingSubmission, draftId]);
+  // }, [elapsed, folderId, question, viewingSubmission, draftId]);
+  }, [elapsed, folderId, question, viewingSubmission, draftId, revisionOf, revisionGoal]);
   useEffect(() => {
     if (!dirty.current || mode !== "practice" || viewingSubmission) return;
     const handle = window.setTimeout(() => { if (dirty.current) persist(); }, 700);
@@ -484,7 +525,10 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
   // 2026-12-20：另一处重交后留在当前草稿，由用户核对并明确选择追加版本。
   const changed = question.task === "2" && !viewingSubmission && previousId.current !== (latest?.id ?? null);
   function submit() {
-    if (submitting.current || !wordCount || viewingSubmission || !desktopAvailable()) return;
+    // 2026-12-21：缺少原稿或正文相同的修订不能作为一次有效改稿提交。
+    // if (submitting.current || !wordCount || viewingSubmission || !desktopAvailable()) return;
+    if (submitting.current || clearingRevision || !wordCount || viewingSubmission || !desktopAvailable()
+      || revisionOf && (!base || !difference)) return;
     if (changed) {
       previousId.current = latest?.id ?? null;
       pending.current = null;
@@ -492,10 +536,14 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     }
     const text = answer.trim();
     const prior = pending.current;
-    const value = prior?.answer === text ? prior : {
+    // 2026-12-21：目标发生变化时不能沿用上一次失败请求的旧内容。
+    // const value = prior?.answer === text ? prior : {
+    const goal = revisionOf ? revisionGoal.trim() || undefined : undefined;
+    const value = prior?.answer === text && prior.revisionGoal === goal && prior.revisionOf === revisionOf ? prior : {
       id: crypto.randomUUID(), task: question.task, questionId: question.id, title: question.title,
       submittedAt: new Date().toISOString(), answer: text, elapsedMs: elapsed(), wordCount,
       bankId: folderId, file: question.file, code: question.code, category: question.category,
+      revisionOf, revisionGoal: goal,
       previousId: question.task === "2" ? previousId.current : undefined,
     };
     pending.current = value;
@@ -513,9 +561,60 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
     catch (reason) { setDraftError(errorText(reason)); return; }
     dirty.current = false;
     previousId.current = latest?.id ?? null;
+    // 2026-12-21：空白作答不继承修订目标。
+    setRevisionOf(undefined);
+    setRevisionGoal("");
+    pending.current = null;
     setDraft("");
     setTimer("ready");
     reset();
+    save.reset();
+  }
+
+  // 2026-12-21：复制上稿建立新草稿，原文和原分析完全保留。查看批改不自动发送请求。
+  function revise() {
+    if (!latest || !viewingSubmission || submitting.current) return;
+    pending.current = null;
+    previousId.current = latest.id;
+    dirty.current = true;
+    setRevisionOf(latest.id);
+    setRevisionGoal("");
+    setDraft(latest.answer);
+    setTimer("ready");
+    reset();
+    save.reset();
+    if (analyzed) {
+      setAnalysisMounted(true);
+      setRightPane("analysis");
+    }
+  }
+
+  async function abandonRevision() {
+    if (!revisionOf || submitting.current || clearingRevision ||
+      !await confirm("只放弃当前未提交的修订，已提交的作文与批改都保留。", "放弃修订")) return;
+    setClearingRevision(true);
+    dirty.current = false;
+    try { await clearDraft(); }
+    catch (reason) { dirty.current = true; setDraftError(errorText(reason)); return; }
+    finally { setClearingRevision(false); }
+    setDraft(null);
+    setRevisionOf(undefined);
+    setRevisionGoal("");
+    pending.current = null;
+    setTimer("paused");
+    reset();
+    save.reset();
+  }
+
+  // 2026-12-21：备份缺少原稿时，允许显式解除失效关联，保留当前正文和计时。
+  async function keepAsDraft() {
+    if (!revisionOf || base || viewingSubmission || submitting.current || submissionsError
+      || !await confirm("原稿无法唯一定位。保留当前正文和计时，移除失效的原稿关联和修改目标，之后可独立提交。", "保留为独立草稿")) return;
+    previousId.current = latest?.id ?? null;
+    pending.current = null;
+    dirty.current = true;
+    setRevisionOf(undefined);
+    setRevisionGoal("");
     save.reset();
   }
 
@@ -694,21 +793,48 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
               <summary>提交记录已更新。展开核对后，可将当前草稿另存为新版本。</summary>
               <p style={{ whiteSpace: "pre-wrap" }}>{latest?.answer ?? "当前没有已提交的作文。"}</p>
             </details>}
+            {/* 2026-12-21：原稿和修改目标可回看，避免自动给出“已改善”的结论。 */}
+            {!viewingSubmission && revisionOf && <label className="writing-revision-goal">本轮修改目标
+              <input value={revisionGoal} maxLength={180} placeholder="例如，给第二段的观点补一个具体例子"
+                disabled={save.isPending || clearingRevision} onChange={(event) => { dirty.current = true; setRevisionGoal(event.target.value); }} /></label>}
+            {base && <details className="practice-compare writing-revision">
+              <summary>对照原稿 · {dateText(base.submittedAt)} · {difference ? "查看改动" : "正文尚未变化"}</summary>
+              {viewingSubmission && latest.revisionGoal && <p>本轮目标 · {latest.revisionGoal}</p>}
+              {difference && <section>
+                <b>首处变化附近</b>
+                <p lang="en">− {difference.before || "（新增）"}</p>
+                <p lang="en">+ {difference.after || "（删除）"}</p>
+              </section>}
+              {scores.length > 0 && <p>同模型练习估分 · {scores.map((row) =>
+                `${row.dimension} ${row.before} → ${row.after}`).join(" · ")}。请逐项对照理由和原句。</p>}
+              <b>原稿全文</b><p lang="en">{base.answer}</p>
+            </details>}
+            {!base && (viewingSubmission ? latest?.revisionOf : revisionOf) &&
+              <p className="muted">无法核对原稿，当前作文仍完整保留。
+                {!viewingSubmission && !submissionsError && <button type="button" className="text-button"
+                  disabled={save.isPending || clearingRevision} onClick={() => void keepAsDraft()}>保留为独立草稿</button>}</p>}
             <textarea className="writing-answer" aria-label="作文作答" placeholder="在此输入作文" lang="en"
               // 2026-12-03：只读提交可收录，正在写作的草稿保持原作答交互。
               data-typing-surface={viewingSubmission ? "submission" : undefined} data-typing-submission={viewingSubmission ? latest.id : undefined}
-              readOnly={viewingSubmission || save.isPending} value={answer}
+              // 2026-12-21：放弃修订期间锁定正文，避免继续输入后被较早的操作清空。
+              // readOnly={viewingSubmission || save.isPending} value={answer}
+              readOnly={viewingSubmission || save.isPending || clearingRevision} value={answer}
               onChange={(event) => { dirty.current = true; setDraft(event.currentTarget.value); }} />
             <div className="writing-answer-footer">
               {viewingSubmission ? <>
                 <span className="muted" role="status">已提交 · {dateText(latest?.submittedAt)}</span>
+                <button type="button" className="button primary" disabled={save.isPending} onClick={revise}>基于上稿修改</button>
                 <button type="button" className="button secondary" disabled={save.isPending} onClick={() => void startOver()}>重新作答</button>
               </> : <button type="button" className="button primary" onClick={submit}
-                disabled={!desktopAvailable() || !wordCount || save.isPending}>
+                // 2026-12-21：无正文修改不能把同一稿重复计作修订。
+                // disabled={!desktopAvailable() || !wordCount || save.isPending}>
+                disabled={!desktopAvailable() || !wordCount || save.isPending || clearingRevision || !!revisionOf && (!base || !difference)}>
                 {/* {save.isPending ? "正在提交…" : "提交作文"} */}
                 {save.isPending ? "正在提交…" : changed ? "作为新版本提交" : "提交作文"}
               </button>}
               <output className="writing-word-count">已写 {wordCount} 词</output>
+              {!viewingSubmission && revisionOf && latest && <button className="text-button" type="button"
+                disabled={save.isPending || clearingRevision} onClick={() => void abandonRevision()}>放弃修订</button>}
             </div>
             {!viewingSubmission && draftError && <p className="notice danger" role="alert">草稿未保存：{draftError}</p>}
           </>}
@@ -735,7 +861,8 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
           {/* 2026-12-20：按提交隔离错误状态，冲突刷新得到的另一份作答只允许手动批改。 */}
           <WritingAnalysisPanel question={question} bankId={folderId} files={files} chartSources={content.chartSources}
             key={question.task === "2" ? latest?.id : undefined}
-            allowAutomatic={question.task === "1" || previousId.current === latest?.id}
+            // 2026-12-21：打开批改栏只回看，不代表同意发送。
+            // allowAutomatic={question.task === "1" || previousId.current === latest?.id}
             // submission={question.task === "1" && mode === "history" ? historySubmission : latest}
             // viewing={question.task === "1" && mode === "history" ? Boolean(historySubmission) : viewingSubmission}
             // historical={question.task === "1" && mode === "history"} active={analysisOpen} />
@@ -743,7 +870,10 @@ function WritingSession({ question, folderId, files, mode, back, practice, model
             // submission={latest} viewing={viewingSubmission} active={analysisOpen} />
             // 2026-12-16：保留进行中的批改，隐藏时不重复渲染同一报告的高亮锚点。
             // submission={inlineExplanation ? undefined : latest} viewing={viewingSubmission} active={analysisOpen} />
-            submission={inlineExplanation ? undefined : latest} history={question.task === "2" ? submissions.slice(1) : undefined} viewing={viewingSubmission} active={analysisOpen} />
+            // 2026-12-21：改稿时绑定原稿的分析，题目在另一窗口重新提交也不会串稿。
+            // submission={inlineExplanation ? undefined : latest} history={question.task === "2" ? submissions.slice(1) : undefined} viewing={viewingSubmission} active={analysisOpen} />
+            submission={inlineExplanation ? undefined : !viewingSubmission && revisionOf ? base : latest}
+            history={viewingSubmission ? submissions.slice(1) : undefined} viewing={viewingSubmission} active={analysisOpen} />
         </div>}
         {/* 2026-12-17：保留题目讲解的编辑状态，切换 AI 分析或收起侧栏时不卸载。 */}
         {explanationMounted && <div className="writing-document-host" hidden={rightPane !== "explanation"}>

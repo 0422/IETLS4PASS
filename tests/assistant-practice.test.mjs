@@ -16,9 +16,28 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
 } });
 const { createPracticeReader } = await import("../src/services/assistantPractice.ts");
 const { sourceRequest } = await import("../src/services/listeningBank.ts");
+// 2026-12-21：用独立题面核对作答、交卷和题库查询的页面信息边界。
+const { assistantListeningPage } = await import("../src/services/listeningBank.ts");
 const { readSpeakingCatalog } = await import("../src/services/speakingBank.ts");
 const { desktop } = await import("../src/services/desktop.ts");
 hooks.deregister();
+
+// 2026-12-21：作答中不能把未展示的答案、补充原文或分题解释发送给助手。
+test("听力练习当前页面只提供可见题目与输入，交卷后恢复解析", () => {
+  const row = { bankId: "bank", section: 1, title: "example", examId: "one" };
+  const source = { graded: true, part: { questions: [{ prompt: "Name?", answer: "private-key", explanation: "hidden-why" }] },
+    answerKey: { q1: "private-key" }, explanation: { questionExplanations: [{ text: "hidden-reason" }] } };
+  const extra = { transcript: [{ text: "hidden-transcript" }], answerKey: { q2: "hidden-other" } };
+  const live = assistantListeningPage(row, source, "正在作答", 5, { q1: "typed" }, undefined, extra, true);
+  assert.equal(live.data.answers[0].answer, "typed");
+  assert.equal(live.data.structuredQuestions[0].text, "Name?");
+  assert.doesNotMatch(JSON.stringify(live), /private-key|hidden-/);
+  const reviewed = assistantListeningPage(row, source, "已交卷", 5, {}, { id: "r",
+    details: [{ questionId: "q1", correctAnswer: "private-key", userAnswer: "typed" }] }, extra);
+  for (const text of ["private-key", "hidden-why", "hidden-reason", "hidden-transcript"]) {
+    assert.ok(JSON.stringify(reviewed).includes(text), text);
+  }
+});
 
 test("助手题库查询的值、类型和重新导出只引用领域与服务模块", () => {
   const source = readFileSync(new URL("../src/services/assistantPractice.ts", import.meta.url), "utf8");

@@ -181,7 +181,9 @@ export function Library({ position }: { position: MutableRefObject<LibraryPositi
           const isPdf = local?.kind === "pdf";
           const resuming = !isPdf && inProgress.has(entry.examId);
           const actionLabel = isPdf ? "查看资料" : resuming ? "继续作答" : "开始作答";
-          const replayLabel = due(entry.examId) ? "回放 · 已到期" : "回放";
+          // 2026-12-21：到期入口从空答卷开始，普通回放不再调整间隔。
+          // const replayLabel = due(entry.examId) ? "回放 · 已到期" : "回放";
+          const replayLabel = due(entry.examId) ? "到期复测" : "回放";
           // return <tr key={entry.examId}>
           return <tr key={entry.examId} onClickCapture={(event) => {
             if (!(event.target instanceof Element) || !event.target.closest("a,button")) return;
@@ -213,7 +215,9 @@ export function Library({ position }: { position: MutableRefObject<LibraryPositi
               {!isPdf && <Link className="catalog-action" to={`${route}?mode=study`}
                 aria-label={`背题：${entry.title}`}>背题</Link>}
               {/* {plan && <Link className="catalog-action" to={`${route}?mode=replay&record=${encodeURIComponent(plan.recordId)}`} */}
-              {plan && <Link className="catalog-action reading-review-link" to={`${route}?mode=replay&record=${encodeURIComponent(plan.recordId)}`}
+              {/* 2026-12-21：到期前不自动跳转到复测。 */}
+              {/* {plan && <Link className="catalog-action reading-review-link" to={`${route}?mode=replay&record=${encodeURIComponent(plan.recordId)}`} */}
+              {plan && <Link className="catalog-action reading-review-link" to={`${route}?mode=replay&record=${encodeURIComponent(plan.recordId)}${due(entry.examId) ? "&retest=1" : ""}`}
                 title={`下次复习 ${dateText(plan.nextReview)}`} aria-label={`${replayLabel}：${entry.title}`}>
                 {replayLabel}
               </Link>}

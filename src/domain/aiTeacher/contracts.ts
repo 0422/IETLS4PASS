@@ -219,7 +219,9 @@ export function currentListeningReport(nativeId: string, overview?: ListeningTea
 // 2026-12-20：按使用场景声明听力批量返回字段。详情、证据和历史列表只在回放时读取。
 export interface ListeningReportFields {
   diagnosis: Pick<SessionAnalysisReport, "reportId" | "createdAt" | "mode"> & {
-    findings: Pick<Finding, "kind" | "statement">[];
+    // 2026-12-21：诊断摘要保留对应题号和假设的核实方法。
+    // findings: Pick<Finding, "kind" | "statement">[];
+    findings: Pick<Finding, "kind" | "statement" | "questionIds" | "verifyBy">[];
     subjectData: {
       subject: "listening";
       tips: Pick<TeacherTip, "action" | "successCriterion">[];
@@ -229,7 +231,9 @@ export interface ListeningReportFields {
       } | null;
     };
   };
-  vocabulary: { weaknesses: Pick<WeaknessObservation, "code">[] };
+  // 2026-12-21：按具体错题采集听力拼写候选，保留证据等级。
+  // vocabulary: { weaknesses: Pick<WeaknessObservation, "code">[] };
+  vocabulary: { weaknesses: Pick<WeaknessObservation, "code" | "questionId" | "reliability">[] };
   assistant: Pick<SessionAnalysisReport, "reportId" | "version" | "createdAt" | "findings" | "weaknesses"> & {
     model: string | null;
     objective: Objective | null;

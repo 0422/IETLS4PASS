@@ -118,7 +118,9 @@ export function useAudioRecorder(onAudio: (audio: RecordedAudio) => void, onErro
       callbacks.current.onAudio(audio);
       return;
     }
-    callbacks.current.onError("没有收到录音，请按住说话后再松开。");
+    // 2026-12-21：兼容长陈述点按和短回答按住录音。
+    // callbacks.current.onError("没有收到录音，请按住说话后再松开。");
+    callbacks.current.onError("没有收到录音，请检查麦克风并重新录制。");
   }
 
   function stop(send = true) {

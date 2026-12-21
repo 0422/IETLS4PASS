@@ -58,10 +58,17 @@ pub(super) fn valid_session(value: &Value) -> bool {
         && (value["examinerVoice"].is_null() || matches!(value["examinerVoice"].as_str(), Some("bf_emma" | "bm_george")))
         // 2026-11-29：旧会话没有计时模式；Part 1 记录为 untimed，其余为计时或练习。
         && (value["mode"].is_null() || matches!(value["mode"].as_str(), Some("timed" | "practice" | "untimed")))
+        // 2026-12-21：兼容历史会话，复练来源不允许引用自身。
+        && (value["questionSource"].is_null() || matches!(value["questionSource"].as_str(), Some("model" | "bank")))
+        && (value["cueCard"].is_null() || value["cueCard"].is_string())
+        && (value["repeatOf"].is_null() || (value["repeatOf"] != value["id"] && value["repeatOf"].as_str().is_some_and(|id| key(id).is_ok())))
         && (value["runningSince"].is_null() || value["runningSince"].is_u64())
         && value["messages"].as_array().is_some_and(|items| items.iter().all(|item| {
             matches!(item["role"].as_str(), Some("assistant" | "user")) && item["content"].is_string()
                 && item["at"].is_string() && item["elapsedMs"].is_u64() && item["phase"].is_string()
+                // 2026-12-21：键入回答不能伪装成转写。
+                && (item["transcriptSource"].is_null() || (item["role"] == "user" && item["input"] == "voice"
+                    && matches!(item["transcriptSource"].as_str(), Some("asr" | "corrected" | "manual"))))
                 // 2026-11-21：旧口语记录可无录音，新附件只能挂在用户语音上。
                 && (item["audioId"].is_null() || (item["role"].as_str() == Some("user") && item["input"].as_str() == Some("voice")
                     && item["audioId"].as_str().is_some_and(|id| key(id).is_ok())))

@@ -248,6 +248,15 @@ import { desktop, desktopAvailable, errorText } from "../services/desktop";
 import { generateStudySummary, loadDiagnosisSources, loadReadingDiagnosis, summaryTarget, type SummaryProgress } from "../services/studyDiagnosis";
 import { HistoricalWritingReports } from "./WritingDiagnosis";
 import { NoteMarkdown } from "../components/NoteMarkdown";
+// 2026-12-21：本机错题统计和可用 AI 报告分列，避免把送评样本当成全部作答。
+import { objectiveBreakdown, summaryRequests } from "../domain/studyDiagnosis";
+// 2026-12-21：学情统计显示各节的听音条件，可单独检查单遍训练的失分。
+import { listeningConditions, playbackOf } from "../domain/listening";
+import { listeningResultLabels } from "../domain/listeningExport";
+import { loadListeningDiagnosis } from "../services/studyDiagnosis";
+import type { PracticeRecord } from "../domain/types";
+import { retestPath, usePracticeFollowups } from "./PracticeFeedback";
+import { causes, followupOutcomes } from "../domain/practiceFollowup";
 
 const icons = { listening: Headphones, speaking: Mic, reading: BookOpen, task1: NotebookPen, task2: NotebookPen };
 
@@ -320,10 +329,92 @@ function ReadingMaterials({ items, count, loading }: {
   </section>;
 }
 
+// 2026-12-21：不发请求即可看到完整判分记录和各题型失分，给出可直接验证的入口。
+function ObjectiveStats({ records, retry }: {
+  records: PracticeRecord[]; retry: (record: PracticeRecord, questionId: string) => string | undefined;
+}) {
+  // 2026-12-21：用本机复测回看练习结果，优先回到仍然错的题目，不把错因记录附到 AI 汇总。
+  const attempts = usePracticeFollowups();
+  const stats = objectiveBreakdown(records);
+  if (!stats.scored) return null;
+  const checks = followupOutcomes(records, (attempts.data ?? []).map(({ value }) => value));
+  const focus = checks.focus.find(({ record, row }) => retry(record, row.questionId));
+  const names = new Map(Object.entries({ "multiple-choice": "选择", "listening-set": "组合选择",
+    // 2026-12-21：地图、匹配不能归为填空，分别统计两种选择题。
+    ...Object.fromEntries(listeningResultLabels),
+    "true-false-not-given": "判断", "yes-no-not-given": "观点判断", "fill-blank": "填空",
+    "matching-information": "信息匹配", "matching-features": "特征匹配", "heading-matching": "段落标题",
+    "matching-people-ideas": "人物观点匹配", "diagram-labelling": "示意图", "note-completion": "笔记填空",
+    "sentence-completion": "句子填空", "summary-completion": "摘要填空", "flow-chart": "流程图",
+    "table-completion": "表格填空", "short-answer": "简答", other: "未标注" }));
+  return <details className="objective-stats" open>
+    <summary>本机判分 · {accuracy({ points: stats.points, possible: stats.possible } as PracticeRecord)} · 完整明细 {stats.scored}/{records.length} 份</summary>
+    <p className="muted">每题组只取最近一次交卷，包含未发送分析的作答，按原判分分值汇总。样本较少时可先复测，再用新题检验。</p>
+    {records.some((record) => record.kind === "listening" && !playbackOf(record)) &&
+      <small className="muted">含旧记录。早期听力得分可能将地图和匹配合并到填空，选择题未区分单选与多选。</small>}
+    {attempts.error ? <p role="alert">复测记录读取失败。<button type="button" className="text-button"
+      onClick={() => void attempts.refetch()}>重试</button></p> :
+      attempts.isSuccess && checks.fixed + checks.repeated + checks.unchecked + checks.incomparable > 0 &&
+      <section className="practice-feedback" aria-label="错题复测情况">
+        <strong>最近一次同题复测</strong>
+        <p>改对 {checks.fixed} 题 · 仍错 {checks.repeated} 题 · 未复测 {checks.unchecked} 题
+          {!!checks.incomparable && ` · 判分规则不同或缺失 ${checks.incomparable} 题`}</p>
+        {focus && <p><Link to={retry(focus.record, focus.row.questionId)!}>
+          {focus.repeated ? "再练仍错题" : "先练一道错题"} · {focus.record.title} · 第 {focus.row.label} 题</Link>
+          {focus.cause && ` · ${causes[focus.cause][0]}。${causes[focus.cause][1]}`}</p>}
+        <small className="muted">只统计有题面版本的原失分题。每题取最后一次独立复测，结果不计入原成绩。</small>
+      </section>}
+    <div className="table-scroll"><table><thead><tr><th>题型</th><th>得分 / 总分</th><th>失分题数</th></tr></thead>
+      <tbody>{stats.groups.map((g) => <tr key={g.type}><td>{names.get(g.type) ?? g.type}</td>
+        <td>{g.points} / {g.possible}</td><td>{g.mistakes}</td></tr>)}</tbody></table></div>
+  </details>;
+}
+
+function ListeningMaterials({ items, count }: {
+  items: Awaited<ReturnType<typeof loadListeningDiagnosis>>["listening"]; count: number;
+}) {
+  const [pending, setPending] = useState(false);
+  const shown = items.filter((item) => !pending || item.status !== "已分析");
+  // 2026-12-21：只筛选本机得分统计，不改变下方报告的覆盖率和发送范围。
+  const [singleOnly, setSingleOnly] = useState(false);
+  const single = items.filter(({ record }) => {
+    const p = playbackOf(record);
+    return p?.mode === "single" && p.finished && !p.adjusted && !p.paused && !p.resumed;
+  });
+  return <section className="reading-materials" aria-label="听力诊断素材">
+    {/* <ObjectiveStats records={items.map(({ record }) => record)} /> */}
+    {items.length > 0 && <label><input type="checkbox" checked={singleOnly} onChange={(event) => setSingleOnly(event.target.checked)} />
+      本机统计只看单遍播完、未暂停或续做的练习（{single.length}/{items.length} 节）</label>}
+    {singleOnly && !single.length && <p className="muted">暂无符合条件的单遍记录。可在听力开始作答前选择单遍练习。</p>}
+    <ObjectiveStats records={(singleOnly ? single : items).map(({ record }) => record)}
+      retry={(record, question) => retestPath(record, items.find((item) => item.record.id === record.id)?.rowId, question)} />
+    <div className="section-heading"><strong>有效报告 {count} / {items.length} 节</strong>
+      <label><input type="checkbox" checked={pending} onChange={(e) => setPending(e.target.checked)} /> 只看待处理</label></div>
+    <div className="table-scroll">
+      {!items.length ? <p>尚无听力交卷。<Link to="/listening">选择一节听力</Link></p>
+        : !shown.length ? <p>各节最近的作答均已分析。</p>
+        : <table><thead><tr><th>最近作答</th><th>报告状态</th><th>操作</th></tr></thead>
+          <tbody>{shown.map(({ record, rowId, status }) => {
+            const path = rowId && `/listening?${new URLSearchParams({ section: rowId, mode: "result", attempt: record.id })}`;
+            const retest = retestPath(record, rowId);
+            // 2026-12-21：没有听音证据的历史记录不补推播放行为。
+            const playback = playbackOf(record);
+            // return <tr key={record.id}><td>{record.title}<br /><small>{dateText(record.submittedAt)} · {accuracy(record)}</small></td>
+            return <tr key={record.id}><td>{record.title}<br /><small>{dateText(record.submittedAt)} · {accuracy(record)}<br />
+              {playback ? listeningConditions(playback) : "未记录听音条件"}</small></td>
+              <td>{status}</td><td>{path ? <><Link to={path}>查看作答</Link>{" "}
+                {retest && <Link to={retest}>盲听复测</Link>}</> : "未找到唯一题源"}</td></tr>;
+          })}</tbody></table>}
+    </div>
+  </section>;
+}
+
 function SummaryPanel({ view }: { view: DiagnosisView }) {
   const enabled = desktopAvailable();
   const cache = useQueryClient();
-  const workspaceId = useWorkspace().generation;
+  // 2026-12-21：先核对素材和请求批次，再让用户确认接收模型。
+  // const workspaceId = useWorkspace().generation;
+  const { generation: workspaceId, confirm } = useWorkspace();
   const label = diagnosisViews[view];
   const key = ["study-summary", view] as const;
   const progressKey = ["study-summary-progress", workspaceId, view] as const;
@@ -335,14 +426,23 @@ function SummaryPanel({ view }: { view: DiagnosisView }) {
       .find((item) => item.id === view && item.value.view === view)?.value ?? null });
   // const sources = useQuery({ queryKey: ["diagnosis-sources", view], queryFn: () => loadDiagnosisSources(view),
   const sources = useQuery({ queryKey: ["diagnosis-sources", view], queryFn: async () => view === "reading"
-    ? loadReadingDiagnosis() : { sources: await loadDiagnosisSources(view), reading: undefined },
+    // 2026-12-21：听力报告不可用时仍保留原始交卷和复测入口。
+    ? { ...await loadReadingDiagnosis(), listening: undefined, problem: undefined }
+    : view === "listening" ? { ...await loadListeningDiagnosis(), reading: undefined }
+    : { sources: await loadDiagnosisSources(view), reading: undefined, listening: undefined, problem: undefined },
+    // ? loadReadingDiagnosis() : { sources: await loadDiagnosisSources(view), reading: undefined },
     enabled, refetchOnMount: "always", retry: false });
   const generate = useMutation({ mutationKey: key, mutationFn: async () => {
     if (!model) throw new Error("请先选择用于汇总的模型。");
     const target = await summaryTarget(model);
     const result = await sources.refetch({ throwOnError: true });
+    if (result.data?.problem) throw result.data.problem;
     // if (!result.data?.length) throw new Error("当前没有可汇总的单题分析。");
     if (!result.data?.sources.length) throw new Error("当前没有可汇总的单题分析。");
+    const size = result.data.sources.length;
+    if (!await confirm(`将 ${size} 份${label}报告或节选、题目标题与报告日期发给 ${model.name} · ${model.model}（${model.baseUrl}）。`
+      + `预计发送 ${summaryRequests(size)} 次请求，可能产生费用。报告可能引用原作答，不另附录音、图片或笔记。`,
+    "确认发送并汇总")) return null;
     // return generateStudySummary(view, result.data);
     // return generateStudySummary(view, result.data, workspaceId, saved.data?.createdAt);
     // return generateStudySummary(view, result.data, workspaceId, saved.data?.createdAt, target,
@@ -354,13 +454,17 @@ function SummaryPanel({ view }: { view: DiagnosisView }) {
     cache.setQueryData<SummaryProgress | null>(progressKey, (value) => value && { ...value, problem: errorText(error) });
     void models.refetch();
   }, onSuccess: (report) => {
+    // 2026-12-21：取消发送不会清空已有报告和批次记录。
+    if (!report) return;
     cache.setQueryData(progressKey, null);
     cache.setQueryData(key, report);
     void cache.invalidateQueries({ queryKey: ["diagnosis-sources", view] });
   } });
   const busy = useIsMutating({ mutationKey: key }) > 0;
   const loading = sources.isFetching || saved.isFetching;
-  const error = generate.error ?? saved.error ?? sources.error;
+  // 2026-12-21：标明报告读取错误，不把失败显示为零份。
+  // const error = generate.error ?? saved.error ?? sources.error;
+  const error = generate.error ?? saved.error ?? sources.error ?? sources.data?.problem;
   const report = saved.data;
   // const count = sources.data?.length ?? 0;
   const count = sources.data?.sources.length ?? 0;
@@ -386,11 +490,23 @@ function SummaryPanel({ view }: { view: DiagnosisView }) {
     </div>
     <section className="card study-diagnosis-report" aria-label={label + "学情诊断报告"} aria-busy={busy || loading}>
       <h2>{label}学情诊断报告</h2>
+      {/* 2026-12-21：展示汇总范围和请求次数，报告不能代替完整的练习统计。 */}
+      {enabled && count > 0 && <p className="muted">AI 汇总仅覆盖有效报告，可能偏向主动送评的题目。预计 {summaryRequests(count)} 次请求。</p>}
       {/* 2026-12-20：展示发送范围与目标，任务中的模型不跟随设置页变化。 */}
       {enabled && !busy && <p className="muted">{model ? `将发送 ${count} 份单题分析或节选至 ${model.name} · ${model.model}（${model.baseUrl}）`
         : models.isLoading ? "正在读取模型配置…" : models.error ? errorText(models.error) : "请先在设置中选择模型。"}</p>}
       {view === "reading" && !sources.error && sources.data?.reading &&
-        <ReadingMaterials items={sources.data.reading} count={count} loading={sources.isFetching} />}
+        /* 2026-12-21：未取得 AI 报告时也显示本机判分。
+        <ReadingMaterials items={sources.data.reading} count={count} loading={sources.isFetching} />} */
+        <><ObjectiveStats records={sources.data.reading.map(({ record }) => record)}
+          retry={(record, question) => {
+            const row = sources.data?.reading?.find((item) => item.record.id === record.id);
+            if (!row || !["已分析", "待分析", "报告过期"].includes(row.status)) return;
+            return retestPath(record, undefined, question);
+          }} />
+          <ReadingMaterials items={sources.data.reading} count={count} loading={sources.isFetching} /></>}
+      {view === "listening" && sources.data?.listening &&
+        <ListeningMaterials items={sources.data.listening} count={count} />}
       {/* 2026-12-20：区分口语有效报告与正式提交，过期报告留在原会话。 */}
       {/* {view === "speaking" && sources.data && <p className="muted">
         各话题最近一次有回答的练习中，报告有效 {count} 份（进行中 {sources.data.filter((s) => s.sessionStatus === "进行中").length}

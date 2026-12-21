@@ -367,6 +367,8 @@ fn collection(value: &str) -> CommandResult<()> { // 读取和备份恢复
         "writing-diagnoses" => Ok(()),
         // 2026-12-16：阅读报告与跨科汇总沿用本机文档和备份。
         "reading-analyses" | "study-summaries" => Ok(()),
+        // 2026-12-21：听读复测与原成绩分开存放，沿用工作区备份和写入保护。
+        "practice-followups" => Ok(()),
         // 2026-11-27：保存听力回看批注和精听原文高亮。
         "listening-highlights" => Ok(()),
         // 2026-12-01：9988 听写记录独立于四科成绩，随工作区备份保存。
@@ -380,9 +382,19 @@ fn collection(value: &str) -> CommandResult<()> { // 读取和备份恢复
 }
 
 // 2026-11-23：本机写入与备份恢复共用正式作文的内容检查。
+// 2026-12-21：修订来源和自选目标保留在本地工作区，不改变原始提交。
+fn valid_revision(value: &Value) -> bool {
+    (value["revisionOf"].is_null() && value["revisionGoal"].is_null()) ||
+        (value["revisionOf"].as_str().is_some_and(|id| key(id).is_ok())
+            && value["revisionOf"] != value["id"]
+            && (value["revisionGoal"].is_null() || value["revisionGoal"].as_str()
+                .is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= 180)))
+}
+
 fn valid_writing_submission(document: &Document) -> bool {
     let value = &document.value;
     value["id"].as_str() == Some(document.id.as_str())
+        && valid_revision(value)
         && matches!(value["task"].as_str(), Some("1" | "2"))
         && ["questionId", "title", "answer", "submittedAt"].into_iter()
             .all(|field| value[field].as_str().is_some_and(|text| !text.trim().is_empty()))
@@ -418,7 +430,11 @@ pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, dra
     // if let Some(existing) = reading::document(&transaction, &document.collection, &document.id)? {
     // 2026-12-20：重试同一提交时忽略后续批改元数据，不改变原作文或再次清理草稿。
     let task2 = document.value["task"] == "2";
-    if task2 { require_generation(&transaction, generation.as_deref().unwrap_or_default())?; }
+    // 2026-12-21：两个任务均核对工作区代次。旧客户端仅非修订小作文可不携带代次。
+    // if task2 { require_generation(&transaction, generation.as_deref().unwrap_or_default())?; }
+    if task2 || generation.is_some() || !document.value["revisionOf"].is_null() {
+        require_generation(&transaction, generation.as_deref().unwrap_or_default())?;
+    }
     if let Some(mut existing) = reading::document(&transaction, &document.collection, &document.id)? {
         if task2 {
             if let Some(fields) = existing.as_object_mut() {
@@ -430,6 +446,15 @@ pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, dra
     }
     if task2 {
         check_task2_head(&transaction, &document.value, document.value["previousId"].as_str())?;
+    }
+    // 2026-12-21：原作答的科目、题号和库必须一致，不接受无来源或重复正文的修订。
+    if let Some(source_id) = document.value["revisionOf"].as_str() {
+        let original = reading::document(&transaction, "writing-submissions", source_id)?.ok_or("原稿不存在，已保留当前草稿。")?;
+        if original["task"] != document.value["task"] || original["questionId"] != document.value["questionId"]
+            || (!original["bankId"].is_null() && original["bankId"] != document.value["bankId"])
+            || original["answer"] == document.value["answer"] {
+            return Err("原稿来源不一致或正文尚未修改，未覆盖已有记录。".into());
+        }
     }
     for draft_id in draft_ids {
         // key(&draft_id)?;
@@ -452,6 +477,8 @@ pub fn commit_writing_submission(db: State<'_, Database>, submission: Value, dra
 fn valid_writing_draft(document: &Document) -> bool {
     let value = &document.value;
     value["id"].as_str() == Some(document.id.as_str())
+        // 2026-12-21：恢复修订草稿时保留相同的数据边界。
+        && valid_revision(value)
         && matches!(value["task"].as_str(), Some("1" | "2"))
         && ["questionId", "title", "bankId", "file", "updatedAt"].into_iter()
             .all(|field| value[field].as_str().is_some_and(|text| !text.trim().is_empty()))
@@ -667,7 +694,9 @@ fn read_documents(connection: &Connection, category: Option<&str>) -> CommandRes
         if sources.is_none() && (matches!(document.collection.as_str(),
             // "drafts" | "listening-drafts" | "annotations" | "review-plans" | "listening-highlights")
             // 2026-12-20：导出、回退点和恢复预览一致排除明确指向退役作答的阅读分析。
-            "drafts" | "listening-drafts" | "annotations" | "review-plans" | "reading-analyses" | "listening-highlights")
+            // 2026-12-21：排除随停用套题一起淘汰的复测。
+            // "drafts" | "listening-drafts" | "annotations" | "review-plans" | "reading-analyses" | "listening-highlights")
+            "drafts" | "listening-drafts" | "annotations" | "review-plans" | "reading-analyses" | "listening-highlights" | "practice-followups")
             || document.collection == "settings" && document.id.starts_with("legacy-import:")) {
             let (records, discarded) = read_records_with_legacy(connection)?;
             sources = Some((discarded, records.into_iter()
@@ -724,6 +753,8 @@ pub fn list_records(db: State<'_, Database>, overview: Option<bool>) -> CommandR
             if let Some(fields) = record.as_object_mut() {
                 let details = fields.remove("details");
                 fields.retain(|key, _| matches!(key.as_str(), "id" | "kind" | "bankId" | "examId" | "title"
+                    // 2026-12-21：用题面摘要核对首页复测入口，仍不加载答案和笔记。
+                    | "readingSourceHash" | "listeningSourceHash"
                     | "source" | "submittedAt" | "elapsedMs" | "points" | "possible"));
                 if reading {
                     let types: std::collections::BTreeSet<&str> = details.as_ref().and_then(Value::as_array).into_iter().flatten()
@@ -914,6 +945,8 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
         | "answer-word-attempts" | "typing-captures" | "typing-sessions" | "typing-dismissals" => {}
         // 下方经 save_workspace_result 检查工作区代次、预期版本和业务来源。Task 1 有独立保存接口。
         "reading-analyses" | "speaking-analyses" | "study-summaries" => {}
+        // 2026-12-21：复测必须通过事务内的代次、题源、题号及版本校验。
+        "practice-followups" => {}
         "writing-analyses" if document.value["task"] == "2" => {}
         _ => return Err("此类资料不允许通过通用接口保存。".into()),
     }
@@ -979,6 +1012,8 @@ pub fn put_document(db: State<'_, Database>, mut document: Document, unless_reco
     // if matches!(document.collection.as_str(), "reading-analyses" | "writing-analyses" | "speaking-analyses"
     // | "writing-diagnoses" | "study-summaries" | "listening-scene-analyses")
     if matches!(document.collection.as_str(), "reading-analyses" | "writing-analyses" | "speaking-analyses" | "study-summaries")
+        // 2026-12-21：复测复用工作区写入的并发控制。
+        || document.collection == "practice-followups"
         || (document.collection == "settings" && document.id == "listening-vocabulary-state-v1") {
         return save_workspace_result(&mut *db.lock()?, &document, generation.as_deref().unwrap_or_default(), expected_created_at.as_deref());
     }
@@ -1144,9 +1179,81 @@ pub fn save_writing_failure(db: State<'_, Database>, generation: String, id: Str
 }
 
 // 2026-12-19：同库并发重批只接受基于当前成功报告的写入，失败或过期保留原报告。
+// 2026-12-21：复测仅引用真实作答的题号和原卷分值，拒绝跨版本关联或错把用户自评当作得分。
+fn valid_followup(doc: &Document) -> bool {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    let date = |v: &Value| v.as_str().is_some_and(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok());
+    let value = &doc.value;
+    let Some(items) = value["items"].as_array() else { return false };
+    let mut seen = HashSet::new();
+    doc.collection == "practice-followups" && key(&doc.id).is_ok() && value["recordId"] == doc.id
+        && value["version"] == 1 && matches!(value["kind"].as_str(), Some("reading" | "listening"))
+        && value["sourceHash"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256)
+        && date(&value["createdAt"]) && !items.is_empty() && items.len() <= 512 && items.iter().all(|item| {
+            let Some(id) = item["questionId"].as_str() else { return false };
+            let Some(count) = item["attempts"].as_u64() else { return false };
+            let last = &item["last"];
+            key(id).is_ok() && seen.insert(id) && count <= u32::MAX as u64
+                && (item.get("cause").is_none() || matches!(item["cause"].as_str(), Some("meaning" | "evidence" |
+                    "distractor" | "spelling" | "format" | "speed" | "sound" | "guessed")))
+                && (item.get("dueAt").is_none() || date(&item["dueAt"]))
+                && (if count == 0 { item.get("last").is_none() } else {
+                    // 2026-12-21：记录比较采用的判分版本，缺失时仅展示原始结果。
+                    last.get("scoringVersion").is_none_or(|version| version.as_str().is_some_and(|s| key(s).is_ok())) &&
+                    date(&last["at"]) && last["possible"].as_u64().is_some_and(|max|
+                        max > 0 && last["points"].as_u64().is_some_and(|n| n <= max))
+                })
+        })
+}
+
+fn followup_matches(doc: &Document, record: &Value) -> bool {
+    let value = &doc.value;
+    let hash = if record["kind"] == "reading" { "readingSourceHash" } else { "listeningSourceHash" };
+    valid_followup(doc) && record["id"] == doc.id && record["kind"] == value["kind"] && record[hash] == value["sourceHash"]
+        && record["details"].as_array().is_some_and(|rows| value["items"].as_array().unwrap().iter().all(|item|
+            rows.iter().any(|row| row["questionId"] == item["questionId"] &&
+                (item["last"].is_null() || row["possible"] == item["last"]["possible"]))))
+}
+
+fn save_followup(tx: &Connection, doc: &Document, expected: Option<&str>) -> CommandResult<()> {
+    let source = reading::stored_record(tx, &doc.value["recordId"])?.ok_or("原作答已不存在。")?;
+    if !followup_matches(doc, &source) { return Err("复测与原作答、题号或题面版本不匹配。".into()); }
+    let latest = reading::document(tx, &doc.collection, &doc.id)?;
+    if latest.as_ref() == Some(&doc.value) { return Ok(()); }
+    if latest.as_ref().and_then(|value| value["createdAt"].as_str()) != expected
+        || expected.is_some_and(|at| doc.value["createdAt"].as_str().is_none_or(|next| next <= at)) {
+        return Err("复测记录已更新，请重新打开后再保存。".into());
+    }
+    // 2026-12-21：首次保存的题号也只接受零次标记或一次本轮实测，避免凭空增加历史次数。
+    for item in doc.value["items"].as_array().unwrap() {
+        let existed = latest.as_ref().and_then(|p| p["items"].as_array())
+            .is_some_and(|entries| entries.iter().any(|old| old["questionId"] == item["questionId"]));
+        if !existed && item["attempts"] != 0 && (item["attempts"] != 1 || item["last"]["at"] != doc.value["createdAt"]) {
+            return Err("首次复测次数或时间无效。".into());
+        }
+    }
+    if let Some(prior) = latest {
+        let items = doc.value["items"].as_array().unwrap();
+        for old in prior["items"].as_array().ok_or("已有复测格式无效。")? {
+            let current = items.iter().find(|v| v["questionId"] == old["questionId"]).ok_or("复测记录缺失。")?;
+            if current["attempts"] == old["attempts"] && current["last"] == old["last"] { continue; }
+            if current["attempts"].as_u64() != old["attempts"].as_u64().and_then(|n| n.checked_add(1))
+                || current["last"]["at"] != doc.value["createdAt"] {
+                return Err("复测次数或时间与上一次不一致。".into());
+            }
+        }
+    }
+    reading::write_document(tx, &doc.collection, &doc.id, &doc.value)
+}
+
 fn save_workspace_result(connection: &mut Connection, document: &Document, generation: &str, expected: Option<&str>) -> CommandResult<()> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(message)?;
     require_generation(&tx, generation)?;
+    // 2026-12-21：与到期复习共用同一个来源和版本检查。
+    if document.collection == "practice-followups" {
+        save_followup(&tx, document, expected)?;
+        return tx.commit().map_err(message);
+    }
     if document.collection == "reading-analyses" {
         // let record = reading::stored_record(&tx, &Value::String(document.id.clone()))?;
         // if !record.is_some_and(|record| record["kind"] == "reading") {

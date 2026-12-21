@@ -5,6 +5,8 @@ import { AudioLines, Play, Speech, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SpeakingMessage } from "../domain/speakingPractice";
+// 2026-12-21：对话与分析展示同一来源标注。
+import { speakingBasis } from "../domain/speakingPractice";
 import { desktop, errorText } from "../services/desktop";
 // 2026-12-08：评估卡片和原录音播放共享对应的录音标识。
 import type { SpeakingAudioInterval } from "../domain/speakingPronunciation";
@@ -108,7 +110,13 @@ export function SpeakingMessages({ sessionId, messages, finished, hasVoice, canP
             <AudioLines size={21} aria-hidden="true" />
             {!examiner && item.durationMs != null && <span>{Math.max(1, Math.ceil(item.durationMs / 1000))}″</span>}
           </button>
+          {/* 2026-12-21：保留右键菜单，提供鼠标和键盘都可发现的单题文本开关。 */}
+          {examiner && !finished && <button className="text-button" type="button" aria-expanded={isVisible(index)}
+            onClick={() => setVisible((previous) => new Map(previous).set(index, !isVisible(index)))}>
+            {isVisible(index) ? "隐藏文本" : "显示文本"}</button>}
         </div>}
+        {/* 2026-12-21：标明文字的来源，键入和校对内容不可当作实际发音。 */}
+        {!examiner && <small className="muted">{speakingBasis(item)}</small>}
         {(!examiner || isVisible(index)) && <p lang="en">{item.content}</p>}
       </article>;
     })}

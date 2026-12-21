@@ -6,9 +6,13 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { dateText } from "../../domain/records";
 // 2026-12-16：限制为本节最新作答，单击展开后最多自动请求一次。
 import { useRef } from "react";
+// 2026-12-21：先核对后端生成的资料预览，再由用户确认。
+import { useWorkspace } from "../../components/WorkspaceGuard";
 import { recordsKey } from "../../services/desktop";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+// 2026-12-21：从可核验的听力发现进入同次作答的独立复测。
+import { retestPath } from "../PracticeFeedback";
 import { desktop, desktopAvailable, documentsKey, errorText } from "../../services/desktop";
 import { listeningRows, latestListeningResult } from "../../domain/listening";
 import type { ListeningDocument, ListeningRow } from "../../domain/listening";
@@ -150,7 +154,11 @@ function tokenSummary(calls: ModelCall[] | undefined) {
 export type ListeningReportData = Extract<SubjectData, { subject: "listening" }>;
 
 // 2026-11-29：只展示需要加强的地方和考察点，不总结做对的部分。
-export function ListeningReportInline({ report, data }: { report: SessionAnalysisReport; data: ListeningReportData }) {
+// 2026-12-21：过期或历史报告只供阅读，不产生新任务。
+// export function ListeningReportInline({ report, data }: { report: SessionAnalysisReport; data: ListeningReportData }) {
+export function ListeningReportInline({ report, data, retry }: {
+  report: SessionAnalysisReport; data: ListeningReportData; retry?: (id: string) => string | undefined;
+}) {
   const narrative = data.narrative;
   const weaknesses = report.findings.filter((item) => item.valence === "weakness");
   const weaknessLabels = [...new Set(report.weaknesses.map((item) => taxonomy.get(item.code) ?? item.code))];
@@ -174,9 +182,17 @@ export function ListeningReportInline({ report, data }: { report: SessionAnalysi
       {/* 2026-12-16：按四科共用的单题报告结构呈现。 */}
       <h3>错题成因分析</h3>
       <ul>{weaknesses.map((item) => <li key={item.id}>{item.statement}
+        {/* 2026-12-21：把需要验证的假设与已确认的错答区分开。 */}
+        {item.kind === "hypothesis" && <small>（待核实）</small>}
         {/* 2026-12-16：推测需要给出核实方法。 */}
         {item.verifyBy && <p className="muted">核实方法 · {item.verifyBy}</p>}
-        {item.questionIds.length > 0 && <small>题 {questionLabel(item.questionIds)}</small>}</li>)}</ul>
+        {/* 2026-12-21：对有明确来源的题号提供复测入口。
+        {item.questionIds.length > 0 && <small>题 {questionLabel(item.questionIds)}</small>}</li>)}</ul> */}
+        {item.questionIds.length > 0 && <small>{item.questionIds.map((id) => {
+          const path = retry?.(id);
+          return path ? <Link key={id} to={path}>复测第 {questionLabel([id])} 题 </Link>
+            : <span key={id}>第 {questionLabel([id])} 题 </span>;
+        })}</small>}</li>)}</ul>
     </section>}
     {/* {(structured.length > 0 || extraHighlights.length > 0) && <section><h3>高亮笔记</h3> */}
     {/* 2026-12-16：没有高亮时也能从已有薄弱项提炼复习考点。 */}
@@ -230,12 +246,22 @@ function PastListeningReports({ recordId }: { recordId: string }) {
     <p className="muted">{overview.isLoading ? "正在读取历史报告…" : "本次作答没有已保存的报告。"}</p>;
 }
 
-function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, embedded = false }: {
+// 2026-12-21：复测导航沿用实际题库行，不按标题寻找音频。
+// function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, embedded = false }: {
+function CurrentListeningAnalysis({ record, row: openedRow, sourceToken, sourceLoading = false, embedded = false }: {
+  row: ListeningRow;
   record: PracticeRecord; sourceToken?: string; sourceLoading?: boolean; embedded?: boolean;
 }) {
   const status = useListeningTeacher();
   const enabled = Boolean(status.data?.enabled);
   const row = useReplayRow(record, enabled && !sourceToken);
+  // 2026-12-21：已离开本次作答时丢弃尚未确认的预览。
+  const { confirm } = useWorkspace();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const cache = useQueryClient();
   const overview = useQuery({
     queryKey: overviewKey(record.id), queryFn: () => desktop.teacher.overview(record.id), enabled,
@@ -252,7 +278,10 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
   const available = (Object.keys(kinds) as EvidenceKind[])
     .map((kind) => ({ kind, label: kinds[kind] ?? kind, count: overview.data?.shareable[kind] ?? 0 }))
     .filter((item) => item.count > 0);
-  const selected = (chosen ?? available.map((item) => item.kind)).filter((kind) => available.some((item) => item.kind === kind));
+  // 2026-12-21：学习标注与个人备注必须主动勾选。
+  // const selected = (chosen ?? available.map((item) => item.kind)).filter((kind) => available.some((item) => item.kind === kind));
+  const selected = (chosen ?? available.map((item) => item.kind).filter((kind) => kind !== "annotation"))
+    .filter((kind) => available.some((item) => item.kind === kind));
   const invalidate = async () => {
     await Promise.all([
       cache.invalidateQueries({ queryKey: overviewKey(record.id) }),
@@ -287,6 +316,17 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
         setSourceProblem("题源见证不可用，本次会复用已保存证据或仅分析已存事实。");
       }
       const preview = await desktop.teacher.prepare({ subject: "listening", nativeId: record.id, mode: "model", evidenceKinds: selected });
+      // 2026-12-21：展示实际外发内容，不允许预览额外包含未勾选的资料。
+      if (!mounted.current) return;
+      const scope = [...new Set(preview.externalEvidence.map(([, kind]) => kind))];
+      if (!preview.destination || !scope.length || scope.some((kind) => !selected.includes(kind))) {
+        throw new Error("无法确认本次发送范围，请重新选择资料。");
+      }
+      const { model, origin } = preview.destination;
+      const message = `《${record.title}》将交给 ${model}（${origin}）。\n`
+        + `发送 ${scope.map((kind) => kinds[kind] ?? kind).join("、")}，共 ${preview.externalEvidenceCount} 项。`
+        + `省略 ${preview.omittedEvidenceCount} 项，最多 ${preview.maxRequests} 次模型请求。`;
+      if (!await confirm(message, "确认发送") || !mounted.current) return;
       return desktop.teacher.start(preview.attemptId, preview.previewId, preview.previewId, true);
     },
     onSuccess: async () => { await invalidate(); },
@@ -296,6 +336,8 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
     onSettled: invalidate,
   });
   // 2026-12-16：已有报告直接展示，已失败或取消的任务只允许手动重试。
+  // 2026-12-21：打开栏位只展示已有结果与材料，绝不自动调用付费分析。
+  /*
   const automatic = useRef(false);
   const { mutate } = run;
   const ready = enabled && status.data?.model && !sourceLoading && !overview.isFetching && !overview.error
@@ -305,6 +347,7 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
     automatic.current = true;
     mutate();
   }, [ready, mutate]);
+  */
   // if (!enabled) return null;
   if (!enabled) return <p className="muted">{status.isLoading ? "正在读取分析设置…" : status.error
     ? errorText(status.error) : "听力 AI 分析尚未启用。"}</p>;
@@ -326,7 +369,9 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
             ? <button type="button" className="button secondary" disabled={pending || job.state === "cancel_requested"}
               onClick={() => cancel.mutate(job)}>取消分析</button>
             : <button type="button" className="button primary"
-              disabled={!status.data?.model || pending || sourceLoading || !overview.data || !selected.length}
+              // 2026-12-21：更新证据过程中不要使用旧预览。
+              // disabled={!status.data?.model || pending || sourceLoading || !overview.data || !selected.length}
+              disabled={!status.data?.model || pending || sourceLoading || !overview.data || overview.isFetching || !!overview.error || !selected.length}
               onClick={() => run.mutate()}>{latest ? "重新分析" : "开始 AI 分析"}</button>)}
         </div>
       </div>
@@ -354,7 +399,11 @@ function CurrentListeningAnalysis({ record, sourceToken, sourceLoading = false, 
         {tokens && <span className="muted listening-teacher-tokens" title="模型返回的 Token 用量">{tokens}</span>}</div>
       {job?.errorCode && <p className="notice danger" role="alert">{taskError(job.errorCode)}</p>}
       {previousReport && <p className="muted" role="status">以下为上次保存的分析结果{failed ? "，本次分析未保存" : ""}。</p>}
-      {report && latest && <ListeningReportInline report={latest} data={report} />}
+      {/* 2026-12-21：只链接题号与当前判分明细一致的发现。 */}
+      {/* {report && latest && <ListeningReportInline report={latest} data={report} />} */}
+      {report && latest && <ListeningReportInline report={latest} data={report}
+        retry={(id) => !overview.data?.stale && record.details?.some((r) => r.questionId === id)
+          ? retestPath(record, openedRow.id, id) : undefined} />}
     </section>}
     {reports[0] && <ListeningHistory attemptId={reports[0].attemptId} firstVersion={reports[0].version} />}
   </>;

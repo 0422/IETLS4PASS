@@ -19,12 +19,16 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 // 2026-12-20：从共享听力服务加载题面，保留本页音频匹配、判分及原有查询键。
 import { listeningAudioPaths } from "../domain/bankSource";
 import { questionsPerSection, type ListeningDraft, type ListeningRow } from "../domain/listening";
+// 2026-12-21：练习与回放共用媒体实例，作答期间单独跟踪可比较的听音条件。
+import { initialPlayback, listeningAction, listeningConditions, playbackOf, type ListeningAction, type ListeningPlayback } from "../domain/listening";
 import { scoreListeningExport, type ListeningAnswerPair } from "../domain/listeningExport";
 import { assistantListeningPage, loadSection, type SectionContent } from "../services/listeningBank";
 // 2026-11-20：共享多选也按选满数量计算作答状态。
 // 2026-11-27：按交卷时的评分和选项匹配结果还原错题颜色。
 // 2026-11-29：交卷后的正确答案使用与答案对比相同的文本规则。
-import { answerText, answeredReadingQuestions, answersMatch } from "../domain/scoring";
+// 2026-12-21：听力也保留判分版本并拒绝超选草稿。
+// import { answerText, answeredReadingQuestions, answersMatch } from "../domain/scoring";
+import { answerText, answeredReadingQuestions, answersMatch, choiceProgress, SCORING_VERSION } from "../domain/scoring";
 // 2026-12-10：交卷结果使用独立的听力判分视图。
 import { ListeningAnswerReview, listeningOutcome, type ListeningScore } from "./ListeningReview";
 // 2026-12-12：听力侧栏复用写作的 Markdown 笔记选择和编辑交互。
@@ -46,6 +50,12 @@ import { useFolderMedia } from "../services/folderBanks";
 // 2026-11-23：PDF 打开组件独立于已移除的旧目录面板。
 import { LocalPdf } from "./LocalPdf";
 import { ReadingPaper } from "./reading/ReadingPaper";
+// 2026-12-21：交卷后先提供可跳过的独立盲听，复用当前音频和原题。
+import { ObjectiveRetest } from "./ObjectiveRetest";
+// 2026-12-21：同题复练只从原作答关联的节次及题面进入。
+import { useLocation } from "react-router-dom";
+import { PracticeFeedback } from "./PracticeFeedback";
+import { showReadingLocation } from "./reading/readingHtml";
 // 2026-11-27：题面和原文共用高亮工具，回看单独保存批注。
 import type { AnswerFeedback } from "./reading/ReadingPaper";
 import { ListeningHighlightActions, ListeningHighlightNotes, ListeningPracticeHighlights, useListeningHighlightPaint, useSavedListeningHighlights } from "./ListeningHighlights";
@@ -156,8 +166,11 @@ function useLocalFileUrl(file?: File) {
 // 2026-11-21：做题时在播放器内同时展示题名和作答计时。
 // 2026-11-27：播放器开始播放时通知并排的另一条音轨暂停。
 // 2026-11-29：共用播放器时把语速和循环控件放在页面播放条上。
-function ListeningMedia({ row, source, player, position = 0, compact = false, preferences = false, onPause, onPlay, onPosition, actions, playbackLocked, attemptElapsedMs }: {
+// 2026-12-21：单遍限制只适用于正式作答中，交卷后的复听和精听保留原控制。
+// function ListeningMedia({ row, source, player, position = 0, compact = false, preferences = false, onPause, onPlay, onPosition, actions, playbackLocked, attemptElapsedMs }: {
+function ListeningMedia({ row, source, player, position = 0, compact = false, preferences = false, onPause, onPlay, onPosition, actions, playbackLocked, attemptElapsedMs, practice, onPractice }: {
   row: ListeningRow; source: SectionContent; player: RefObject<HTMLAudioElement>; position?: number;
+  practice?: ListeningPlayback; onPractice?: (action: ListeningAction) => void;
   onPause?: () => void; onPlay?: () => void; onPosition?: (time: number) => void; actions?: ReactNode; playbackLocked?: boolean;
   attemptElapsedMs?: number; compact?: boolean; preferences?: boolean;
 }) {
@@ -193,6 +206,10 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
   const [track, setTrack] = useState({ time: 0, duration: 0, playing: false, volume: 1 });
   const [error, setError] = useState("");
   const positionRestored = useRef(false);
+  // 2026-12-21：重试媒体读取时恢复原位置，单遍播放到末尾后不自动从头开始。
+  const restoreTime = useRef(position);
+  const single = practice?.mode === "single";
+  const locked = playbackLocked || (single && practice.finished);
   function syncAudio(audio: HTMLAudioElement) {
     setTrack({ time: audio.currentTime, duration: Number.isFinite(audio.duration) ? audio.duration : 0,
       playing: !audio.paused && !audio.ended, volume: audio.volume });
@@ -200,7 +217,9 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
   }
   function togglePlayback() {
     const element = player.current;
-    if (!element) return;
+    // 2026-12-21：同时拦截未开始、已交卷保存中及单遍播完时的快速连点。
+    // if (!element) return;
+    if (!element || locked || (single && element.ended)) return;
     if (element.paused) void element.play().catch(() => setError("暂时无法播放此音频。"));
     else element.pause();
   }
@@ -224,27 +243,43 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
           <audio ref={player} src={file} loop={repeat} preload="metadata"
             onLoadStart={({ currentTarget }) => { setError(""); syncAudio(currentTarget); }}
             onLoadedMetadata={({ currentTarget }) => {
-              if (!positionRestored.current && position > 0 && position < currentTarget.duration) {
-                currentTarget.currentTime = position;
+              // 2026-12-21：恢复使用草稿或最近一次重试时的播放位置。
+              // if (!positionRestored.current && position > 0 && position < currentTarget.duration) {
+              //   currentTarget.currentTime = position;
+              if (!positionRestored.current && restoreTime.current > 0 && Number.isFinite(currentTarget.duration)) {
+                currentTarget.currentTime = Math.min(restoreTime.current, currentTarget.duration);
               }
               positionRestored.current = true;
               syncAudio(currentTarget);
             }}
-            onPlay={({ currentTarget }) => { syncAudio(currentTarget); onPlay?.(); }}
-            onPause={({ currentTarget }) => { syncAudio(currentTarget); onPause?.(); }}
-            onEnded={({ currentTarget }) => syncAudio(currentTarget)}
+            // 2026-12-21：暂停与自然结束分开记录，媒体位置变化不触发高频写入。
+            // onPlay={({ currentTarget }) => { syncAudio(currentTarget); onPlay?.(); }}
+            // onPause={({ currentTarget }) => { syncAudio(currentTarget); onPause?.(); }}
+            // onEnded={({ currentTarget }) => syncAudio(currentTarget)}
+            onPlay={({ currentTarget }) => {
+              if (locked) { currentTarget.pause(); return; }
+              onPractice?.("play"); syncAudio(currentTarget); onPlay?.();
+            }}
+            onPause={({ currentTarget }) => {
+              onPractice?.(currentTarget.ended ? "finish" : "pause"); syncAudio(currentTarget); onPause?.();
+            }}
+            onEnded={({ currentTarget }) => { onPractice?.("finish"); syncAudio(currentTarget); }}
             onTimeUpdate={({ currentTarget }) => syncAudio(currentTarget)}
             onSeeked={({ currentTarget }) => syncAudio(currentTarget)}
             onVolumeChange={({ currentTarget }) => syncAudio(currentTarget)}
             onError={() => setError("暂时无法播放此音频。")} />
-          <button type="button" className="listening-play-toggle" onClick={togglePlayback} disabled={playbackLocked}
+          {/* 2026-12-21：单遍练习可暂停，禁止拖动或播完重放。 */}
+          {/* <button type="button" className="listening-play-toggle" onClick={togglePlayback} disabled={playbackLocked} */}
+          <button type="button" className="listening-play-toggle" onClick={togglePlayback} disabled={locked}
             aria-label={playbackLabel} title={playbackLabel}>
             {track.playing ? <Pause size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
           </button>
           <input type="range" min={0} max={track.duration || 1} step="any" value={track.time}
-            aria-label="播放进度" disabled={playbackLocked || !track.duration} onChange={(event) => {
+            // aria-label="播放进度" disabled={playbackLocked || !track.duration} onChange={(event) => {
+            aria-label="播放进度" disabled={locked || single || !track.duration} onChange={(event) => {
               const element = player.current;
               if (!element) return;
+              onPractice?.("adjust");
               element.currentTime = Number(event.currentTarget.value);
               syncAudio(element);
             }} />
@@ -272,10 +307,25 @@ function ListeningMedia({ row, source, player, position = 0, compact = false, pr
     {/* {!nativeMedia.urls?.audio && !nativeMedia.loading && <label className="button secondary file-button"><FileAudio size={16} />{file ? "更换音频" : "选择音频"} */}
     {/* 2027-01-11：补齐默认目录里的文件后可在原页面重新查找。 */}
     {!automatic && !loadingAudio && <label className="button secondary file-button"><FileAudio size={16} />{file ? "更换音频" : "选择音频"}
-      <input type="file" accept="audio/*,.m4a,.mp3,.wav" onChange={(event) => setAudio(event.currentTarget.files?.[0])} />
+      {/* 2026-12-21：自选听音文件需留痕，换文件不绕过单遍限制。 */}
+      {/* <input type="file" accept="audio/*,.m4a,.mp3,.wav" onChange={(event) => setAudio(event.currentTarget.files?.[0])} /> */}
+      <input type="file" accept="audio/*,.m4a,.mp3,.wav" disabled={single && Boolean(file && practice.played)}
+        onChange={(event) => {
+          const chosen = event.currentTarget.files?.[0];
+          if (!chosen) return;
+          if (file && practice?.played) onPractice?.("adjust");
+          onPractice?.("manual");
+          setAudio(chosen);
+        }} />
     </label>}
     {desktopAvailable() && (!file || error) && <button type="button" className="button secondary" disabled={loadingAudio || external.isFetching}
-      onClick={() => { setError(""); setReload((value) => value + 1); if (paths.length) void external.refetch(); player.current?.load(); }}>重新加载音频</button>}
+      // 2026-12-21：保留媒体错误前的位置，避免恢复单遍时重复播放。
+      // onClick={() => { setError(""); setReload((value) => value + 1); if (paths.length) void external.refetch(); player.current?.load(); }}>重新加载音频</button>}
+      onClick={() => {
+        if (practice && player.current?.currentTime) restoreTime.current = player.current.currentTime;
+        positionRestored.current = false;
+        setError(""); setReload((value) => value + 1); if (paths.length) void external.refetch(); player.current?.load();
+      }}>重新加载音频</button>}
     {/* 2026-11-23：展示与本节关联的本地参考资料。 */}
     {row.source.type === "folder" && row.source.entry.pdf && <LocalPdf folderId={row.bankId} relative={row.source.entry.pdf} />}
     </div>
@@ -378,12 +428,42 @@ function ListeningIntensive({ row, source, player, annotations, onPlay, shared, 
   }, [shared, player]);
   const currentSentence = source.transcript?.findIndex(({ start, end }) =>
     start !== undefined && end !== undefined && position >= start && position < end);
-  useEffect(() => { highlighted.current?.scrollIntoView({ block: "nearest" }); }, [currentSentence]);
+  // 2026-12-21：精听原文只在自身滚动区内跟随。手动回看、选择文字和输入标注都优先。
+  // useEffect(() => { highlighted.current?.scrollIntoView({ block: "nearest" }); }, [currentSentence]);
+  const [follow, setFollow] = useState(true);
+  const anchor = useRef<HTMLLIElement | null>(null);
+  const suspend = () => setFollow(false);
+  const align = useCallback((force: boolean) => {
+    const container = attempt.root.current;
+    const active = highlighted.current ?? anchor.current;
+    if (!container || !active || !container.contains(active)) return;
+    const bounds = container.getBoundingClientRect();
+    const rect = active.getBoundingClientRect();
+    if (force || rect.top < bounds.top + 4 || rect.bottom > bounds.bottom - 24) {
+      container.scrollTop += rect.top - bounds.top - Math.min(100, bounds.height * 0.3);
+    }
+  }, [attempt.root]);
+  useEffect(() => {
+    if (!highlighted.current) return;
+    anchor.current = highlighted.current;
+    if (follow && !annotating) align(false);
+  }, [currentSentence, align, follow, annotating]);
+  const timed = source.transcript?.some((s) => s.start !== undefined && s.end !== undefined);
   return <>
     {/* 2026-11-20：精听在播放条下方展示逐句原文。 */}
     {shared ? <h2 className="listening-pane-title">精听</h2>
       : <ListeningMedia row={row} source={source} player={player} compact onPosition={setPosition} onPlay={onPlay} />}
-    {source.transcript?.length ? <ol ref={attempt.root} className="listening-transcript" aria-label="听力原文" lang="en">
+    {/* 2026-12-21：明确恢复跟随，保留真实播放位置。 */}
+    {timed && <button type="button" className="text-button" aria-pressed={follow} onClick={() => {
+      setFollow(!follow);
+      if (!follow) align(true);
+    }}>{follow ? "自动跟随中 · 暂停跟随" : "回到当前播放句"}</button>}
+    {/* {source.transcript?.length ? <ol ref={attempt.root} className="listening-transcript" aria-label="听力原文" lang="en"> */}
+    {source.transcript?.length ? <ol ref={attempt.root} className="listening-transcript" aria-label="听力原文" lang="en"
+      tabIndex={0} onWheel={suspend} onTouchMove={suspend}
+      onPointerDown={(e) => { if (e.target === e.currentTarget) suspend(); }}
+      onPointerMove={(e) => { if (e.buttons === 1 && window.getSelection()?.isCollapsed === false) suspend(); }}
+      onKeyDown={(e) => { if (["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"].includes(e.key)) suspend(); }}>
       {source.transcript.map(({ text, start }, index) => <Fragment key={index}>
         <li data-listening-sentence={index}
           ref={index === currentSentence ? highlighted : undefined} aria-current={index === currentSentence ? "true" : undefined}>
@@ -391,6 +471,8 @@ function ListeningIntensive({ row, source, player, annotations, onPlay, shared, 
             const element = player.current;
             if (!element || !Number.isFinite(element.duration) || window.getSelection()?.isCollapsed === false) return;
             element.currentTime = Math.min(start, element.duration);
+            // 2026-12-21：用户点击原文主动选择新的跟随位置。
+            setFollow(true);
             setPosition(element.currentTime);
           }}><span className="listening-time">{formatClock(start * 1000)}</span><span>{text}</span></button>}
         </li>
@@ -805,7 +887,10 @@ function listeningAnswerFeedback(details: AnswerResult[] | undefined, pairs: Lis
 }
 
 // 2026-11-27：作答、交卷和回看沿用同一份原题面及高亮绘制逻辑。
-function ListeningQuestionPaper({ source, exam, answers, disabled, imagesLoading, media, paper, highlights, details, onChange }: {
+// 2026-12-21：结构化题面和 HTML 题面共用复测范围。
+// function ListeningQuestionPaper({ source, exam, answers, disabled, imagesLoading, media, paper, highlights, details, onChange }: {
+function ListeningQuestionPaper({ source, exam, answers, disabled, imagesLoading, media, paper, highlights, details, onChange, enabledIds }: {
+  enabledIds?: ReadonlySet<string>;
   source: SectionContent; exam: ReadingExam; answers: Answers; disabled: boolean; imagesLoading: boolean;
   media: (name: string) => string | undefined; paper: RefObject<HTMLDivElement>; onChange?: (patch: Answers) => void;
   highlights: PassageHighlight[]; details?: AnswerResult[];
@@ -823,10 +908,14 @@ function ListeningQuestionPaper({ source, exam, answers, disabled, imagesLoading
       const feedback = value.trim() ? answerFeedback?.([id], value) : undefined;
       // 2026-11-23：为文字题干标记稳定范围，答案输入控件独立显示。
       return <label key={id}><span data-listening-question={id}>{id.slice(1)}. {question.prompt}</span>
-        {question.options ? <select disabled={disabled} value={value} data-answer-feedback={feedback}
+        {/* 2026-12-21：只允许在复测范围内作答，同时保留原题号定位。 */}
+        {/* {question.options ? <select disabled={disabled} value={value} data-answer-feedback={feedback} */}
+        {question.options ? <select disabled={disabled || !!enabledIds && !enabledIds.has(id)} value={value} data-answer-ids={id} data-answer-feedback={feedback}
           onChange={(event) => onChange?.({ [id]: event.target.value })}>
           <option value="">选择答案</option>{question.options.map((option, position) => <option key={position} value={option}>{option}</option>)}
-        </select> : <input disabled={disabled} value={value} data-answer-feedback={feedback}
+        </select> : <input disabled={disabled || !!enabledIds && !enabledIds.has(id)} value={value} data-answer-ids={id} data-answer-feedback={feedback}
+          // 2026-12-21：禁用非复测填空。旧入口保留在注释中。
+          // </select> : <input disabled={disabled} value={value} data-answer-feedback={feedback}
           autoComplete="off" autoCorrect="off" spellCheck={false} name={`listen-${inputScope}-${id}`}
           onChange={(event) => onChange?.({ [id]: event.target.value })} />}
         {disabled && question.options && <span className="listening-review-options" data-listening-question={`option-${id}`} data-listening-option>
@@ -836,6 +925,8 @@ function ListeningQuestionPaper({ source, exam, answers, disabled, imagesLoading
     })}
   </div> : !imagesLoading && <div className="local-listening-paper" ref={paper}>
     <ReadingPaper exam={exam} answers={answers} disabled={disabled} mediaUrl={media} answerFeedback={answerFeedback} disableAnswerAutocomplete
+      // 2026-12-21：HTML 复测按相同题号选择。
+      enabledIds={enabledIds}
       onChange={(patch) => onChange?.(patch)} onCoverage={() => {}} />
   </div>;
 }
@@ -941,7 +1032,27 @@ function ListeningResultPage({ row, source, record, back, intensiveRow, assistan
   const questionTarget = { ...saved, root: paper, block: source.part ? "data-listening-question" : "data-reading-group",
     markContext: learningContext(row, source, "question", "review", record.id),
     disabled: saved.disabled || !source.exam || (!source.part && images.loading) };
+  // 2026-12-21：从学习任务打开原题时直接盲听。旧题面没有版本时只回看，避免把其他版本当成复测。
+  const [search] = useSearchParams();
+  const [revealedId, setRevealedId] = useState("");
+  const entryKey = useLocation().key;
+  const blind = search.get("retest") === "1" && revealedId !== entryKey;
+  // 2026-12-21：回放沿用交卷时的条件，复听不改动先前记录。
+  const playback = playbackOf(record);
+  const requested = search.get("question") ?? undefined;
+  if (blind && record.listeningSourceHash && record.listeningSourceHash === source.sourceHash && source.exam && source.graded) {
+    const exam = source.exam;
+    return <section className="listening-section exercise-page">
+      <Link to={back} className="back-link">返回听力题库</Link>
+      <ListeningMedia row={row} source={source} player={player} attemptElapsedMs={record.elapsedMs ?? 0} />
+      <ObjectiveRetest key={JSON.stringify([record.id, requested])} record={record} exam={exam} pairs={source.pairs}
+        requested={requested} reveal={() => { player.current?.pause(); setRevealedId(entryKey); }}
+        renderPaper={(input) => <ListeningQuestionPaper {...input} source={source} exam={exam} imagesLoading={images.loading}
+          media={media} paper={paper} highlights={[]} />} />
+    </section>;
+  }
   return <section className="listening-section exercise-page">
+    {blind && <p className="notice">无法核验原题版本，未进入复测。以下为原作答回放。</p>}
     {/* 2026-12-10：旧记录可继续回看，并明确显示题源版本的可验证状态。 */}
     {/* {!record.listeningSourceHash && <p className="muted" role="status">这条旧记录缺少交卷题源版本，题面取自当前题库。</p>} */}
     {/* 2026-12-12：缺少版本指纹时说明显示内容的来源，避免将本次作答称为旧记录。 */}
@@ -954,6 +1065,8 @@ function ListeningResultPage({ row, source, record, back, intensiveRow, assistan
     <ListeningMedia row={row} source={source} player={player} attemptElapsedMs={record.elapsedMs ?? 0}
       preferences={row.id === intensiveRow.id}
       onPlay={() => intensivePlayer.current?.pause()} />
+    {/* 2026-12-21：旧记录没有播放证据时不标记为单遍。 */}
+    {playback && <small className="muted">交卷时 · {listeningConditions(playback)}</small>}
     {/* 2026-12-13：关联原作答的听力题源，即使复盘使用另一份音频。 */}
     <ListeningQuestionLayout noteSource={row} intensive={{ row: intensiveRow, source: row.id === intensiveRow.id ? source : undefined,
       player: intensivePlayer, mainPlayer: player, attemptId: record.id }}
@@ -971,6 +1084,10 @@ function ListeningResultPage({ row, source, record, back, intensiveRow, assistan
       {source.exam ? <ListeningQuestionPaper source={source} exam={source.exam} answers={savedListeningAnswers(record, source.pairs)}
         disabled imagesLoading={images.loading} media={media} paper={paper} highlights={saved.highlights} details={record.details} />
         : <p className="notice" role="status">{source.problem || "本节原题面暂不可用。"}</p>}
+      {/* 2026-12-21：已冻结的原卷保留只读，单题复测保存到另一条工作区文档。 */}
+      {record.listeningSourceHash && record.listeningSourceHash === source.sourceHash && source.exam && source.graded &&
+        <PracticeFeedback record={record} listeningRowId={row.id}
+          locate={(id) => { if (paper.current) showReadingLocation(paper.current, id); }} />}
       <ListeningAnswerReview record={record} />
     </ListeningQuestionLayout>
   </section>;
@@ -1012,6 +1129,16 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
   const questionPaper = useRef<HTMLDivElement>(null);
   const highlightBlock = source.part ? "data-listening-question" : "data-reading-group";
   const [active, setActive] = useState(false);
+  // 2026-12-21：媒体暂停和保存可在同一轮事件内发生，用同步快照避免落后一拍。
+  const [playback, setPlayback] = useState(() => initialPlayback(resumed ? prior : undefined));
+  const latestPlayback = useRef(playback);
+  const position = useRef(base.position);
+  function changePlayback(action: ListeningAction | "single") {
+    const next = action === "single" ? { ...latestPlayback.current, mode: "single" as const }
+      : listeningAction(latestPlayback.current, action);
+    latestPlayback.current = next;
+    setPlayback(next);
+  }
   // 2026-11-20：暂停练习时冻结计时和作答，并记住是否需要恢复播放。
   const [paused, setPaused] = useState(false);
   const resumePlayback = useRef(false);
@@ -1031,7 +1158,10 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
   function persist(next = latestAnswers.current) {
     // 2026-11-23：题面高亮与作答、计时和音频位置一起写入有版本的草稿。
     const snapshot = { ...base, startedAt: startTime.current, elapsedMs: clock.elapsed(),
-      position: player.current?.currentTime ?? base.position, answers: next, questionHighlights: latestHighlights.current };
+      // 2026-12-21：媒体还没读到时长时不以暂时的 0 秒覆盖续做位置。
+      // position: player.current?.currentTime ?? base.position, answers: next, questionHighlights: latestHighlights.current };
+      position: player.current?.readyState ? player.current.currentTime : position.current,
+      playback: latestPlayback.current, answers: next, questionHighlights: latestHighlights.current };
     // const pending = saveTail.current.then(async () => {
     // 2026-12-10：草稿写入加入跨页面等待队列。
     const pending = trackWorkspaceWrite(saveTail.current.then(async () => {
@@ -1081,12 +1211,17 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
       if (!frozen.current) {
         const saved = await persist();
         // 2026-11-20：保留原有记录协议，每节始终生成十条判分结果。
-        const details = scoreListeningExport(exam, saved.answers, source.pairs);
+        // 2026-12-21：冻结本次判分的真实题型，对照时不按当前题库重写历史。
+        // const details = scoreListeningExport(exam, saved.answers, source.pairs);
+        const details = scoreListeningExport(exam, saved.answers, source.pairs, source.questionTypesById);
         frozen.current = { expected: saved, record: {
           id: saved.id, kind: "listening", source: "desktop", title: row.title, bankId: row.bankId, examId: row.examId,
           category: `P${row.section}`, startedAt: saved.startedAt, submittedAt: new Date().toISOString(), elapsedMs: saved.elapsedMs,
           // 2026-11-27：交卷时留存草稿里的高亮供历史回看。
           questionHighlights: saved.questionHighlights,
+          // 2026-12-21：仅给新交卷记录附上判分版本。
+          // 2026-12-21：成绩比较保留本次听音条件，交卷后的复听不计入。
+          raw: { scoringVersion: SCORING_VERSION, playback: saved.playback },
           answers: saved.answers, details, points: details.reduce((sum, item) => sum + item.points, 0), possible: questionsPerSection,
         } };
       }
@@ -1114,6 +1249,10 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
     },
   });
   const result = submit.data;
+  // 2026-12-21：首次交卷保留成绩，复测期间不插入旧答案、标注、解析或 AI 面板。
+  const [revealed, setRevealed] = useState(false);
+  const blind = !revealed && result?.listeningSourceHash && result.listeningSourceHash === source.sourceHash
+    && result.details?.some((item) => item.points < item.possible);
   // 2026-12-10：关闭窗口时保存当前播放位置及作答，交卷期间等待提交任务。
   useEffect(() => registerWorkspaceWriter(async () => {
     if (active && !result && !submitting.current) await persist();
@@ -1147,6 +1286,8 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
       if (element && resumePlayback.current) void element.play().catch(() => undefined);
     } else {
       resumePlayback.current = Boolean(element && !element.paused && !element.ended);
+      // 2026-12-21：暂停或退出前保存用户中断状态，不把交卷停止记作暂停。
+      changePlayback("pause");
       element?.pause();
       setPaused(true);
       void persist().catch(() => undefined);
@@ -1156,6 +1297,12 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
     if (!source.graded) return;
     if (!frozen.current) {
       const answered = answeredReadingQuestions(exam, latestAnswers.current);
+      // 2026-12-21：旧草稿超选时保留作答，要求先取消多余的选项。
+      const extra = choiceProgress(exam, latestAnswers.current).find(({ count, limit }) => count > limit);
+      if (extra) {
+        setSaveError(`第 ${extra.label} 题已选 ${extra.count} 项，最多选 ${extra.limit} 项。请取消多余选项。`);
+        return;
+      }
       const extraSlots = new Set<string>();
       for (const { ids: [first, second] } of source.pairs ?? []) {
         if (Number(second.slice(1)) <= 40) continue;
@@ -1176,9 +1323,27 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
     <ListeningMedia row={row} source={source} player={player} position={base.position}
       attemptElapsedMs={result?.elapsedMs ?? clock.elapsedMs}
       preferences={Boolean(result)}
-      playbackLocked={paused || savingResult || submit.isPending || leave.isPending}
+      // 2026-12-21：作答开始后才开放听音，正常回放与复测仍可自由跳转。
+      // playbackLocked={paused || savingResult || submit.isPending || leave.isPending}
+      playbackLocked={!result && disabled}
+      practice={!result ? playback : undefined}
+      onPractice={(action) => {
+        if (!result && !submitting.current && !frozen.current) changePlayback(action);
+      }}
+      onPosition={(seconds) => { if (player.current?.readyState) position.current = seconds; }}
       onPause={() => { if (active && !disabled && !submitting.current) void persist().catch(() => undefined); }}
       actions={<>
+        {/* 2026-12-21：单遍只限制当前小节的播放，可转为自由练习但不能事后升级成绩条件。 */}
+        {!active && !resumed && <select aria-label="听音方式" value={playback.mode} disabled={start.isPending}
+          onChange={(event) => changePlayback(event.target.value === "single" ? "single" : "free")}>
+          <option value="free">自由练习</option>
+          <option value="single">单遍练习</option>
+        </select>}
+        {active && !result && playback.mode === "single" &&
+          <button type="button" className="text-button" disabled={disabled} onClick={() => {
+            changePlayback("free");
+            void persist().catch(() => undefined);
+          }}>转为自由练习</button>}
         {/* 2026-12-09：保留启动、暂停和交卷的原有条件，强调当前可继续的动作。 */}
         {!active ? <button type="button" className="button primary" onClick={() => start.mutate()} disabled={start.isPending}>
           {/* {resumed ? "继续答题" : "开始答题"} */}
@@ -1200,9 +1365,21 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
           {frozen.current ? "重试提交" : "交卷"}
         </button>}
       </>} />
+    {/* 2026-12-21：保留练习条件和限制提示，避免用复听后的高分误判水平。 */}
+    {result ? <small className="muted">交卷时 · {listeningConditions(playback)}</small> :
+      <small className="muted" role="status">{!active && "开始作答后可播放音频。"}
+        {playback.mode === "single" ? (playback.finished ? "本节单遍播放结束，可检查作答后交卷。"
+          : "本节仅播放一遍，可暂停，不可拖动。可随时转为自由练习。") : "自由练习 · 允许拖动和重播。"}</small>}
     {error && <p className="notice danger" role="alert">{error}</p>}
     {/* 2026-11-20：只有题面时允许完成草稿，评分入口等标准答案就绪。 */}
     {!source.graded && <p className="notice" role="status">本节缺少标准答案，作答可保存为草稿。</p>}
+    {/* 2026-12-21：保留自由回放，不擅自猜测错误题号对应的音频时段。 */}
+    {blind && result ? <>
+      <p role="status">已交卷 · {result.points}/{result.possible}。可拖动上方进度条，先重听错题再看答案。</p>
+      <ObjectiveRetest record={result} exam={exam} pairs={source.pairs} reveal={() => { player.current?.pause(); setRevealed(true); }}
+        renderPaper={(input) => <ListeningQuestionPaper {...input} source={source} exam={exam} imagesLoading={images.loading}
+          media={media} paper={questionPaper} highlights={[]} />} />
+    </> : <>
     {/* 2026-11-29：交卷后得分显示在工具栏，标准答案在题面底部，解析和 AI 分析都在右侧栏打开。 */}
     <ListeningQuestionLayout
       // 2026-12-13：正在作答的笔记可关联当前听力题源。
@@ -1212,7 +1389,10 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
       //   player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result)}
       // 2026-12-12：保留当前作答阶段和实际答卷，并附带本节原文。
       assistantContext={() => assistantListeningPage(row, source, result ? "已交卷" : paused ? "暂停作答" : active ? "正在作答" : "准备作答",
-        player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result, assistantSource)}
+        // 2026-12-21：独立作答期间当前页面仅向助手附带题面和本人输入。
+        // player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current, result, assistantSource)}
+        player.current?.currentTime, result ? savedListeningAnswers(result, source.pairs) : latestAnswers.current,
+        result, result ? assistantSource : undefined, !result)}
       assistantReady={assistantReady}
       explanation={result ? explanations : undefined}
       // ai={result ? <ListeningAnalysisPanel record={result} sourceToken={source.sourceToken} sourceLoading={capturing} embedded /> : undefined}
@@ -1223,8 +1403,13 @@ function SectionAttempt({ row, source, exam, prior, restart, onRestart, back, as
       {/* 2026-11-27：交卷后的原题统一回填数据库返回的答案快照。 */}
       <ListeningQuestionPaper source={source} exam={exam} answers={result?.answers ?? answers} disabled={disabled} imagesLoading={images.loading}
         media={media} paper={questionPaper} highlights={displayedHighlights} details={result?.details} onChange={change} />
+      {/* 2026-12-21：回到解析后仍可记录错因和安排再听。 */}
+      {result && result.listeningSourceHash && result.listeningSourceHash === source.sourceHash &&
+        <PracticeFeedback record={result} listeningRowId={row.id}
+          locate={(id) => { if (questionPaper.current) showReadingLocation(questionPaper.current, id); }} />}
       {result && <ListeningAnswerReview record={result} autoReveal />}
     </ListeningQuestionLayout>
+    </>}
     <div className="table-actions listening-attempt-actions">
       {/* 2026-11-20：统一列表入口后，续做时仍可确认重开。 */}
       {resumed && !active && <button type="button" className="button secondary" disabled={start.isPending} onClick={() => {

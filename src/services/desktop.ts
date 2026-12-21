@@ -47,6 +47,8 @@ export type Collection = "drafts" | "vocabulary" | "settings" | "banks" | "liste
   | "writing-diagnoses"
   // 2026-12-16：阅读单篇报告及五视图学情诊断报告。
   | "reading-analyses" | "study-summaries"
+  // 2026-12-21：独立记录听读复测、错因和提醒。
+  | "practice-followups"
   // 2026-12-01：9988 听写记录单独保存，不进入四科成绩。
   // | "answer-word-attempts";
   | "answer-word-attempts"
@@ -241,6 +243,8 @@ export interface LlmMessage {
 
 // 2026-11-22：模块可指定多份提示词，编辑保存后的内容由后端即时组装。
 export interface LlmPromptRequest {
+  // 2026-12-21：口语与写作评分也只发送到本次明确确认的连接。
+  analysisApproval?: Pick<AiModelConnection, "id" | "baseUrl" | "model">;
   summaryTarget?: Pick<AiModelConnection, "id" | "baseUrl" | "model"> & { promptRevisions: Record<string, string> };
   // 2026-12-19：仅阅读分析由 Rust 复核用户已确认的接收方和题面，授权字段不随正文外发。
   readingApproval?: Pick<AiModelConnection, "id" | "baseUrl" | "model"> & { recordId: string; sourceHash: string };
@@ -452,7 +456,12 @@ export const desktop = {
     call<{ draft: PracticeDraft; recovered: boolean }>("open_reading_draft", { id, writerId, seed }),
   saveReading: (id: string, writer: WriterRevision, draft: PracticeDraft) =>
     call<void>("save_reading_draft", { id, writer, draft }),
-  applyReviewFeedback: (change: ReviewPlanChange) => call<void>("apply_review_feedback", { change }),
+  // 2026-12-21：到期复习与逐题复测结果一并保存，与当前工作区及版本绑定。
+  // applyReviewFeedback: (change: ReviewPlanChange) => call<void>("apply_review_feedback", { change }),
+  applyReviewFeedback: (change: ReviewPlanChange, value: import("../domain/practiceFollowup").PracticeFollowup,
+    generation: string, expectedCreatedAt?: string) => trackWorkspaceWrite(call<void>("apply_review_feedback", {
+      change, followUp: { collection: "practice-followups", id: value.recordId, value }, generation, expectedCreatedAt,
+    })),
   documents: <T>(category: Collection) => call<Document<T>[]>("list_documents", { category }),
   overviewDocuments: <T>(category: "speaking-sessions" | "speaking-analyses" | "writing-submissions") =>
     call<Document<T>[]>("list_documents", { category, overview: true }),
@@ -464,6 +473,8 @@ export const desktop = {
   put: <T>(category: "settings" | "vocabulary" | "banks" | "listening" | "annotations" | "reading-words"
     | "achievements" | "vocabulary-edits" | "listening-highlights" | "writing-drafts" | "writing-highlights"
     | "answer-word-attempts" | "typing-captures" | "typing-sessions" | "typing-dismissals"
+    // 2026-12-21：非到期复测通过同一工作区文档接口保存。
+    | "practice-followups"
     | "reading-analyses" | "writing-analyses" | "speaking-analyses" | "study-summaries", id: string, value: T, unlessRecordId: string | null = null,
     workspace?: { generation: string; expectedCreatedAt?: string }) => {
     const write = call<void>("put_document", { document: { collection: category, id, value }, unlessRecordId, ...workspace });
@@ -513,7 +524,10 @@ export const desktop = {
   // gradeWritingTask1: (request: ReturnType<typeof import("../domain/writingAnalysis").writingTask1Request>) =>
   // call<LlmCompletion & { evidence: import("../domain/writingTask1V2").WritingVisualEvidence;
   // promptRevisions: Record<string, string>; configuredModel: string }>("grade_writing_task1", { request }),
-  gradeWritingTask1: (request: ReturnType<typeof import("../domain/writingAnalysis").writingTask1Request>, generation: string) =>
+  // 2026-12-21：题图和作文发送前须核对接收模型。
+  // gradeWritingTask1: (request: ReturnType<typeof import("../domain/writingAnalysis").writingTask1Request>, generation: string) =>
+  gradeWritingTask1: (request: ReturnType<typeof import("../domain/writingAnalysis").writingTask1Request>
+    & { analysisApproval: NonNullable<LlmPromptRequest["analysisApproval"]> }, generation: string) =>
     call<LlmCompletion & { evidence: import("../domain/writingTask1V2").WritingVisualEvidence;
       promptRevisions: Record<string, string>; configuredModel: string }>("grade_writing_task1", { request, generation }),
   // 2026-12-10：原提交和报告版本检查在同一次写入事务中完成。

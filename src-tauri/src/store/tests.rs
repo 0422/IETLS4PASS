@@ -107,6 +107,8 @@ fn workspace_with(teacher: bool) -> (App<MockRuntime>, WebviewWindow<MockRuntime
             super::delete_document, super::delete_records, super::diagnostics::record_diagnostic,
             super::diagnostics::diagnostic_report, super::diagnostics::configure_diagnostics, super::diagnostics::clear_diagnostics,
             super::list_documents, super::put_document, reading::open_reading_draft, reading::save_reading_draft,
+            // 2026-12-21：在隔离的内存库测试计划与逐题复测的原子写入。
+            reading::apply_review_feedback,
             super::list_records, super::save_record, super::export_workspace,
             backup::preview_workspace_restore, backup::apply_workspace_restore, backup::read_workspace_backup,
             listening::save_listening_draft, listening::commit_listening_section,
@@ -912,6 +914,57 @@ fn doc(collection: &str, id: &str, value: Value) -> Value {
     json!({"collection": collection, "id": id, "value": value})
 }
 
+// 2026-12-21：原错题必须全部覆盖，换卷、旧代次、重复提交和保存冲突均不可推进日期。
+#[test]
+fn independent_retest_is_bound_to_source_and_commits_with_plan() {
+    let (app, w) = workspace();
+    let mut source = result("r", "reading");
+    source["readingSourceHash"] = json!(format!("reading-v1:{}", "a".repeat(64)));
+    source["points"] = json!(0);
+    source["details"] = json!([{"questionId":"q1","points":0,"possible":1}]);
+    let plan_id = json!(["bank","passage"]).to_string();
+    let mut plan = json!({"revision":1,"recordId":"r","examId":"passage","bankId":"bank",
+        "nextReview":"2020-01-01T00:00:00Z","appliedReviewAttemptIds":[]});
+    {
+        let db = app.state::<Database>();
+        let connection = db.lock().unwrap();
+        assert!(super::add_record(&connection, &source).unwrap());
+        reading::write_document(&connection, "review-plans", &plan_id, &plan).unwrap();
+    }
+    let generation = invoke(&w, "workspace_generation", json!({})).unwrap();
+    plan["revision"] = json!(2);
+    plan["lastReviewAttemptId"] = json!("retest:1:r");
+    plan["appliedReviewAttemptIds"] = json!(["retest:1:r"]);
+    plan["nextReview"] = json!("2030-01-01T00:00:00Z");
+    plan["lastRetest"] = json!({"recordId":"r","questionIds":["q1"],"points":1,"possible":1});
+    let at = "2026-01-01T00:00:00.000Z";
+    let entry = doc("practice-followups", "r", json!({"version":1,"recordId":"r","kind":"reading",
+        "createdAt":at,"sourceHash":source["readingSourceHash"],
+        "items":[{"questionId":"q1","attempts":1,"last":{"at":at,"points":1,"possible":1}}]}));
+    let input = json!({"change":{"id":plan_id,"expectedRevision":1,"value":plan},"followUp":entry,"generation":generation});
+    for (path, replacement) in [("/generation", json!("obsolete")), ("/followUp/value/sourceHash", json!("wrong")),
+        // 2026-12-21：同一题首次复测不能伪造多次成功。
+        ("/followUp/value/items/0/attempts", json!(5)),
+        ("/change/value/lastRetest/questionIds", json!([])), ("/followUp/value/items/0/last/points", json!(0))] {
+        let mut invalid = input.clone();
+        *invalid.pointer_mut(path).unwrap() = replacement;
+        assert!(invoke(&w, "apply_review_feedback", invalid).is_err());
+        assert_eq!(documents(&w, "review-plans")[0]["value"]["revision"], 1);
+        assert_eq!(documents(&w, "practice-followups"), json!([]));
+    }
+    invoke(&w, "apply_review_feedback", input.clone()).unwrap();
+    invoke(&w, "apply_review_feedback", input.clone()).unwrap();
+    let mut stale = input;
+    stale["change"]["value"]["nextReview"] = json!("2031-01-01T00:00:00Z");
+    assert!(invoke(&w, "apply_review_feedback", stale).is_err());
+    assert_eq!(documents(&w, "review-plans")[0]["value"], plan);
+    assert_eq!(documents(&w, "practice-followups"), json!([entry]));
+    let mut late = entry;
+    late["value"]["items"][0]["cause"] = json!("spelling");
+    assert!(invoke(&w, "put_document", json!({"generation":generation,"document":late})).is_err());
+    assert_eq!(invoke(&w, "list_records", json!({})).unwrap(), json!([source]));
+}
+
 fn restore(webview: &WebviewWindow<MockRuntime>, backup: &Value, mode: &str) -> Value {
     let preview = invoke(webview, "preview_workspace_restore", json!({"backup": backup, "mode": mode})).unwrap();
     invoke(webview, "apply_workspace_restore", json!({"backup": backup, "mode": mode, "token": preview["token"]})).unwrap()
@@ -1083,6 +1136,41 @@ fn old_database_rows_and_direct_writes_cannot_reappear_in_history() {
     assert_eq!(preview["canApply"], false);
     assert_eq!(preview["records"]["skipped"], 2);
     assert!(invoke(&webview, "apply_workspace_restore", json!({"backup":only_old,"mode":"replace","token":preview["token"]})).is_err());
+}
+
+// 2026-12-21：隔离数据库验证单遍限制、续做、改为自由练习、交卷快照。
+#[test]
+fn listening_playback_survives_resume_and_cannot_be_upgraded() {
+    let (_app, w) = workspace();
+    let mut draft = json!({"id":"listen-once","bankId":"bank","examId":"section","startedAt":"2026-12-21T00:00:00Z",
+        "revision":1,"elapsedMs":12000,"position":12,"answers":{"q1":"sample"},
+        "playback":{"mode":"single","played":true,"finished":true,"paused":false,
+            "adjusted":false,"manual":false,"resumed":false}});
+    let save = |d: &Value, rev: u64| invoke(&w, "save_listening_draft", json!({"draftId":"bank:section","draft":d,
+        "expected":(rev > 0).then(|| json!({"id":"listen-once","revision":rev}))}));
+    save(&draft, 0).unwrap();
+    draft["revision"] = json!(2);
+    draft["playback"]["finished"] = json!(false);
+    assert!(save(&draft, 1).is_err());
+    draft["playback"]["mode"] = json!("free");
+    draft["playback"]["adjusted"] = json!(true);
+    draft["playback"]["resumed"] = json!(true);
+    save(&draft, 1).unwrap();
+    let mut changed = draft.clone();
+    changed["revision"] = json!(3);
+    changed["playback"]["mode"] = json!("single");
+    changed["playback"]["adjusted"] = json!(false);
+    assert!(save(&changed, 2).is_err());
+    let mut section = result("listen-once", "listening");
+    section["examId"] = draft["examId"].clone();
+    section["answers"] = draft["answers"].clone();
+    section["possible"] = json!(10);
+    section["details"] = json!(vec![json!({}); 10]);
+    let submit = |s: &Value| invoke(&w, "commit_listening_section", json!({"draftId":"bank:section",
+        "record":s,"expected":{"id":"listen-once","revision":2}}));
+    assert!(submit(&section).is_err());
+    section["raw"] = json!({"playback":draft["playback"]});
+    assert_eq!(submit(&section).unwrap(), section);
 }
 
 #[test]

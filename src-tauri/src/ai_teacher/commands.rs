@@ -302,7 +302,11 @@ fn listening_projection(report: &SessionAnalysisReport, purpose: ListeningPurpos
     let SubjectData::Listening { narrative, tips, .. } = &report.subject_data else { return Value::Null; };
     match purpose {
         ListeningPurpose::Vocabulary => json!({
-            "weaknesses": report.weaknesses.iter().map(|w| json!({"code":w.code})).collect::<Vec<_>>()
+            // 2026-12-21：词表需要题号和证据可靠程度，避免全节错题共用拼写标签。
+            // "weaknesses": report.weaknesses.iter().map(|w| json!({"code":w.code})).collect::<Vec<_>>()
+            "weaknesses": report.weaknesses.iter().map(|w| json!({
+                "code": w.code, "questionId": w.question_id, "reliability": w.reliability
+            })).collect::<Vec<_>>()
         }),
         ListeningPurpose::Assistant => json!({
             "reportId":report.report_id, "version":report.version, "createdAt":report.created_at,
@@ -312,7 +316,10 @@ fn listening_projection(report: &SessionAnalysisReport, purpose: ListeningPurpos
         }),
         ListeningPurpose::Diagnosis => json!({
             "reportId":report.report_id, "createdAt":report.created_at, "mode":report.mode,
-            "findings":report.findings.iter().map(|f| json!({"kind":f.kind,"statement":f.statement})).collect::<Vec<_>>(),
+            // 2026-12-21：保留错误题号和复测方法，不携带原始答卷、标注或证据 ID。
+            // "findings":report.findings.iter().map(|f| json!({"kind":f.kind,"statement":f.statement})).collect::<Vec<_>>(),
+            "findings":report.findings.iter().map(|f| json!({"kind":f.kind,"statement":f.statement,
+                "questionIds":f.question_ids, "verifyBy":f.verify_by})).collect::<Vec<_>>(),
             "subjectData": {
                 "subject":"listening",
                 "tips":tips.iter().map(|t| json!({"action":t.action,"successCriterion":t.success_criterion})).collect::<Vec<_>>(),

@@ -3,6 +3,8 @@ import type { SpeakingPart, SpeakingTopic } from "./speaking";
 import { speakingTopicId } from "./speaking";
 import type { SpeakingMode, SpeakingSession } from "./speakingPractice";
 import { speakingMode, speakingTurns } from "./speakingPractice";
+// 2026-12-21：评语按本轮真实陈述题卡和后续问答生成。
+import { speakingMaterial } from "./speakingPractice";
 
 export interface SpeakingAnalysis {
   // 2026-12-20：按会话版本和本次请求发布，旧报告仍可回看。
@@ -41,7 +43,11 @@ export function speakingAnalysisDocument(topic: SpeakingTopic, session: Speaking
 // export function speakingCoachRequest(topic: SpeakingTopic, session: SpeakingSession,
 //   previous: SpeakingAnalysis[] = []) {
 // 2026-12-16：只把本轮对话交给口语单题分析。
-export function speakingCoachRequest(topic: SpeakingTopic, session: SpeakingSession) {
+// 2026-12-21：用已配置目标指导下一步练习，按实际文本来源限定反馈。
+// export function speakingCoachRequest(topic: SpeakingTopic, session: SpeakingSession) {
+export function speakingCoachRequest(topic: SpeakingTopic, session: SpeakingSession, target?: number | null) {
+  // 2026-12-21：历史会话优先使用作答时的题卡内容。
+  const material = speakingMaterial(topic);
   return {
     // promptIds: ["speaking-coach.md"],
     // 2026-12-16：按口语模块使用独立单次分析模板。
@@ -49,10 +55,15 @@ export function speakingCoachRequest(topic: SpeakingTopic, session: SpeakingSess
     variables: {
       part: String(topic.part),
       stage: session.phase,
-      topic_reference: JSON.stringify({ topic: topic.title, cueCard: topic.part === 2 ? topic.cueCard : undefined,
-        referenceQuestions: topic.questions }),
-      transcript: JSON.stringify(speakingTurns(session).map(({ question, answer }, index) => ({
-        round: index + 1, question, answer,
+      // topic_reference: JSON.stringify({ topic: topic.title, cueCard: topic.part === 2 ? topic.cueCard : undefined,
+      //   referenceQuestions: topic.questions }),
+      topic_reference: JSON.stringify({ topic: topic.title, cueCard: session.cueCard ?? material.cueCard,
+        referenceQuestions: material.questions }),
+      // transcript: JSON.stringify(speakingTurns(session).map(({ question, answer }, index) => ({
+      //   round: index + 1, question, answer,
+      target_band: target == null ? "" : String(target),
+      transcript: JSON.stringify(speakingTurns(session).map(({ question, answer, basis }, index) => ({
+        round: index + 1, question, answer, basis,
       })), null, 2),
       // 2026-11-29：没有历史练习时传“无”，由模板说明这是第一次分析。
 //       previous: previous.length ? JSON.stringify(previous.map((item) => ({

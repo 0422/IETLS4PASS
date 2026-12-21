@@ -14,7 +14,9 @@ const settingsKey = documentsKey("settings");
 const bandOptions = Array.from({ length: 19 }, (_, index) => index / 2);
 const dateLabel = new Intl.DateTimeFormat("zh-CN", { dateStyle: "long" });
 
-function useExamPlan() {
+// 2026-12-21：各科教学目标与首页计划复用同一份工作区设置。
+// function useExamPlan() {
+export function useExamPlan() {
   return useQuery({
     queryKey: settingsKey,
     queryFn: () => desktop.documents<unknown>("settings"),

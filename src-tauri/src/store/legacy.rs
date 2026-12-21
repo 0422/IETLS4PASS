@@ -144,6 +144,8 @@ pub(super) fn retain_document(document: &mut Document, discarded: &HashSet<Strin
             && !super::reading_replay_source(document).is_some_and(|id| retired_id(id) || discarded.contains(id)),
         // "listening-highlights" => !document.id.strip_prefix("question:").is_some_and(|id| retired_id(id) || discarded.contains(id)),
         "reading-analyses" => !retired_id(&document.id) && !discarded.contains(&document.id),
+        // 2026-12-21：复测跟随原作答的历史兼容规则。
+        "practice-followups" => !retired_id(&document.id) && !discarded.contains(&document.id),
         "listening-highlights" => !listening_attempt(&document.id).is_some_and(|id| retired_id(id) || discarded.contains(id)),
         "settings" => match document.id.strip_prefix("legacy-import:") {
             Some("recovery.interrupted") => false,

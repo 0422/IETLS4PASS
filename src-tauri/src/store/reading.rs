@@ -221,6 +221,8 @@ pub(super) fn apply_plan(connection: &Connection, change: PlanChange, record: Op
     }
     if let Some(plan) = &existing {
         if plan["appliedReviewAttemptIds"].as_array().is_some_and(|attempts| attempts.contains(attempt_id)) {
+            // 2026-12-21：同一个到期版本重复提交时，只有内容完全一致才属于幂等重试。
+            if record.is_none() && plan != &change.value { return Err("这次到期复测已提交，请查看最新计划。".into()); }
             return Ok(());
         }
     }
@@ -236,13 +238,66 @@ pub(super) fn apply_plan(connection: &Connection, change: PlanChange, record: Op
     }
     let plan_key = json!([expected["bankId"], expected["examId"]]).to_string();
     if plan_key != change.id { return Err("复习计划索引与原题不匹配。".into()); }
+    // 2026-12-21：仅到期的独立复测可以推进计划。正式交卷保持原事务与冻结作答检查。
+    if record.is_none() {
+        let source = stored_record(connection, &expected["recordId"])?.ok_or("复测原作答不存在。")?;
+        validate_retest(expected, &source, &change.value, time::OffsetDateTime::now_utc())?;
+    }
     write_document(connection, "review-plans", &change.id, &change.value)
 }
 
+// 2026-12-21：同一版本的计划按原作答和真实题号复核一次，不读取或改写外部题库。
+fn validate_retest(plan: &Value, source: &Value, next: &Value, now: time::OffsetDateTime) -> CommandResult<()> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    let due = OffsetDateTime::parse(plan["nextReview"].as_str().unwrap_or_default(), &Rfc3339)
+        .map_err(|_| "原复习日期不可用。")?;
+    if due > now { return Err("尚未到期，不能延长复习间隔。".into()); }
+    let check = &next["lastRetest"];
+    let rows = source["details"].as_array().ok_or("原作答缺少判分明细。")?;
+    let ids = check["questionIds"].as_array().ok_or("复测缺少题号。")?;
+    let id = format!("retest:{}:{}", plan["revision"], plan["recordId"].as_str().unwrap_or_default());
+    if source["kind"] != "reading" || source["id"] != plan["recordId"] || check["recordId"] != source["id"]
+        || next["lastReviewAttemptId"].as_str() != Some(id.as_str()) || ids.is_empty() || ids.len() > rows.len()
+        || !next["appliedReviewAttemptIds"].as_array().is_some_and(|items| items.contains(&next["lastReviewAttemptId"])) {
+        return Err("复测与到期作答不匹配。".into());
+    }
+    let mut possible = 0u64;
+    for (index, question) in ids.iter().enumerate() {
+        if !question.is_string() || ids[..index].contains(question) { return Err("复测题号无效。".into()); }
+        let value = rows.iter().find(|row| &row["questionId"] == question)
+            .and_then(|row| row["possible"].as_u64()).ok_or("原作答不存在该复测题。")?;
+        possible = possible.checked_add(value).ok_or("复测分值溢出。")?;
+    }
+    if possible == 0 || check["possible"].as_u64() != Some(possible) || check["points"].as_u64().is_none_or(|n| n > possible)
+        || (check["points"] != check["possible"] && (next["lastQuality"] != "hard" || next["interval"] != 1))
+        || rows.iter().any(|row| row["points"] != row["possible"] && !ids.contains(&row["questionId"])) {
+        return Err("复测缺少原错题或分值不一致。".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn apply_review_feedback(db: State<'_, Database>, change: PlanChange) -> CommandResult<()> {
+// 2026-12-21：到期计划与逐题结果原子保存，防止日期已推进但本次复测未保存。
+// pub fn apply_review_feedback(db: State<'_, Database>, change: PlanChange) -> CommandResult<()> {
+pub fn apply_review_feedback(db: State<'_, Database>, change: PlanChange, follow_up: super::Document,
+    generation: String, expected_created_at: Option<String>) -> CommandResult<()> {
     let mut db = db.lock()?;
     let tx = db.transaction().map_err(message)?;
+    super::require_generation(&tx, &generation)?;
+    let check = &change.value["lastRetest"];
+    let ids = check["questionIds"].as_array().ok_or("缺少独立复测题号。")?;
+    let items = follow_up.value["items"].as_array().ok_or("缺少独立复测结果。")?;
+    if change.value["recordId"] != follow_up.id || !super::valid_followup(&follow_up) {
+        return Err("原练习与复测不一致。".into());
+    }
+    let mut points = 0u64;
+    for id in ids {
+        let item = items.iter().find(|item| &item["questionId"] == id
+            && item["last"]["at"] == follow_up.value["createdAt"]).ok_or("逐题复测结果缺失。")?;
+        points = points.checked_add(item["last"]["points"].as_u64().ok_or("复测分值无效。")?).ok_or("分值溢出。")?;
+    }
+    if check["points"].as_u64() != Some(points) { return Err("复测总分与逐题结果不一致。".into()); }
     apply_plan(&tx, change, None)?;
+    super::save_followup(&tx, &follow_up, expected_created_at.as_deref())?;
     tx.commit().map_err(message)
 }

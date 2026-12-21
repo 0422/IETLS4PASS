@@ -14,6 +14,8 @@ const MAX_CHART_IMAGES: usize = 20;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WritingTask1Request {
+    // 2026-12-21：只在用户确认的模型连接上处理题图与正文。
+    analysis_approval: Option<super::AnalysisApproval>,
     variables: BTreeMap<String, String>,
     bank_id: String,
     image_paths: Vec<String>,
@@ -68,12 +70,16 @@ pub async fn grade_writing_task1(
     generation: String,
     app: AppHandle, db: State<'_, Database>, prompt_files: State<'_, PromptDocuments>, request: WritingTask1Request,
 ) -> Result<WritingTask1Completion, String> {
-    let WritingTask1Request { mut variables, bank_id, image_paths, unresolved_images, structured_visual } = request;
+    // 2026-12-21：连接确认信息独立于模型变量。
+    // let WritingTask1Request { mut variables, bank_id, image_paths, unresolved_images, structured_visual } = request;
+    let WritingTask1Request { mut variables, bank_id, image_paths, unresolved_images, structured_visual, analysis_approval } = request;
     if variables.get("essay").is_none_or(|value| value.trim().is_empty()) {
         return Err("请先提交作文，再开始批改。".into());
     }
     crate::store::require_generation(&*db.lock()?, &generation)?;
     let profile = load_text_model(db.inner(), None)?;
+    // 2026-12-21：先核对接收方再读图。
+    super::check_analysis_approval(analysis_approval.as_ref(), &profile)?;
     let supports_images = profile.parameters.task1_image_models.contains(&profile.model);
     let (images, reason) = if unresolved_images {
         (Vec::new(), "image_missing")

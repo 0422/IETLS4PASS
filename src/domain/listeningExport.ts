@@ -32,7 +32,16 @@ export interface ListeningExportBlock {
 export interface ListeningAnswerPair { ids: [string, string]; exchange: boolean }
 
 // 2026-11-20：按十个正式题号出分，部分题号下的两空也能按导出的顺序规则评分。
-export function scoreListeningExport(exam: ReadingExam, answers: Answers, pairs: ListeningAnswerPair[] = []) {
+// 2026-12-21：题目控件的类型只决定判分方式，成绩按交卷题源将地图、匹配、单选和多选分开统计。
+const listeningResultTypes: Record<ListeningQuestionType, string> = {
+  "单选": "single-choice", "多选": "multi-choice", "地图": "map-labelling", "匹配": "matching", "填空": "fill-blank",
+};
+export const listeningResultLabels: ReadonlyMap<string, string> = new Map(
+  Object.entries(listeningResultTypes).map(([label, type]) => [type, label]),
+);
+// export function scoreListeningExport(exam: ReadingExam, answers: Answers, pairs: ListeningAnswerPair[] = []) {
+export function scoreListeningExport(exam: ReadingExam, answers: Answers, pairs: ListeningAnswerPair[] = [],
+  types: Readonly<Record<string, ListeningQuestionType>> = {}) {
   const details = new Map(scoreReading(exam, answers).map((item) => [item.questionId, item]));
   for (const { ids, exchange } of pairs) {
     const [first, second] = ids;
@@ -60,7 +69,12 @@ export function scoreListeningExport(exam: ReadingExam, answers: Answers, pairs:
       details.delete(second);
     }
   }
-  return [...details.values()];
+  // 2026-12-21：同一题两空合并后只保留正式题号，无法确认的旧题面依旧使用原分类。
+  // return [...details.values()];
+  return [...details.values()].map((row) => {
+    const label = types[row.questionId];
+    return label && Object.hasOwn(listeningResultTypes, label) ? { ...row, type: listeningResultTypes[label] } : row;
+  });
 }
 
 const record = (value: unknown): Record<string, unknown> =>

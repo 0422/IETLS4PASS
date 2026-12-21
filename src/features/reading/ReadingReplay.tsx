@@ -7,8 +7,13 @@ import { trackWorkspaceWrite } from "../../services/workspaceWrites";
 // 2026-12-20：诊断直接进入指定作答并保留返回状态，从历史查看时不显示计划反馈。
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { dateText } from "../../domain/records";
-import { planForFeedback, reviewPlanId } from "../../domain/readingReview";
-import type { ReviewPlan, ReviewQuality } from "../../domain/readingReview";
+// 2026-12-21：回放阅读解析本身不推进计划。
+// import { planForFeedback, reviewPlanId } from "../../domain/readingReview";
+// import type { ReviewPlan, ReviewQuality } from "../../domain/readingReview";
+import { reviewPlanId, type ReviewPlan } from "../../domain/readingReview";
+import { ObjectiveRetest } from "../ObjectiveRetest";
+// 2026-12-21：回放可反复进入复测，阅读锚点与单题操作都使用原题号。
+import { PracticeFeedback } from "../PracticeFeedback";
 import { scoreReading } from "../../domain/scoring";
 // import type { PracticeRecord, ReadingAnnotations, ReadingAsset } from "../../domain/types";
 // 2026-12-19：回放先核验题面，缺失或变更时只呈现当次保存的资料。
@@ -68,6 +73,10 @@ export function ReadingReplay({ asset, bankId, requestedId, recordId, media, chi
   const enabled = desktopAvailable() && Boolean(recordId);
   const [params] = useSearchParams();
   const history = params.get("history") === "1";
+  // 2026-12-21：同一回放中看过答案后只允许普通回看，不可通过重开自评重复延期。
+  const entryKey = useLocation().key;
+  const [revealed, setRevealed] = useState<string>();
+  const mainUrl = useCallback((file: string) => bankId === MAIN_BANK ? mainMedia(file) : undefined, [bankId]);
   const records = useQuery({ queryKey: recordsKey, queryFn: desktop.records, enabled });
   // const plans = useQuery({ queryKey: documentsKey("review-plans"), queryFn: () => desktop.documents<ReviewPlan>("review-plans"), enabled });
   const plans = useQuery({ queryKey: documentsKey("review-plans"), queryFn: () => desktop.documents<ReviewPlan>("review-plans"), enabled: enabled && !history });
@@ -95,6 +104,19 @@ export function ReadingReplay({ asset, bankId, requestedId, recordId, media, chi
     return <HistoricalReading record={record} current={current} notes={initial.notes} />;
   }
   if (!asset) return null;
+  // 2026-12-21：先核验原作答和题面版本。复测期间不挂载旧答案、解析、标注及助手快照。
+  if (record && !history && params.get("retest") === "1" && revealed !== entryKey) {
+    const requested = params.get("question") ?? undefined;
+    return <section className="practice">
+      <ReadingBackLink />
+      <h1>{asset.exam.meta.title}</h1>
+      <ObjectiveRetest key={JSON.stringify([record.id, requested])} exam={asset.exam} record={record}
+        marked={initial.markedQuestions} requested={requested} plan={plan}
+        reveal={() => setRevealed(entryKey)}
+        renderPaper={(input) => <ReadingPaper {...input} exam={asset.exam} mediaUrl={media ?? mainUrl}
+          disableAnswerAutocomplete onCoverage={() => {}} />} />
+    </section>;
+  }
   return <>{children}<ReadOnlyPaper asset={asset} bankId={bankId} record={record} initial={initial}
     plan={!history && plan?.recordId === record?.id ? plan : undefined} mediaUrl={media} /></>;
 }
@@ -114,10 +136,13 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
   const [savedAnnotations, setSavedAnnotations] = useState(initial);
   const [active, setActive] = useState("");
   const [error, setError] = useState("");
-  const [attemptId] = useState(() => crypto.randomUUID());
-  const [openedPlan] = useState(() => plan);
+  // 2026-12-21：复习轮次由已提交的盲答和计划版本生成。
+  // const [attemptId] = useState(() => crypto.randomUUID());
+  // const [openedPlan] = useState(() => plan);
   const root = useRef<HTMLElement>(null);
   const media = useCallback((file: string) => bankId === MAIN_BANK ? mainMedia(file) : undefined, [bankId]);
+  // 2026-12-21：旧回放自评保留供核对，结算迁至独立复测。
+  /*
   const feedback = useMutation({
     mutationFn: async (quality: ReviewQuality) => {
       if (!openedPlan) return;
@@ -127,6 +152,7 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
     },
     onSuccess: () => cache.invalidateQueries({ queryKey: documentsKey("review-plans") }),
   });
+  */
   const saveNotes = useMutation({
     // mutationFn: async () => { if (record) await desktop.put("annotations", record.id, annotations); },
     // onSuccess: () => cache.invalidateQueries({ queryKey: documentsKey("annotations") }),
@@ -160,7 +186,8 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
       })),
     },
   }));
-  const stalePlan = openedPlan && plan?.revision !== openedPlan.revision;
+  // 2026-12-21：回放不锁定旧复习版本。
+  // const stalePlan = openedPlan && plan?.revision !== openedPlan.revision;
   // 2026-11-19：再次修改批注时清除上一版的已保存提示。
   function editAnnotations(edit: (current: ReadingAnnotations) => ReadingAnnotations) {
     saveNotes.reset();
@@ -181,7 +208,9 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
       {record && <button type="button" className="button secondary practice-pane-toggle" aria-expanded={analysisOpen}
         onClick={() => setAnalysisOpen((open) => !open)} title="使用本篇原文、题目与逐题判分进行分析">AI 分析</button>}
     </div>
-    {(error || feedback.error || saveNotes.error) && <p className="notice danger" role="alert">{error || errorText(feedback.error || saveNotes.error)}</p>}
+    {/* 2026-12-21：复测错误只在独立答题界面反馈。 */}
+    {/* {(error || feedback.error || saveNotes.error) && <p className="notice danger" role="alert">{error || errorText(feedback.error || saveNotes.error)}</p>} */}
+    {(error || saveNotes.error) && <p className="notice danger" role="alert">{error || errorText(saveNotes.error)}</p>}
     {/* 2026-12-09：回放和背题沿用作答页的工具区，题号定位与标注各自成组。 */}
     {/* 2026-12-16：回放直接展示本机正确率。 */}
     {record && <p className="muted">{accuracy(record)}</p>}
@@ -221,13 +250,17 @@ function ReadOnlyPaper({ asset, bankId, record, initial, plan, mediaUrl }: {
       onSave={() => void trackWorkspaceWrite(saveNotes.mutateAsync(annotations)).catch(() => {})} />}
     {/* {saveNotes.isSuccess && <p className="notice" role="status">回放批注已保存。</p>} */}
     {record && <p className="muted" role="status">回放批注{saveStatus(dirty, saveNotes.isPending, saveNotes.isError)}</p>}
+    {/* 2026-12-21：复盘和原答案共享当前可验证作答。 */}
+    {record && <PracticeFeedback key={record.id} record={record} marked={annotations.markedQuestions} locate={navigateQuestion} />}
     <AnswerReview details={details} explanation={explanation} onLocate={navigateQuestion} study={!record} />
-    {openedPlan && <div className="card reading-measurement">
+    {/* 2026-12-21：保留原功能入口的解释，防止阅读解析被误计为已复测。 */}
+    {plan && <p className="muted">下次独立复测 {dateText(plan.nextReview)} · 查看解析不改变复习日期。</p>}
+    {/* {openedPlan && <div className="card reading-measurement">
       <h2>复习反馈</h2>
       {feedback.data ? <p role="status">下一次复习 {dateText(feedback.data.nextReview)}</p>
         : stalePlan ? <p>复习计划已变化，请从题库重新打开回放。</p>
         : <div className="table-actions">{([["hard", "困难"], ["good", "一般"], ["easy", "简单"]] as const).map(([quality, label]) =>
           <button className="button secondary" key={quality} type="button" disabled={feedback.isPending} onClick={() => feedback.mutate(quality)}>{label}</button>)}</div>}
-    </div>}
+    </div>} */}
   </section>;
 }

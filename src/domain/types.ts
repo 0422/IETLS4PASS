@@ -175,6 +175,13 @@ export interface ReadingWord extends Word {
 }
 
 export interface WordProgress {
+  // 2026-12-21：错词独立拼写只保留上次结果，不保存键入的原文。
+  lastRecall?: "correct" | "different" | "revealed";
+  // 2026-12-21：复习总次数与连续成功次数分开，旧进度缺失时只显示可确认的下限。
+  reviewCount?: number;
+  countIsMinimum?: boolean;
+  // 2026-12-21：关闭窗口后仍可继续新词的小轮复习，轮内排队次序只在当次使用。
+  pendingRound?: { count: number; verification: boolean };
   easeFactor: number;
   repetitions: number;
   interval: number;

@@ -93,10 +93,14 @@ export function listeningMilestones(progress: ListeningAchievementProgress): Lis
     ] },
     { title: "得分里程碑", items: [
       { id: "listening_perfect", title: "单个 Section 满分", info: "任一次单个 Section 获得满分" },
-      { id: "listening_test_perfect", title: "整套 Test 满分", info: "一套 Test 的四个 Section 均获满分" },
-      { id: "listening_average_7", title: "Section 平均 7 分", info: `已练习 Section 平均 ${average} 分` },
-      { id: "listening_average_8", title: "Section 平均 8 分", info: `已练习 Section 平均 ${average} 分` },
-      { id: "listening_average_9", title: "Section 平均 9 分", info: `已练习 Section 平均 ${average} 分` },
+      // 2026-12-21：保留成就标识，明示各节历史最佳百分比换算，避免误解为一次整套考试或 IELTS 分数。
+      // { id: "listening_test_perfect", title: "整套 Test 满分", info: "一套 Test 的四个 Section 均获满分" },
+      // { id: "listening_average_7", title: "Section 平均 7 分", info: `已练习 Section 平均 ${average} 分` },
+      // { id: "listening_average_8", title: "Section 平均 8 分", info: `已练习 Section 平均 ${average} 分` },
+      // { id: "listening_average_9", title: "Section 平均 9 分", info: `已练习 Section 平均 ${average} 分` },
+      { id: "listening_test_perfect", title: "同套四节分别满分", info: "同套四个 Section 都曾获得满分，可以分次完成" },
+      ...[7, 8, 9].map((score) => ({ id: `listening_average_${score}`, title: `各节最佳均分 ${score}/10`,
+        info: `每节取历史最高正确率，当前平均 ${average}/10。仅为练习统计。` })),
     ] },
   ];
 }

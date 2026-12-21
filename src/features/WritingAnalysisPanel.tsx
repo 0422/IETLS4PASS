@@ -1,6 +1,11 @@
 // 2026-12-19：本次请求、报告版本与保存操作绑定到当前学习工作区。
 // 2027-01-11?????????????????????
 import { useWorkspace } from "../components/WorkspaceGuard";
+// 2026-12-21：确认模型、资料和教学目标后再申请批改。
+import { confirmAnalysis } from "../domain/analysisApproval";
+import { useExamPlan } from "./ExamPlanSettings";
+// 2026-12-21：展示和后续诊断使用一致的证据边界。
+import { writingFeedback } from "../domain/studyDiagnosis";
 // 2026-12-01：写作批改在作答页右侧面板展示，结果按提交标识保存。
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -28,9 +33,11 @@ import { NoteMarkdown } from "../components/NoteMarkdown";
 // export function WritingAnalysisPanel({ question, submission, viewing, historical, bankId, files, chartSources, active }: {
 // 2026-12-11：分析栏只处理作答页关联的最近一次提交。
 // export function WritingAnalysisPanel({ question, submission, viewing, bankId, files, chartSources, active }: {
-export function WritingAnalysisPanel({ question, submission, viewing, bankId, files, chartSources, active, history, allowAutomatic }: {
+// 2026-12-21：取消打开面板时发起模型请求。
+// export function WritingAnalysisPanel({ question, submission, viewing, bankId, files, chartSources, active, history, allowAutomatic }: {
+export function WritingAnalysisPanel({ question, submission, viewing, bankId, files, chartSources, active, history }: {
   history?: readonly WritingSubmission[];
-  allowAutomatic: boolean;
+  // allowAutomatic: boolean;
   question: WritingQuestion;
   // 2026-12-01：面板按最近一次正式提交批改，未提交时只给出提示。
   submission?: WritingSubmission;
@@ -43,7 +50,11 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
   chartSources: string[];
 }) {
   const cache = useQueryClient();
-  const workspaceId = useWorkspace().generation;
+  // 2026-12-21：复用工作区确认交互，切换提交后旧确认无效。
+  // const workspaceId = useWorkspace().generation;
+  const { generation: workspaceId, confirm } = useWorkspace();
+  const plan = useExamPlan();
+  const target = plan.data?.bands.writing ?? 7;
   const analyses = useWritingAnalyses();
   const analysis = useMemo(() => (analyses.data ?? []).map(({ value }) => value)
     .filter((value) => value.submissionId === submission?.id)
@@ -52,11 +63,19 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
   const [grading, setGrading] = useState(false);
   const [error, setError] = useState("");
   // 2026-12-01：同一次提交只自动批改一次，失败后由用户手动重试。
-  const automatic = useRef("");
+  // 2026-12-21：在选择或关闭作文时撤销尚未发送的授权。
+  // const automatic = useRef("");
+  const visibleId = useRef<string>();
+  useEffect(() => {
+    visibleId.current = active && viewing ? submission?.id : undefined;
+    return () => { visibleId.current = undefined; };
+  }, [active, viewing, submission?.id]);
   const enabled = desktopAvailable();
 
   // const grade = useCallback(async () => {
-  const grade = useCallback(async (auto = false) => {
+  // 2026-12-21：只有用户再次明确点击才会发起重批。
+  // const grade = useCallback(async (auto = false) => {
+  const grade = useCallback(async () => {
     if (!submission || grading) return;
     setGrading(true);
     setError("");
@@ -64,6 +83,14 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
     let received: LlmCompletion | undefined;
     let publishing = false;
     try {
+      // 2026-12-21：本机预览不请求模型，取消确认不创建批改记录或失败回执。
+      const models = await desktop.aiModels();
+      if (visibleId.current !== submission.id) return;
+      const analysisApproval = await confirmAnalysis(models, confirm, `《${submission.title}》`,
+        `包含题目、题源说明、本次作文、字数、用时与教学目标 ${target.toFixed(1)}。`
+        + (question.task === "1" ? "视题源和模型能力包含题图或结构化图表数据。" : "")
+        + "不发送笔记和历史作文。");
+      if (!analysisApproval || visibleId.current !== submission.id) return;
       const words = submission.wordCount ?? writingWordCount(submission.answer);
       // const reply = await desktop.generateText(writingAnalysisRequest(question, submission, words));
       // if (!reply.content.trim()) throw new Error("模型没有返回批改内容。");
@@ -73,7 +100,11 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
       let value: WritingAnalysis;
       if (question.task === "1") {
         // const reply = await desktop.gradeWritingTask1(writingTask1Request(question, submission, words, bankId, files, chartSources));
-        const reply = await desktop.gradeWritingTask1(writingTask1Request(question, submission, words, bankId, files, chartSources), workspaceId);
+        // 2026-12-21：题图发送也绑定已确认的模型。
+        // const reply = await desktop.gradeWritingTask1(writingTask1Request(question, submission, words, bankId, files, chartSources), workspaceId);
+        const reply = await desktop.gradeWritingTask1({
+          ...writingTask1Request(question, submission, words, bankId, files, chartSources, target), analysisApproval,
+        }, workspaceId);
         value = writingTask1Document(submission, reply, analysis);
       } else {
         // const reply = await desktop.generateText(writingAnalysisRequest(question, submission, words));
@@ -87,10 +118,14 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
         }
         requestId = await desktop.beginReport(workspaceId, {
           kind: "task2", id: submission.id, submittedAt: submission.submittedAt, questionId: submission.questionId,
-          bankId: submission.bankId, answer: submission.answer, automatic: auto,
+          // 2026-12-21：本次请求已经人工确认。
+          // bankId: submission.bankId, answer: submission.answer, automatic: auto,
+          bankId: submission.bankId, answer: submission.answer, automatic: false,
           expectedCreatedAt: analysis?.createdAt, expectedRequestId: analysis?.requestId,
         });
-        received = await desktop.generateText(writingAnalysisRequest(question, submission, words), workspaceId);
+        // 2026-12-21：独立发送本次作答和目标。
+        // received = await desktop.generateText(writingAnalysisRequest(question, submission, words), workspaceId);
+        received = await desktop.generateText({ ...writingAnalysisRequest(question, submission, words, target), analysisApproval }, workspaceId);
         checkTask2Reply(received.content, received.finishReason);
         value = { ...writingAnalysisDocument(submission, received.content, received.model, analysis),
           submittedAt: submission.submittedAt, requestId };
@@ -135,7 +170,10 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
   // }, [analysis, cache, grading, question, submission]);
   // 2026-12-10：写作题图的来源随本轮请求固定。
   // }, [analysis, bankId, cache, chartSources, files, grading, question, submission]);
-  }, [analysis, bankId, cache, chartSources, files, grading, question, submission, workspaceId]);
+  // 2026-12-21：显式确认取代打开时的自动批改。
+  // }, [analysis, bankId, cache, chartSources, files, grading, question, submission, workspaceId]);
+  }, [analysis, bankId, cache, chartSources, files, grading, question, submission, workspaceId, confirm, target]);
+  /*
 
   // 2026-12-01：打开面板即为当前提交请求一次批改，已有结果直接展示。
   useEffect(() => {
@@ -159,6 +197,7 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
   // 2026-12-11：作答页已取消历史视图，不再依赖历史状态。
   // }, [active, analysis, analyses.error, analyses.isLoading, grading, grade, submission, viewing]);
   }, [active, allowAutomatic, analysis, analyses.error, analyses.isLoading, grading, grade, submission, viewing]);
+  */
 
   return <section className="writing-analysis">
     <div className="writing-analysis-heading">
@@ -171,7 +210,9 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
       {/* {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || grading}
         onClick={() => void grade()}>{grading ? "正在分析…" : analysis ? "重新分析" : "开始分析"}</button>} */}
       {/* 2026-12-10：拿到既有报告后才允许覆盖当前版本。 */}
-      {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || !submission || grading || analyses.isLoading || Boolean(analyses.error)}
+      {/* 2026-12-21：目标分数加载完成后才发送，禁止错用默认目标。 */}
+      {/* {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || !submission || grading || analyses.isLoading || Boolean(analyses.error)} */}
+      {viewing && <button type="button" className="text-button writing-analysis-action" disabled={!enabled || !submission || grading || analyses.isLoading || !!analyses.error || plan.isLoading}
         onClick={() => void grade()}>{grading ? "正在分析…" : analysis ? "重新分析" : submission?.gradingFailures?.length ? "重试批改" : "开始分析"}</button>}
     </div>
     {!submission ? <p className="muted" role="status">提交作文后，可以在这里查看 AI 评分与评价。</p> : <>
@@ -183,6 +224,8 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
       {error && <p className="notice danger" role="alert">{error}{" "}
         <Link to="/settings/ai-models">打开 AI 模型设置</Link></p>}
       {analyses.error && <p className="notice danger" role="alert">{errorText(analyses.error)}</p>}
+      {/* 2026-12-21：失败时不隐瞒教学目标的回退。 */}
+      {plan.error && <p className="notice">目标读取失败，本次按默认教学目标 7.0 提供建议。</p>}
       {/* {grading && <p className="muted" role="status">正在把题目、作文和评分标准发给模型，请稍候…</p>} */}
       {/* 2026-12-11：按钮已显示批改进度，只有按钮不可见时才显示简短进度。 */}
       {grading && !viewing && <p className="muted" role="status">正在分析…</p>}
@@ -203,18 +246,23 @@ export function WritingAnalysisPanel({ question, submission, viewing, bankId, fi
         // 2026-12-11：空报告由「开始分析」按钮提示，保留读取中的状态反馈。
         : analyses.isLoading ? <p className="muted" role="status">正在读取批改记录…</p> : null}
       {/* 2026-12-20：按原作答分组回看成功和失败版本，失败内容仅作纯文本显示。 */}
-      {question.task === "2" && [submission, ...(history ?? [])].map((item) => {
+      {/* 2026-12-21：两个任务均可查看上次原作答，即使未送评也保留对照。 */}
+      {/* {question.task === "2" && [submission, ...(history ?? [])].map((item) => { */}
+      {[submission, ...(history ?? [])].map((item) => {
         const saved = item.id === submission.id ? analysis : analyses.data?.find(({ id }) => id === item.id)?.value;
         const versions = [...(saved?.previousVersions ?? [])].reverse();
         const failures = [...(item.gradingFailures ?? [])].reverse();
         if (item.id !== submission.id && saved) versions.unshift(saved);
-        if (!versions.length && !failures.length) return null;
+        // if (!versions.length && !failures.length) return null;
+        if (!versions.length && !failures.length && item.id === submission.id) return null;
         return <details key={item.id} className="writing-history-item">
           <summary>历史批改 · 作答于 {dateText(item.submittedAt)}（成功 {versions.length}，失败 {failures.length}）</summary>
           <p style={{ whiteSpace: "pre-wrap" }}>{item.answer}</p>
           {versions.map((version, index) => <details key={version.requestId ?? index}>
             <summary>{dateText(version.createdAt)} · {version.model}</summary>
-            <NoteMarkdown content={version.content} />
+            {/* 2026-12-21：历史报告同样识别证据缺失。 */}
+            {/* <NoteMarkdown content={version.content} /> */}
+            <WritingAnalysisReport analysis={version} foldSections />
           </details>)}
           {failures.map((failure) => <details key={failure.requestId}>
             <summary>未发布 · {dateText(failure.createdAt)} · {failure.finishReason || "失败"}</summary>
@@ -243,6 +291,8 @@ export function WritingAnalysisReport({ analysis, foldSections = false }: {
 }) {
   // 2026-12-10：说明当前报告所用证据及其校验结果。
   const validation = analysis?.task1V2;
+  // 2026-12-21：未通过校验的分项不能继续作为有效分数展示给学习者。
+  const content = writingFeedback(analysis);
   const evidence = validation?.evidence;
   // const evidenceText = evidence?.kind === "images" ? `已随请求发送 ${evidence.imageCount} 张原始题图`
   //   : evidence?.kind === "structured" ? "已发送题库结构化图表数据"
@@ -260,16 +310,23 @@ export function WritingAnalysisReport({ analysis, foldSections = false }: {
     {validation && <>
       {/* <p className="muted">Task 1 V2 · {evidenceText}。{validation.scores.TA === null && " TA 和总分无法可靠评估。"}</p> */}
       {/* 2026-12-11：成功发送题图无需提示，仅提醒无法可靠评估的情况。 */}
-      {validation.scores.TA === null && <p className="notice" role="status">{missingEvidence}TA 和总分无法可靠评估。</p>}
+      {/* 2026-12-21：旧报告验证字段残缺时仍可查看有效的教学评语。 */}
+      {/* {validation.scores.TA === null && <p className="notice" role="status">{missingEvidence}TA 和总分无法可靠评估。</p>} */}
+      {validation.scores?.TA == null && <p className="notice" role="status">{missingEvidence}TA 和总分无法可靠评估。</p>}
       {validation.scoreCorrected && <p className="notice" role="status">模型回复中的分数有出入，已按分项评分复算并更新报告。</p>}
       {validation.invalidQuotes > 0 && <p className="notice danger" role="status">
         {validation.invalidQuotes} 条原文引用未通过校验，已排除出错词收录。
-        {validation.invalidDimensions.length > 0 && ` ${validation.invalidDimensions.join("、")} 的评分依据存在异常，相关分数不计入学习诊断。`}
+        {/* 2026-12-21：缺少分项列表时不解引用空值。 */}
+        {/* {validation.invalidDimensions.length > 0 && ` ${validation.invalidDimensions.join("、")} 的评分依据存在异常，相关分数不计入学习诊断。`} */}
+        {Array.isArray(validation.invalidDimensions) && validation.invalidDimensions.length > 0 &&
+          ` ${validation.invalidDimensions.join("、")} 的评分依据存在异常，相关分数不计入学习诊断。`}
       </p>}
     </>}
+    {content !== analysis.content && <p className="notice" role="status">未核验的分数已从学习反馈中排除，以下仅供复习。</p>}
     <div data-typing-surface="analysis" data-typing-submission={analysis.submissionId}
       data-writing-highlight={`analysis:${analysis.submissionId}`}>
-      <NoteMarkdown key={`${analysis.submissionId}:${analysis.createdAt}`} content={analysis.content} foldSections={foldSections} />
+      {/* <NoteMarkdown key={`${analysis.submissionId}:${analysis.createdAt}`} content={analysis.content} foldSections={foldSections} /> */}
+      <NoteMarkdown key={`${analysis.submissionId}:${analysis.createdAt}`} content={content} foldSections={foldSections} />
     </div>
   </>;
 }

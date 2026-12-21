@@ -64,6 +64,49 @@ export interface ListeningDraft {
   // 2026-11-23：续做时恢复本节题面高亮，旧草稿可省略此字段。
   questionHighlights?: PassageHighlight[];
   listeningSourceHash?: string;
+  // 2026-12-21：与作答快照一起恢复听音条件，避免退出后刷新单遍次数。
+  playback?: ListeningPlayback;
+}
+
+// 2026-12-21：记录本节实际听音条件，区分自由训练和单遍训练，不推断整套模考成绩。
+export interface ListeningPlayback {
+  mode: "free" | "single";
+  played: boolean;
+  finished: boolean;
+  paused: boolean;
+  adjusted: boolean;
+  manual: boolean;
+  resumed: boolean;
+}
+
+export function initialPlayback(prior?: ListeningDraft): ListeningPlayback {
+  return { mode: "free", played: false, finished: false, paused: false, adjusted: false, manual: false,
+    ...prior?.playback, resumed: Boolean(prior) };
+}
+
+export type ListeningAction = "play" | "finish" | "pause" | "adjust" | "manual" | "free";
+export function listeningAction(playback: ListeningPlayback, action: ListeningAction): ListeningPlayback {
+  switch (action) {
+    case "play":
+      if (playback.finished && playback.mode === "single") return playback;
+      return { ...playback, played: true, adjusted: playback.adjusted || playback.finished, finished: false };
+    case "finish": return { ...playback, played: true, finished: true };
+    case "pause": return playback.played && !playback.finished ? { ...playback, paused: true } : playback;
+    case "adjust": return playback.mode === "single" ? playback : { ...playback, adjusted: true };
+    case "manual": return { ...playback, manual: true };
+    case "free": return { ...playback, mode: "free" };
+  }
+}
+
+export function playbackOf(record: PracticeRecord) {
+  const value = (record.raw as { playback?: ListeningPlayback } | undefined)?.playback;
+  return record.kind === "listening" && (value?.mode === "free" || value?.mode === "single") ? value : undefined;
+}
+
+export function listeningConditions(value: ListeningPlayback) {
+  return [value.mode === "single" ? "单遍练习" : "自由练习", value.resumed && "曾续做", value.manual && "自选音频",
+    value.adjusted && "调过进度或重播", value.paused && "有暂停",
+    value.finished ? "播放到结尾" : value.played ? "未播到结尾" : "本次未播放"].filter(Boolean).join(" · ");
 }
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value)
@@ -200,6 +243,9 @@ export function canListenToRow(row?: ListeningRow) {
 export function listeningExam(row: ListeningRow, part: ListeningPart): ReadingExam {
   const questions = part.questions.map((question, index) => [`q${(row.section - 1) * questionsPerSection + index + 1}`, question.answer] as const);
   return { examId: row.examId, meta: { title: row.title, category: "P1" }, passage: { blocks: [] },
+    // 2026-12-21：仅结构化选项允许“A. 选项文本”匹配字母，避免影响相邻填空。
+    scoringGroups: questions.map(([id], i) => ({ groupId: id, questionIds: [id], bodyHtml: "",
+      kind: part.questions[i].options?.length ? "single_choice" : "fill-blank" })),
     questionGroups: [], answerKey: Object.fromEntries(questions), questionOrder: questions.map(([id]) => id) };
 }
 

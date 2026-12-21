@@ -14,6 +14,29 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
 const { collectListeningCandidates, mergeListeningWords, listeningVocabularyWords, claimListeningState, listeningState,
   listeningStateId, rebuildListeningWords, readLegacyListeningVocabulary, listeningVocabularyStorageKey } =
   await import("../src/domain/listeningVocabulary.ts");
+
+// 2026-12-21：词表按具体错题取证，无模型时只用相似拼写。猜测、整节与同名他科记录不能串入。
+test("同节两题拼写归因隔离，可独立恢复词汇进度", () => {
+  const record = { kind:"listening", title:"一节", id:"a", details: [
+    { questionId:"q1", label:"1", points:0, possible:1, userAnswer:"enviroment", correctAnswer:"environment" },
+    { questionId:"q2", label:"2", points:0, possible:1, userAnswer:"train", correctAnswer:"museum" },
+  ] };
+  const build = weaknesses => collectListeningCandidates(weaknesses ? [{record,report:{weaknesses}}] : [], [], {}, [record]);
+  const code = "L_SPELLING_FORM";
+  for (const value of [undefined, [], [{ code }], [{code,questionId:"q1",reliability:"supported"}],
+    [{code,questionId:"q2",reliability:"tentative"}],[{code,questionId:null,reliability:"supported"}]]) {
+    assert.deepEqual(build(value).map(c=>c.word),["environment"]);
+  }
+  const progress = (id, extra) => ({id,value:{lastReviewed:"2026-12-21",nextReview:"2026-12-23",repetitions:0,...extra}});
+  const word = rebuildListeningWords(build(), [], "2026-12-21", [progress("reading:environment",{reviewCount:50}),
+    progress("listening:environment",{reviewCount:3})])[0];
+  assert.equal(word.reviews,3);
+  assert.equal(word.nextReview,"2026-12-23");
+  assert.equal(word.mastered,false);
+  const legacy = rebuildListeningWords(build(), [], "2026-12-21", [progress("listening:environment",{repetitions:2})])[0];
+  assert.equal(legacy.reviews,2);
+  assert.equal(legacy.countIsMinimum,true);
+});
 hooks.deregister();
 
 const at = "2026-12-03T10:00:00Z";

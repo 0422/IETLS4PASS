@@ -269,6 +269,8 @@ fn validate_document(document: &Document) -> CommandResult<()> {
         "writing-diagnoses" => super::valid_writing_diagnosis(document),
         // 2026-12-16：沿用保存时的来源数和报告标识校验。
         "reading-analyses" | "study-summaries" => super::valid_study_report(document),
+        // 2026-12-21：备份校验与实时写入使用同一份复测契约。
+        "practice-followups" => super::valid_followup(document),
         // 2026-12-03：备份和恢复校验打字记录中的题目快照和当前进度。
         name if super::typing::is_collection(name) => super::typing::valid_document(document),
         // 2026-11-21：恢复口语录音时校验附件格式。
@@ -569,6 +571,8 @@ fn source_of<'a>(d: &'a Document, recordings: &HashMap<&str, &'a str>) -> Option
     let id = d.id.as_str();
     Some(match d.collection.as_str() {
         "annotations" | "reading-analyses" => (RECORDS, id),
+        // 2026-12-21：复测必须随来源成组导入，防止合并到同编号异题。
+        "practice-followups" => (RECORDS, id),
         "review-plans" => (RECORDS, d.value["recordId"].as_str()?),
         "listening-highlights" => (RECORDS, super::legacy::listening_attempt(id)?),
         "writing-analyses" => ("writing-submissions", d.value["submissionId"].as_str()?),
@@ -675,6 +679,8 @@ fn plan_restore(connection: &Connection, current: &WorkspaceBackup, mut backup: 
                 || (!value["readingSourceHash"].is_null() && value["readingSourceHash"] != original["readingSourceHash"]),
             "annotations" | "review-plans" => original["kind"] != "reading",
             "listening-highlights" => original["kind"] != "listening",
+            // 2026-12-21：题源、科目和题号任一变化都不能沿用结果。
+            "practice-followups" => !super::followup_matches(d, original),
             "speaking-audio" => {
                 if !original["messages"].as_array().is_some_and(|ms| ms.iter().any(|m| m["audioId"] == d.id)) {
                     blocked.insert(source, "audioMismatch");

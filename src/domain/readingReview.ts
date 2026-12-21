@@ -2,9 +2,18 @@
 import type { PracticeRecord } from "./types";
 
 export type ReviewQuality = "hard" | "good" | "easy";
+// 2026-12-21：复习计划只保存判分证据，用户新答卷与历史正式成绩隔离。
+export interface ReviewCheck {
+  recordId: string;
+  questionIds: string[];
+  points: number;
+  possible: number;
+}
 const qualities = { hard: 2, good: 4, easy: 5 } as const;
 
 export interface ReviewPlan {
+  // 2026-12-21：同一次到期记录最多推进一次。
+  lastRetest?: ReviewCheck;
   revision: number;
   examId: string;
   bankId: string;
@@ -73,13 +82,22 @@ export function planForCompletion(record: PracticeRecord, previous?: ReviewPlan)
   const { points, possible, examId, bankId, submittedAt } = record;
   if (record.kind !== "reading" || record.source !== "desktop" || !examId || !bankId
     || points === null || possible === null || !Number.isFinite(points) || !Number.isFinite(possible)
-    || possible <= 0 || points < 0 || points > possible || (!previous && points === possible)
+    // 2026-12-21：答对但标记了不确定的题也进入复测。
+    // || possible <= 0 || points < 0 || points > possible || (!previous && points === possible)
+    || possible <= 0 || points < 0 || points > possible || (!previous && points === possible && !record.annotations?.markedQuestions?.length)
     || previous?.recordId === record.id || (previous && submittedAt < previous.latestCompletedAt)) return undefined;
   const attempt = `completion:${record.id}`;
-  const quality: ReviewQuality = points * 100 < possible * 60 ? "hard" : points * 100 <= possible * 80 ? "good" : "easy";
+  // 2026-12-21：高分中的错题和不确定题仍需次日复测。提前重做不能反复延期。
+  // const quality: ReviewQuality = points * 100 < possible * 60 ? "hard" : points * 100 <= possible * 80 ? "good" : "easy";
+  const pending = points < possible || !!record.annotations?.markedQuestions?.length;
+  const quality: ReviewQuality = pending ? "hard" : "good";
   const expectedRevision = previous?.revision ?? 0;
-  const scheduled = previous && previous.lastReviewed > submittedAt
-    ? { ...previous, lastReviewAttemptId: attempt, appliedReviewAttemptIds: [...previous.appliedReviewAttemptIds, attempt] }
+  // 2026-12-21：未到期的独立新交卷可更新复测来源，但不能跳过尚未到期的复查。
+  // const scheduled = previous && previous.lastReviewed > submittedAt
+  const scheduled = previous && (previous.lastReviewed > submittedAt || (!pending && Date.parse(submittedAt) < Date.parse(previous.nextReview)))
+    // 2026-12-21：提前重做保留既定日期与计数，上一份答卷的逐题复测证据只归原记录。
+    // ? { ...previous, lastReviewAttemptId: attempt, appliedReviewAttemptIds: [...previous.appliedReviewAttemptIds, attempt] }
+    ? { ...previous, lastRetest: undefined, lastReviewAttemptId: attempt, appliedReviewAttemptIds: [...previous.appliedReviewAttemptIds, attempt] }
     : outcome(previous, quality, new Date(submittedAt), attempt);
   return {
     id: reviewPlanId(bankId, examId), expectedRevision,
@@ -88,9 +106,19 @@ export function planForCompletion(record: PracticeRecord, previous?: ReviewPlan)
   };
 }
 
-export function planForFeedback(plan: ReviewPlan, quality: ReviewQuality, attempt: string): ReviewPlanChange {
+// 2026-12-21：拒绝看完解析后凭自评延期。轮次由计划版本和来源确定，重开不能产生第二次计数。
+// export function planForFeedback(plan: ReviewPlan, quality: ReviewQuality, attempt: string): ReviewPlanChange {
+export function planForFeedback(plan: ReviewPlan, quality: ReviewQuality, check: ReviewCheck, at = new Date()): ReviewPlanChange {
+  if (!(Date.parse(plan.nextReview) <= at.getTime())) throw new Error("尚未到期，本次练习不会推迟复习。");
+  if (check?.recordId !== plan.recordId || !Array.isArray(check.questionIds) || !check.questionIds.length
+    || new Set(check.questionIds).size !== check.questionIds.length || check.questionIds.some((id) => !id)
+    || !Number.isSafeInteger(check.possible) || !Number.isSafeInteger(check.points)
+    || check.possible <= 0 || check.points < 0 || check.points > check.possible) throw new Error("缺少完整的独立复测结果。");
+  const attempt = `retest:${plan.revision}:${plan.recordId}`;
+  const measured = check.points < check.possible ? "hard" : quality;
   return {
     id: reviewPlanId(plan.bankId, plan.examId), expectedRevision: plan.revision,
-    value: { ...plan, ...outcome(plan, quality, new Date(), attempt), revision: plan.revision + 1 },
+    // value: { ...plan, ...outcome(plan, quality, new Date(), attempt), revision: plan.revision + 1 },
+    value: { ...plan, ...outcome(plan, measured, at, attempt), lastRetest: check, revision: plan.revision + 1 },
   };
 }

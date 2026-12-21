@@ -40,6 +40,12 @@ import { useAnswerWordProgress } from "./answerWords/useAnswerWordProgress";
 // 2026-12-13：三科总览的题库覆盖范围与系统设置和目录列表一致。
 import { isVisibleCambridgeBook } from "../domain/cambridgeBookVisibility";
 import { useShowCambridgeBooks5To9 } from "../services/practiceCatalogSettings";
+// 2026-12-21：沿用现有到期区，把复测直接带回原题，空计划也提供一个可执行的练习目标。
+import { useEffect } from "react";
+import { useExamPlan } from "./ExamPlanSettings";
+import { retestPath, usePracticeFollowups } from "./PracticeFeedback";
+import { causes, pendingFollowups, suggestedPractice } from "../domain/practiceFollowup";
+import { dateText } from "../domain/records";
 
 export function Overview() {
   // 2026-11-27：保留旧成就及统计链接可直接定位的行为。
@@ -91,7 +97,10 @@ export function Overview() {
   const listeningBySource = new Set(listening.map((record) => JSON.stringify([record.bankId, record.examId])));
   const listeningItems = new Set<string>();
   const completedListening = new Set<string>();
-  for (const row of listeningRows(listeningCatalog.data ?? [])) {
+  // 2026-12-21：复测导航复用已存在的题库索引。
+  // for (const row of listeningRows(listeningCatalog.data ?? [])) {
+  const availableListening = listeningRows(listeningCatalog.data ?? []);
+  for (const row of availableListening) {
     // if (!row.potentialPractice) continue;
     // 2026-12-13：听力已完成节数与总节数从同一批可见的可作答题目计算。
     if (!row.potentialPractice || !isVisibleCambridgeBook(row.book, showBooks5To9)) continue;
@@ -136,7 +145,19 @@ export function Overview() {
   const edits = useQuery({ queryKey: vocabularyEditsKey, queryFn: () => desktop.documents<VocabularyEdit>("vocabulary-edits"), enabled });
   const pendingRemovals = useSyncExternalStore(vocabularyRemovals.subscribe, vocabularyRemovals.pending);
   const [dismissed, setDismissed] = useState(false);
-  const now = Date.now();
+  // 2026-12-21：页面长时间打开时，刚到期的任务也会出现。
+  // const now = Date.now();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const followups = usePracticeFollowups();
+  const examPlan = useExamPlan();
+  const suggested = suggestedPractice({
+    listening: listening.map((row) => row.submittedAt), reading: reading.map((row) => row.submittedAt),
+    speaking: speaking.map((row) => row.updatedAt), writing: writing.map((row) => row.submittedAt),
+  }, examPlan.data);
   // 2026-12-20：一类计划读取失败时，仍可进入另一类已经确认的任务。
   const vocabularyError = words.error || edits.error;
   const readingError = plans.error || history.error || selectedReadingBank.error || readingBanks.error
@@ -150,9 +171,24 @@ export function Overview() {
     first: due.reduce((first, [, plan]) => Math.min(first, Date.parse(plan.nextReview)), Infinity),
     label: `阅读 · 当前题库 ${due.length} 篇`, to: `/library?status=due&bank=${encodeURIComponent(bankId)}`,
   });
+  // 2026-12-21：同一套题可能在多个题库中存在，只在一条目录记录能定位时打开。
+  const reminders = pendingFollowups(records, (followups.data ?? []).map(({ value }) => value));
+  const upcoming = reminders.find(({ dueAt }) => Date.parse(dueAt) > now);
+  let unavailable = 0;
+  for (const { record, row, dueAt, cause } of reminders) {
+    if (Date.parse(dueAt) > now) break;
+    const sections = record.kind === "listening" ? availableListening.filter((entry) => entry.bankId === record.bankId
+      && (entry.examId === record.examId || entry.legacyExamId === record.examId)) : [];
+    const to = retestPath(record, sections.length === 1 ? sections[0].id : undefined, row.questionId);
+    if (!to) { unavailable++; continue; }
+    tasks.push({ first: Date.parse(dueAt), label: `${record.title} · 第 ${row.label} 题${cause ? ` · ${causes[cause][0]}` : ""}`, to });
+  }
   tasks.sort((a, b) => a.first - b.first);
   const [priority, ...others] = tasks;
-  const loading = [plans, words, edits, history, selectedReadingBank, readingBanks, readingBank ? readingSync : readingIndex]
+  // 2026-12-21：避免练习记录尚未加载时误导为新用户。
+  // const loading = [plans, words, edits, history, selectedReadingBank, readingBanks, readingBank ? readingSync : readingIndex]
+  const loading = [plans, words, edits, history, selectedReadingBank, readingBanks, readingBank ? readingSync : readingIndex,
+    followups, listeningCatalog, speakingSessions, writingSubmissions, examPlan]
     .some((result) => result.isLoading);
 
   const recordsError = history.error || speakingSessions.error || writingSubmissions.error;
@@ -207,10 +243,15 @@ export function Overview() {
   return <div className="study-overview">
     {enabled && <section className="card table-actions overview-review" aria-label="学习计划">
       <strong>到期复习</strong>
+      {followups.error && <span role="alert">复测提醒读取失败 · {errorText(followups.error)}</span>}
+      {unavailable > 0 && !loading && <span role="status">{unavailable} 条复测无法唯一定位，请检查对应题库绑定。</span>}
       {readingError && <span role="alert">阅读计划读取失败 · {errorText(readingError)}</span>}
       {vocabularyError && <span role="alert">词汇进度读取失败 · {errorText(vocabularyError)}</span>}
       {loading ? <span role="status">正在读取计划…</span>
-        : !priority ? (!readingError && !vocabularyError && <span className="muted">当前题库和词表暂无到期安排</span>)
+        /* 2026-12-21：未到期时展示下一条提醒，避免误解为提醒没有保存。 */
+        /* : !priority ? (!readingError && !vocabularyError && <span className="muted">当前题库和词表暂无到期安排</span>) */
+        : !priority ? (!readingError && !vocabularyError && !followups.error && !unavailable && <span className="muted">
+          {upcoming ? `下次单题复测 ${dateText(upcoming.dueAt)} · ${upcoming.record.title}` : "当前题库和词表暂无到期安排"}</span>)
         : <>
           {!dismissed && <>
             <Link className="button primary" to={priority.to}>先复习{priority.label}</Link>
@@ -222,6 +263,12 @@ export function Overview() {
           </details>}
         </>}
       <Link to="/settings/logs">考试目标设置</Link>
+      {!loading && !recordsError && (!priority || dismissed) && <div className="overview-practice">
+        <div><strong>{suggested.started ? "最近练得较少" : "先完成一次独立练习"} · {suggested.name}</strong>
+          {suggested.target !== null && <span> · 目标 {suggested.target.toFixed(1)}</span>}
+          <p>{suggested.step}</p></div>
+        <Link className="button primary" to={suggested.path}>练{suggested.name} · 约 {suggested.minutes} 分钟</Link>
+      </div>}
     </section>}
     {recordsError && <p className="notice danger" role="alert">{errorText(recordsError)}</p>}
     {/* 2026-11-27：两排指标都在学习活动前面，标题和数值保持同一行。 */}

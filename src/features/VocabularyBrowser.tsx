@@ -216,7 +216,9 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
         {selected.title && !selected.readingSources?.length && <div><dt>{selected.listening ? "来源题目" : "来源"}</dt><dd>{selected.title}</dd></div>}
         {/* 2026-12-01：听力真题生词显示专项训练原有的来源、状态和练习信息。 */}
         {selected.listening && <>
-          <div><dt>生词类型</dt><dd>{selected.listening.source === "spelling" ? "拼写错误" : "高亮生词"}</dd></div>
+          {/* 2026-12-21：相近拼写是复习线索，不能据此确定真实错因。 */}
+          {/* <div><dt>生词类型</dt><dd>{selected.listening.source === "spelling" ? "拼写错误" : "高亮生词"}</dd></div> */}
+          <div><dt>生词类型</dt><dd>{selected.listening.source === "spelling" ? "待核对拼写" : "高亮生词"}</dd></div>
           {selected.listening.wrongAnswer && <div><dt>你曾写</dt><dd lang="en">{selected.listening.wrongAnswer}</dd></div>}
           {selected.listening.context && <div><dt>语境 / 出处</dt><dd>{selected.listening.context}</dd></div>}
           {selected.listening.note && <div><dt>标注备注</dt><dd>{selected.listening.note}</dd></div>}
@@ -225,7 +227,12 @@ export function VocabularyBrowser({ entries, editable, saving, onUpdate, onRemov
           <div><dt>已核实出处</dt><dd>{selected.listening.verifiedOccurrences ?? 0} 处</dd></div>
           {selected.listening.legacyTimes !== undefined && <div><dt>历史累计（未核实）</dt><dd>{selected.listening.legacyTimes} 次</dd></div>}
           <div><dt>收录状态</dt><dd>{selected.listening.status === "new" ? "新增" : "已收录"}</dd></div>
-          <div><dt>练习情况</dt><dd>{selected.listening.mastered ? "已掌握" : "待练习"} · 已练 {selected.listening.reviews} 次</dd></div>
+          {/* 2026-12-21：复习次数、旧掌握标记与下一次复习日期分开。 */}
+          {/* <div><dt>练习情况</dt><dd>{selected.listening.mastered ? "已掌握" : "待练习"} · 已练 {selected.listening.reviews} 次</dd></div> */}
+          <div><dt>练习情况</dt><dd>{selected.listening.mastered ? "旧记录已掌握" : selected.listening.reviews ? "已练习" : "待练习"}
+            {" · "}{selected.listening.countIsMinimum && "至少 "}{selected.listening.reviews} 次
+            {selected.listening.nextReview && (Date.parse(selected.listening.nextReview) <= Date.now()
+              ? " · 现在复习" : ` · 下次 ${new Date(selected.listening.nextReview).toLocaleDateString()}`)}</dd></div>
           <div><dt>首次收录</dt><dd>{timeText(selected.listening.firstSeen)}</dd></div>
           <div><dt>最近出现</dt><dd>{timeText(selected.listening.lastSeen)}</dd></div>
         </>}

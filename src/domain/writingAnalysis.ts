@@ -9,6 +9,8 @@ import { writingChartFiles } from "./writingVisual";
 // export const WRITING_COACH_PROMPT = "writing-coach.md";
 // 2026-12-16：大作文评分与批改请求合并为同一份模板。
 export const WRITING_COACH_PROMPT = "writing-task2.md";
+// 2026-12-21：只有分项和作文引文均可核对时才显示单篇成绩。
+import { checkEssayScoreRange, reconcileEssay } from "./writingAssessment";
 
 // 2026-12-20：发布前核对 Task 2 的七节正文和拼写附录。缺省终止字段仍须通过内容检查。
 export function checkTask2Reply(content: string, finishReason?: string | null) {
@@ -30,10 +32,16 @@ export function checkTask2Reply(content: string, finishReason?: string | null) {
     !/[\u3400-\u9fff]/u.test(body.slice(match.index! + match[0].length, sections[i + 1]?.index)))) {
     throw new Error("批改正文不完整，需要包含第 0 至 6 节及各节中文反馈。");
   }
+  // 2026-12-21：检查评分节的异常分数，不把后续练习目标当作评分。
+  checkEssayScoreRange(body.slice(sections[1].index, sections[2].index));
   const raw = appendix?.trim() ?? "";
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(raw);
   try {
-    if (extra !== undefined || !Array.isArray(JSON.parse(fenced?.[1] ?? raw))) throw new Error();
+    // 2026-12-21：结构化证据必须有原词、更正和上下文。
+    // if (extra !== undefined || !Array.isArray(JSON.parse(fenced?.[1] ?? raw))) throw new Error();
+    const entries: unknown = JSON.parse(fenced?.[1] ?? raw);
+    if (extra !== undefined || !Array.isArray(entries) || entries.some((item) =>
+      !item || ["wrong", "correct", "context"].some((key) => typeof item[key] !== "string" || !item[key].trim()))) throw new Error();
   } catch {
     throw new Error("拼写附录缺失或未完整返回，请重新批改。");
   }
@@ -85,7 +93,9 @@ export function writingSourceReference(question: WritingQuestion) {
 }
 
 // 2026-12-01：批改输入只含出处、题面、作文和本次作答信息，Skill 文档负责评分与输出格式。
-export function writingAnalysisRequest(question: WritingQuestion, submission: WritingSubmission, wordCount: number) {
+// 2026-12-21：考试目标只调整教学建议，不修改四项评分规则。
+// export function writingAnalysisRequest(question: WritingQuestion, submission: WritingSubmission, wordCount: number) {
+export function writingAnalysisRequest(question: WritingQuestion, submission: WritingSubmission, wordCount: number, target = 7) {
   // 2026-12-10：避免从通用文本入口意外发送旧版 Task 1 批改。
   if (question.task !== "2") throw new Error("Task 1 批改需要提供题图证据状态，请使用 Task 1 V2 入口。");
   const prompt = question.prompt.text || plainText(question.prompt.html);
@@ -101,6 +111,8 @@ export function writingAnalysisRequest(question: WritingQuestion, submission: Wr
       // task: question.task === "1" ? "Task 1" : "Task 2",
       // 2026-12-10：旧文本入口仅适用 Task 2。
       task: "Task 2",
+      // 2026-12-21：与 Task 1 共用考试设置。
+      target_band: String(target),
       category: question.category || "未分类",
       source,
       prompt,
@@ -117,7 +129,9 @@ export function writingAnalysisRequest(question: WritingQuestion, submission: Wr
 
 // 2026-12-10：本轮绑定具体题库、题目和提交；历史记录使用同一入口。
 export function writingTask1Request(question: WritingQuestion, submission: WritingSubmission, wordCount: number,
-  bankId: string, files: string[], sources: string[]) {
+  // 2026-12-21：目标未设置时保留原教学默认值。
+  // bankId: string, files: string[], sources: string[]) {
+  bankId: string, files: string[], sources: string[], target = 7) {
   if (question.task !== "1" || submission.task !== "1" || submission.questionId !== question.id ||
       (submission.bankId && submission.bankId !== bankId) || (submission.file && submission.file !== question.file)) {
     throw new Error("当前题源与这份历史作文不匹配，无法发起批改。");
@@ -131,7 +145,9 @@ export function writingTask1Request(question: WritingQuestion, submission: Writi
     structuredVisual: question.visual,
     variables: {
       task: "Task 1", category: question.category || "未分类", source: reference || "题目未标注出处",
-      word_count: String(wordCount), duration: writingDuration(submission.elapsedMs), target_band: "7",
+      // 2026-12-21：使用用户设置的写作目标。
+      // word_count: String(wordCount), duration: writingDuration(submission.elapsedMs), target_band: "7",
+      word_count: String(wordCount), duration: writingDuration(submission.elapsedMs), target_band: String(target),
       prompt, question: prompt, essay: submission.answer, answer: submission.answer,
     },
   };
@@ -146,6 +162,8 @@ export function writingAnalysisDocument(submission: WritingSubmission, content: 
     // 2026-12-03：展示仍使用原报告，词表只读取附加证据。
     title: submission.title, createdAt: new Date().toISOString(), model, ...splitWritingSpelling(content, submission.answer),
   };
+  // 2026-12-21：保留独立提取的拼写证据，替换评分节中不可靠的模型自算总分。
+  if (submission.task === "2") Object.assign(report, reconcileEssay(report.content, submission.answer));
   if (prior) {
     const previous = writingSpellingErrors(prior, submission);
     const current = writingSpellingErrors(report, submission);

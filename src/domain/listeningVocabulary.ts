@@ -2,11 +2,17 @@
 import { answerText } from "./scoring";
 import type { PassageHighlight, PracticeRecord } from "./types";
 import type { VocabularyWord } from "./vocabulary";
+// 2026-12-21：复用实际词表进度和按题号返回的教师报告。
+import type { WordProgress } from "./types";
+import type { ListeningReportFields } from "./aiTeacher/contracts";
 
 export const listeningVocabularyStorageKey = "ietls4pass-training-spelling-v1";
 const stopWords = new Set(["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "is", "are", "was", "were", "it", "this", "that", "these", "those", "i", "you", "he", "she", "we", "they", "my", "your", "his", "her", "our", "their", "be", "as", "by", "from"]);
 
 export interface ListeningVocabularyWord {
+  // 2026-12-21：历史连续成功数只能说明最少复习了多少次。
+  countIsMinimum?: boolean;
+  nextReview?: string;
   key: string;
   word: string;
   normalized: string;
@@ -34,6 +40,9 @@ export interface ListeningVocabularyStore { words: ListeningVocabularyWord[]; re
 
 // 2026-12-01：词条详情沿用专项训练中展示的来源、次数、状态和练习信息。
 export interface ListeningVocabularyMeta {
+  // 2026-12-21：在浏览器与助手中显示同一份日程。
+  countIsMinimum?: boolean;
+  nextReview?: string;
   source: "spelling" | "highlight";
   sourceTitle: string;
   context?: string;
@@ -68,7 +77,9 @@ export interface ListeningVocabularyCandidate {
 
 export interface ListeningVocabularyEntry {
   record: PracticeRecord;
-  report: { weaknesses: readonly { code: string }[] };
+  // 2026-12-21：旧报告没有题号时禁止按整节归因。
+  // report: { weaknesses: readonly { code: string }[] };
+  report: ListeningReportFields["vocabulary"];
 }
 
 interface DictionaryEntry { t?: string; d?: string; p?: string; x?: string }
@@ -110,7 +121,10 @@ function likelySpellingError(wrong: string, correct: string) {
   const answer = normalizeWord(correct);
   if (!user || !answer || user === answer) return false;
   if (user[0] !== answer[0]) return false;
-  return editDistance(user, answer) <= (answer.length >= 6 ? 3 : 2);
+  // 2026-12-21：短词保护和长度预筛，防止非词、整句与差别很大的词被标作拼写。
+  // return editDistance(user, answer) <= (answer.length >= 6 ? 3 : 2);
+  const max = answer.length >= 7 ? 2 : 1;
+  return answer.length >= 3 && Math.abs(user.length - answer.length) <= max && editDistance(user, answer) <= max;
 }
 
 // export function readListeningVocabulary(): ListeningVocabularyStore {
@@ -161,7 +175,11 @@ export function claimListeningState(states: ListeningLearningState[], legacy: Li
     legacyTimes: legacy.legacyTimes ?? (legacy.times !== legacy.occurrenceIds?.length ? legacy.times : undefined) }];
 }
 
-export function rebuildListeningWords(candidates: ListeningVocabularyCandidate[], states: ListeningLearningState[], now: string) {
+// 2026-12-21：实际复习记录来自 vocabulary，历史认领状态只作补充，复习成功不自动宣告掌握。
+// export function rebuildListeningWords(candidates: ListeningVocabularyCandidate[], states: ListeningLearningState[], now: string) {
+export function rebuildListeningWords(candidates: ListeningVocabularyCandidate[], states: ListeningLearningState[], now: string,
+  progress: readonly { id: string; value: WordProgress }[] = []) {
+  const byId = new Map(progress.map(({ id, value }) => [id, value]));
   const byWord = new Map(states.map((item) => [item.key, item]));
   const words = mergeListeningWords([], candidates, now).words;
   for (const word of words) {
@@ -172,6 +190,16 @@ export function rebuildListeningWords(candidates: ListeningVocabularyCandidate[]
     word.status = "seen";
     word.legacyTimes = saved.legacyTimes;
     word.times = Math.max(word.times, saved.legacyTimes ?? 0);
+  }
+  // 2026-12-21：采用词表编辑前的原始 ID，禁止与其他词表的同名词共用记录。
+  for (const word of words) {
+    const item = byId.get(`listening:${word.word}`);
+    if (!item?.lastReviewed) continue;
+    word.status = "seen";
+    word.reviews += item.reviewCount ?? Math.max(1, item.repetitions || 0);
+    word.countIsMinimum = item.countIsMinimum || item.reviewCount == null;
+    word.nextReview = item.nextReview;
+    if (item.repetitions === 0) word.mastered = false;
   }
   return words;
 }
@@ -201,20 +229,37 @@ export function collectListeningCandidates(entries: ListeningVocabularyEntry[],
     found.set(key, { ...preferred, firstSeen: dates[0], lastSeen: dates.at(-1),
       occurrenceIds: [...new Set([...(previous?.occurrenceIds ?? []), occurrenceId])] });
   };
-  for (const entry of entries) {
-    const { record, report } = entry;
+  // 2026-12-21：没有 AI 报告也可从本机逐题判分提取近似拼写。只使用同次作答的同一题证据。
+  // for (const entry of entries) {
+  //   const { record, report } = entry;
+  const reports = new Map(entries.map(({ record, report }) => [record.id, report]));
+  for (const record of records) {
+    if (record.kind && record.kind !== "listening") continue;
+    const report = reports.get(record.id);
     // 拼写错误：只取与正确拼写接近的作答，避免把听错关键词误收成生词。
-    const spellingWeakness = report.weaknesses.some((item) => item.code === "L_SPELLING_FORM" || item.code === "L_NAME_ADDRESS");
+    // const spellingWeakness = report.weaknesses.some((item) => item.code === "L_SPELLING_FORM" || item.code === "L_NAME_ADDRESS");
     for (const detail of record.details ?? []) {
       if (detail.points >= detail.possible) continue;
       const wrong = answerText(detail.userAnswer);
-      if (!wrong || wrong === "—") continue;
-      for (const answer of answerText(detail.correctAnswer).split("、")) {
-        if (!isWord(answer)) continue;
-        if (!likelySpellingError(wrong, answer) && !spellingWeakness) continue;
+      // 2026-12-21：仅可靠的拼写证据可补充本机判断。多个可接受答案中只选择唯一最接近者。
+      // if (!wrong || wrong === "—") continue;
+      // for (const answer of answerText(detail.correctAnswer).split("、")) {
+      //   if (!isWord(answer)) continue;
+      //   if (!likelySpellingError(wrong, answer) && !spellingWeakness) continue;
+      if (!isWord(wrong) || (!detail.questionId && !report) || Array.isArray(detail.userAnswer)) continue;
+      const supported = report?.weaknesses.some((item) => item.code === "L_SPELLING_FORM" && item.questionId
+        && item.questionId === detail.questionId && (item.reliability === "supported" || item.reliability === "observed"));
+      const options = [...new Set(answerText(detail.correctAnswer).split("、").filter(isWord))];
+      const matches = options.filter((answer) => likelySpellingError(wrong, answer) || (supported && options.length === 1))
+        .map((answer) => ({ answer, distance: editDistance(normalizeWord(wrong), normalizeWord(answer)) }))
+        .sort((a, b) => a.distance - b.distance);
+      if (matches.length && matches[0].distance !== matches[1]?.distance && matches[0].distance > 0) {
+        const { answer } = matches[0];
         // add({ word: answer, source: "spelling", sourceTitle: record.title,
         add({ word: answer, source: "spelling", sourceTitle: record.title, firstSeen: record.submittedAt,
-          context: `第 ${detail.label} 题 · 你写过 ${wrong}`, wrongAnswer: wrong }, `spelling:${record.id}:${detail.label}`);
+          // 2026-12-21：使用真实题号去重，显示题号仅作说明。
+          // context: `第 ${detail.label} 题 · 你写过 ${wrong}`, wrongAnswer: wrong }, `spelling:${record.id}:${detail.label}`);
+          context: `第 ${detail.label} 题 · 你写过 ${wrong}`, wrongAnswer: wrong }, `spelling:${record.id}:${detail.questionId ?? detail.label}`);
       }
     }
     // 高亮生词：题目和原文中带“生词/不熟悉/拼写”原因或备注的标注。
@@ -331,6 +376,8 @@ export function listeningVocabularyWords(store: ListeningVocabularyStore): Vocab
       verifiedOccurrences: word.occurrenceIds?.length,
       legacyTimes: word.legacyTimes ?? (word.occurrenceIds?.length !== word.times ? word.times : undefined),
       status: word.status, mastered: word.mastered, reviews: word.reviews,
+      // 2026-12-21：使用实际复习时间与计数。
+      countIsMinimum: word.countIsMinimum, nextReview: word.nextReview,
     },
   }));
 }

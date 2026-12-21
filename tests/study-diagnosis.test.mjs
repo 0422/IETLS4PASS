@@ -6,6 +6,8 @@ import { readFile } from "node:fs/promises";
 import { currentListeningReport } from "../src/domain/aiTeacher/contracts.ts";
 // 2026-12-20：按实际题库和新旧题号验证批量定位前的筛选。
 import { latestListeningAttempts } from "../src/domain/studyDiagnosis.ts";
+// 2026-12-21：未分析题也能用于本机判断，汇总成本与实际分批逻辑一致。
+import { latestListeningRecords, objectiveBreakdown, summaryRequests } from "../src/domain/studyDiagnosis.ts";
 import { readingFeedback, speakingReportStatus, speakingSamples } from "../src/domain/studyDiagnosis.ts";
 // 2026-12-20：阅读诊断用真实版本算法校验合成题面，不读用户的题库目录。
 import { readingSourceHash } from "../src/domain/readingVersion.ts";
@@ -14,6 +16,24 @@ import { accuracy, diagnosisViews, listeningSource, newestBy, readingSources, re
 
 const old = "2026-12-01T00:00:00Z";
 const recent = "2026-12-02T00:00:00Z";
+test("最近一次未分析的听力保留在本机诊断，排除缺失或不一致的逐题分值", () => {
+  const records = [
+    { id: "one", kind: "listening", bankId: "b", examId: "old", submittedAt: old },
+    { id: "two", kind: "listening", bankId: "b", examId: "sec", submittedAt: recent, points: 2, possible: 3,
+      details: [{ type: "fill-blank", points: 0, possible: 1 }, { type: "multiple-choice", points: 2, possible: 2 }] },
+    { id: "bad", kind: "listening", bankId: "b", examId: "other", submittedAt: recent, points: 8, possible: 8,
+      details: [{ type: "fill-blank", points: 8, possible: 1 }] },
+  ];
+  const aliases = [{ bankId: "b", examId: "sec", legacyExamId: "old" }];
+  const all = latestListeningRecords(records, aliases);
+  assert.deepEqual(all.map((item) => item.id), ["two", "bad"]);
+  assert.deepEqual(latestListeningAttempts(records, aliases, { one: { hasReport: true } }), []);
+  assert.deepEqual(objectiveBreakdown(all), { scored: 1, points: 2, possible: 3, groups: [
+    { type: "fill-blank", points: 0, possible: 1, mistakes: 1 },
+    { type: "multiple-choice", points: 2, possible: 2, mistakes: 0 },
+  ] });
+  assert.deepEqual([0, 1, 100, 101, 10001].map(summaryRequests), [0, 1, 1, 3, 104]);
+});
 const base = { kind: "reading", id: "a", bankId: "bank", examId: "exam", title: "合成篇目", submittedAt: old,
   points: 3, possible: 4 };
 const latest = { ...base, id: "b", submittedAt: recent };
@@ -57,6 +77,8 @@ test("阅读仅提取匹配作答的限长反馈和本机正确率，隔离题�
   assert.ok(result.aiFeedback.startsWith("analysis") && result.aiFeedback.length <= 1600);
   assert.equal(readingFeedback(record, { ...analysis, recordId: "b" }), undefined);
   assert.equal(readingFeedback(record, { ...analysis, readingSourceHash: "other" }), undefined);
+  // 2026-12-21：题面版本只有一侧缺失时，助手也禁止展示过期正文。
+  assert.equal(readingFeedback(record, { ...analysis, readingSourceHash: undefined }), undefined);
   assert.equal(readingFeedback(base, { ...report, recordId: base.id }).aiFeedback, report.content);
 });
 
@@ -145,6 +167,19 @@ test("小作文缺少可靠图表时，现行学情汇总保留评分限制和�
 });
 
 // 2026-12-20：验证当前批次不混入其他科目、原始作文或历史版本。
+// 2026-12-21：不能通过警告语把无效小作文评分和总分继续暴露给助手与诊断。
+test("失效分项和总分从实际请求排除，保留可用分项", () => {
+  const submission = { ...base, task:"1", questionId:"chart" };
+  const analysis = { ...report, task:"1", questionId:"chart", submissionId:submission.id,
+    task1V2:{scores:{TA:6},overall:7,invalidQuotes:1,invalidDimensions:["TA"]},
+    content:"### 1. 评分\n| TA | 6 | 未核实 |\n| LR | 7 | 有效 |\nAI 练习估分：7.0\n### 2. 反馈\n继续练习" };
+  const [item] = writingSources("1", [submission], [analysis], s=>s.questionId);
+  assert.doesNotMatch(item.content, /未核实|7\.0/);
+  assert.match(item.content, /有效/);
+  assert.match(item.content, /继续练习/);
+  assert.match(analysis.content, /7\.0/);
+});
+
 test("小作文缺总分不推算，大作文汇总只送匹配的最新反馈", () => {
   const one = { ...base, task: "1", questionId: "q", answer: "private" };
   const two = { ...one, task: "2", id: "b" };

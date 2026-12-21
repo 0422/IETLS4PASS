@@ -2,6 +2,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { planForCompletion, readingPlansFor } from "../src/domain/readingReview.ts";
+// 2026-12-21：独立复测结算与看过解析的自评分离。
+import { planForFeedback } from "../src/domain/readingReview.ts";
+
+test("满分标记、真实错题安排复测，提前或没有答卷不能通过自评延期", () => {
+  const row = {id:"read",kind:"reading",source:"desktop",bankId:"b",examId:"e",points:10,possible:10,
+    submittedAt:"2026-12-20T08:00:00Z"};
+  assert.equal(planForCompletion(row),undefined);
+  assert.equal(planForCompletion({...row,annotations:{markedQuestions:["q1"]}}).value.interval,1);
+  const plan = planForCompletion({...row,points:9}).value;
+  const evidence = {recordId:"read",questionIds:["q1"],points:1,possible:1};
+  const at = new Date(plan.nextReview);
+  assert.throws(()=>planForFeedback(plan,"easy",evidence,new Date(+at-1)),/尚未到期/);
+  for (const invalid of ["uuid",undefined,{...evidence,recordId:"other"},{...evidence,points:3},{...evidence,questionIds:[]}]) {
+    assert.throws(()=>planForFeedback(plan,"easy",invalid,at),/复测/);
+  }
+  const failed = planForFeedback(plan,"easy",{...evidence,points:0},at);
+  assert.equal(failed.value.interval,1);
+  assert.equal(failed.value.lastQuality,"hard");
+  const passed = planForFeedback(plan,"easy",evidence,at);
+  assert.equal(passed.value.interval,6);
+  assert.equal(passed.value.lastReviewAttemptId,failed.value.lastReviewAttemptId);
+  assert.throws(()=>planForFeedback(passed.value,"easy",evidence,at),/尚未到期/);
+  assert.equal(planForCompletion({...row,id:"retry",submittedAt:at.toISOString()},passed.value).value.nextReview,passed.value.nextReview);
+  // 2026-12-21：重做只继承间隔，不得把之前答卷的复测明细挂到新成绩下。
+  const retry = planForCompletion({...row,id:"retry",submittedAt:at.toISOString()},passed.value).value;
+  assert.equal(retry.recordId, "retry");
+  assert.equal(retry.reviewCount, passed.value.reviewCount);
+  assert.equal(retry.lastRetest, undefined);
+  assert.equal(passed.value.lastRetest.recordId, "read");
+});
 import { readingVocabularyWords, scheduledWords, vocabularyEntries } from "../src/domain/vocabulary.ts";
 
 test("阅读复习按库和原作答定位，同题再次作答不借用其他题的计划", () => {

@@ -3,7 +3,9 @@ import { desktop } from "./desktop";
 // 2026-12-20：先选每题最近一次提交，再取该次有效的听力模型版。
 // import { currentListeningReport } from "../domain/aiTeacher/contracts";
 // 2026-12-20：排除同题旧作答后仅查询汇总所需字段，维持来源顺序。
-import { latestListeningAttempts } from "../domain/studyDiagnosis";
+// 2026-12-21：从同一批本机记录产生全量练习统计和已分析子集，避免重复读取。
+// import { latestListeningAttempts } from "../domain/studyDiagnosis";
+import { latestListeningRecords, summaryRequests } from "../domain/studyDiagnosis";
 import { indexWritingQuestions, readWritingCatalog } from "./writingBank";
 import { listeningRows } from "../domain/listening";
 import type { ListeningDocument } from "../domain/listening";
@@ -94,7 +96,15 @@ export async function loadDiagnosisSources(view: Exclude<DiagnosisView, "reading
     return writingSources(task, items, reports.map((doc) => doc.value), index.recordKey);
   }
 
-  const [records, states, documents] = await Promise.all([desktop.records(), desktop.teacher.states(),
+  // 2026-12-21：旧调用仍返回可汇总报告。模型服务不可用时本机作答也可单独查看。
+  const result = await loadListeningDiagnosis();
+  if (result.problem) throw result.problem;
+  return result.sources;
+}
+
+export async function loadListeningDiagnosis() {
+  // const [records, states, documents] = await Promise.all([desktop.records(), desktop.teacher.states(),
+  const [records, documents] = await Promise.all([desktop.records(),
     desktop.documents<ListeningDocument>("listening")]);
   // const aliases = new Map<string, string>();
   // for (const row of listeningRows(documents)) {
@@ -114,12 +124,38 @@ export async function loadDiagnosisSources(view: Exclude<DiagnosisView, "reading
   // sources.push(...batch.flat());
   // }
   // return sources;
-  const latest = latestListeningAttempts(records, listeningRows(documents), states);
-  const reports = await desktop.teacher.listeningReports(latest.map((r) => r.id), "diagnosis");
-  return latest.flatMap((record) => {
-    const report = reports.get(record.id)?.report;
-    return report ? listeningSource(record, report) : [];
+  // 2026-12-21：保留未分析、已过期和本机判分条目；汇总只发送当前有效的模型分析。
+  // const latest = latestListeningAttempts(records, listeningRows(documents), states);
+  // const reports = await desktop.teacher.listeningReports(latest.map((r) => r.id), "diagnosis");
+  // return latest.flatMap((record) => {
+  //   const report = reports.get(record.id)?.report;
+  //   return report ? listeningSource(record, report) : [];
+  const rows = listeningRows(documents);
+  const latest = latestListeningRecords(records, rows);
+  const sources: DiagnosisSource[] = [];
+  const status = new Map<string, string>();
+  let problem: Error | undefined;
+  try {
+    const states = await desktop.teacher.states();
+    const ids = latest.filter((item) => states[item.id]?.hasReport).map((item) => item.id);
+    const reports = await desktop.teacher.listeningReports(ids, "diagnosis");
+    for (const record of latest) {
+      const entry = reports.get(record.id);
+      const current = !entry?.stale && entry?.report ? listeningSource(record, entry.report) : [];
+      sources.push(...current);
+      status.set(record.id, current.length ? "已分析" : entry?.stale ? "报告过期" : "待分析");
+    }
+  } catch (reason) {
+    problem = reason instanceof Error ? reason : new Error(String(reason));
+    sources.length = 0;
+  }
+  const listening = latest.map((record) => {
+    const matches = rows.filter((row) => row.bankId === record.bankId &&
+      (row.examId === record.examId || !!row.legacyExamId && row.legacyExamId === record.examId));
+    return { record, rowId: matches.length === 1 ? matches[0].id : undefined,
+      status: problem ? "报告不可用" : status.get(record.id) ?? "待分析" };
   });
+  return { sources, listening, problem };
 }
 
 // 2026-12-16：超长资料先分组归纳，同一个汇总模板完成最终诊断，任一批次失败都不覆盖上次报告。
@@ -144,11 +180,13 @@ export async function summaryTarget({ id, baseUrl, model }: Pick<SummaryTarget, 
 
 export async function generateStudySummary(view: DiagnosisView, sources: DiagnosisSource[], generation: string,
   expectedCreatedAt: string | undefined, target: SummaryTarget, update: (progress: SummaryProgress) => void): Promise<StudySummary> {
-  let total = 1;
-  for (let size = sources.length; size > 100; ) {
-    size = Math.ceil(size / 100);
-    total += size;
-  }
+  // 2026-12-21：发送前说明请求数量，执行时也使用相同的分组算法。
+  // let total = 1;
+  // for (let size = sources.length; size > 100; ) {
+  //   size = Math.ceil(size / 100);
+  //   total += size;
+  // }
+  const total = summaryRequests(sources.length);
   const completed: string[] = [];
   const controller = new AbortController();
   const notify = () => update({ target, total, completed: [...completed], controller });

@@ -493,6 +493,11 @@ svg { flex: none; }
 /* 2026-11-23：作文提交及状态在左侧，实时词数保持在作答区右下角。 */
 .writing-answer-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
 .writing-answer-footer .writing-word-count { margin-block-start: 0; margin-inline-start: auto; align-self: center; }
+/* 2026-12-21：改稿对照按需展开，限制高度并保留作答区。 */
+.writing-revision-goal { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-block: 6px; }
+.writing-revision-goal input { flex: 1 1 15rem; min-width: 0; }
+.writing-editor .writing-revision { flex: none; max-height: 28vh; overflow: auto; margin: 5px 0; }
+.writing-revision summary { position: sticky; top: 0; background: var(--surface); }
 .writing-examples article + article { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
 .writing-plain-text { white-space: pre-wrap; }
 /* 2026-12-01：按题查看已提交作文，沿用题库卡片的边框和底色。 */
@@ -730,6 +735,12 @@ tbody tr:hover { background: var(--surface-hover); }
 .overview-review > a:last-child { margin-inline-start: auto; }
 .overview-review summary { cursor: pointer; }
 .overview-review details a { margin-block-start: 6px; }
+/* 2026-12-21：将一个明确行动及检验方法放在首页，不挤压到期任务。 */
+.overview-review { flex-wrap: wrap; overflow-wrap: anywhere; }
+.overview-review > .button { white-space: normal; max-width: 100%; text-align: start; }
+.overview-practice { flex: 1 1 100%; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 12px; }
+.overview-practice div { flex: 1 1 18rem; }
+.overview-practice p { margin: 4px 0; color: var(--muted); font-size: .9rem; }
 /* 2026-11-29：学习成就标题、分类切换和解锁计数同排，分类按钮居中。 */
 .study-achievements > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; list-style: none; font-size: 1.06rem; font-weight: 680; }
 .study-achievements > summary::-webkit-details-marker { display: none; }
@@ -885,6 +896,21 @@ tbody tr:hover { background: var(--surface-hover); }
 .question-navigation button { padding: 2px 6px; min-width: 27px; border-radius: 5px; border: 1px solid var(--border); background: var(--surface); font-size: .79rem; }
 .question-navigation .answered { background: var(--accent-light); font-weight: 650; }
 .reading-paper { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 13px; }
+/* 2026-12-21：复测继续使用原阅读栏和听力题面，工具栏在小窗口换行。 */
+.objective-retest { display: grid; min-width: 0; gap: 12px; padding-block: 8px 18px; }
+.objective-retest .retest-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.objective-retest .retest-head span { flex: 1 1 14rem; color: var(--muted); }
+.objective-retest .table-actions { flex-wrap: wrap; }
+.objective-retest .paper-column { max-height: 60vh; overflow: auto; }
+.objective-retest .question-navigation { flex: 1; flex-wrap: wrap; }
+/* 2026-12-21：复盘工具在听力分栏及窄窗口换行，不挤占原始题面。 */
+.practice-feedback { padding: 12px 14px; margin: 12px 0; background: var(--accent-light); border-radius: 10px; min-width: 0; }
+.practice-feedback p { margin: 6px 0; font-size: .88rem; line-height: 1.55; overflow-wrap: anywhere; }
+.feedback-actions { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; font-size: .9rem; }
+.feedback-actions select { width: auto; max-width: 100%; min-width: 0; }
+.listening-section.exercise-page > .objective-retest { min-height: 0; overflow-y: auto; align-content: start; }
+.objective-retest .retest-head, .objective-retest > .table-actions { position: relative; }
+.objective-retest > .table-actions { position: sticky; top: 0; background: var(--surface); padding-block: 6px; z-index: 2; }
 .paper-column { height: clamp(390px, 62dvh, 760px); overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: clamp(13px, 2vw, 22px); font-family: Georgia, "Times New Roman", "Microsoft YaHei UI", serif; line-height: 1.57; font-size: 1.02rem; overflow-wrap: anywhere; }
 .paper-column h2, .paper-column h3, .paper-column h4, .paper-column h5 { margin: 12px 0 7px; font-weight: 700; line-height: 1.4; }
 .paper-column h2 { font-size: 1.22rem; }
@@ -902,6 +928,10 @@ tbody tr:hover { background: var(--surface-hover); }
 .paper-column .match-dropzone, .paper-column .paragraph-dropzone { margin-block: 4px; }
 .paper-column .drop-target-summary { display: inline-block; margin-inline: 2px; }
 .paper-column .question-group { border-bottom: 1px solid var(--border); padding-block: 0 11px; margin-bottom: 12px; }
+/* 2026-12-21：限选数量贴在题组内，窄栏可换行。 */
+.paper-column .choice-progress:not([hidden]) {
+  display: block; margin-block: 4px; font-size: .85rem; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere;
+}
 .paper-column .question-item, .paper-column .match-question-item { margin-block: 7px; }
 .paper-column [data-pick-token] { border: 1px solid var(--border); background: var(--surface-muted); display: block; padding: 4px 8px; margin-block: 4px; border-radius: 5px; cursor: grab; }
 .paper-column .is-located { background: var(--target); outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -1731,7 +1761,14 @@ tbody tr:hover { background: var(--surface-hover); }
 .speaking-main:has(> .speaking-answer) .speaking-transcript { flex: 1 1 0; min-height: min(105px, 20%); max-height: none; }
 .speaking-answer { flex: none; grid-template-columns: minmax(0, 1fr); position: sticky; bottom: 0; background: var(--surface); }
 .speaking-answer textarea { max-height: 20dvh; }
-.speaking-answer .table-actions { flex-wrap: nowrap; }
+/* 2026-12-21：点按长回答和试听转写在窄窗口也应可见。 */
+/* .speaking-answer .table-actions { flex-wrap: nowrap; } */
+.speaking-answer .table-actions { flex-wrap: wrap; }
+.practice-compare { overflow-wrap: anywhere; margin-block: 10px; line-height: 1.55; }
+.practice-compare summary { color: var(--link); cursor: pointer; font-weight: 600; }
+.practice-compare section { border-inline-start: 2px solid var(--border); padding-inline-start: 10px; margin-block: 8px; }
+.practice-compare .text-button { white-space: normal; text-align: start; }
+.practice-compare p { margin-block: 5px; white-space: pre-wrap; }
 .speaking-answer .speaking-microphone { min-width: 0; white-space: nowrap; }
 /* @media (max-width: 770px) {
   .speaking-transcript { flex: auto; max-height: 55vh; }
