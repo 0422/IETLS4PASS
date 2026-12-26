@@ -1,27 +1,52 @@
-# 桌面验收与回归基线
+# 测试与桌面验收
 
-<!-- 2026-12-21：将媒体时钟、听感和桌面数据隔离分别验收。 -->
-泛听双语原文、时间边界、桌面操作和性能测量见[泛听专项验收](extensive-listening-acceptance.md)。
+按改动选择测试层次。规则测试适合核对计分和数据转换，浏览器可检查控件交互，文件权限、持久化与原生窗口需要在桌面上验证。请使用合成资料和独立工作区。
 
-## S0 兼容基线（2026-12-19）
+## 常用命令
 
-Node 24 下先复核了原有 49 项（46 项 MJS、3 项 TS）。本次增加跨库旧题号和小作文缺图反馈两项，合计 51 项。Rust 使用内存库、临时工作区和模拟 IPC，另测旧报告往返。用现有的 `pnpm test:domain`、`pnpm test:desktop` 和 `pnpm build` 分别复核。不要为测试绑定个人资料。
+按[开发环境](build-env.md)安装依赖，在仓库根目录执行。命令定义见 [package.json](../../package.json)。
 
-| 范围 | 核对依据 |
+| 目的 | 命令 | 判断依据 |
+|---|---|---|
+| TypeScript 检查 | `pnpm typecheck` | 类型检查退出码为 0 |
+| 前端规则与协议 | `pnpm test:domain` | Node.js 24 运行 `node --test`，查看失败、跳过和取消项 |
+| 单独检查听读判分 | `node --test tests/objective-scoring.test.mjs tests/practice-followup.test.mjs` | 看题型匹配、错题复测、历史分数和跟进记录 |
+| 桌面后端 | `pnpm test:desktop` | Cargo 编译并运行启用 `ai-teacher` 的 Rust 测试，核对数据库、目录与命令边界 |
+| 前端分发 | `pnpm build` | 类型检查、Vite 构建和 `verify:dist` 均通过，详见[发布检查](release.md) |
+
+单独运行 `pnpm dev` 后，打开[练习边界测试页](http://127.0.0.1:1422/tests/browser/practice-boundary.html)。页面应显示汇总且失败数为 0。泛听的普通和长文测试见[专项验收](extensive-listening-acceptance.md)。切换到桌面开发前先停止占用 1422 端口的进程。
+
+## 隔离桌面工作区
+
+普通 `pnpm tauri dev` 使用默认应用标识。换一个源码目录只改变开发版的默认资源根，仍可能打开已有学习数据库。
+
+1. 使用不含个人 `library/`、`user_data/`、`third_party/` 和本机配置的源码副本。核对 [layout-acceptance.json](../../tests/desktop/layout-acceptance.json) 中的标识为 `dev.ietls4pass.desktop.layoutcheck`。重复使用同一标识会沿用之前的验收库。
+2. 在该副本的根目录安装依赖，另开 PowerShell，指定单独的构建缓存和 WebView2 数据目录。以下命令会构建并运行测试用桌面程序。
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) '.local\cache\layout-target'
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path (Get-Location) '.local\cache\layout-webview2'
+$env:IETLS4PASS_BUNDLE_BANKS = '0'
+pnpm tauri dev --config tests/desktop/layout-acceptance.json
+```
+
+3. 核对数据库位于 `%APPDATA%\dev.ietls4pass.desktop.layoutcheck\ietls4pass.db`，资源目录指向验收副本，页面没有正式资料。任何一项不符合时停止写入测试。结束后关闭该 PowerShell 窗口，让临时环境变量随进程退出。
+4. 若要验证安装形态的默认资源根，在同一隔离环境执行 `pnpm tauri build --no-bundle --config tests/desktop/layout-acceptance.json`，打开 `$env:CARGO_TARGET_DIR\release\ietls4pass.exe`。此时默认资源也在验收应用数据目录。不要把验收程序当作正式发行包。
+
+## 桌面抽查
+
+| 场景 | 操作与预期 |
 |---|---|
-| 版本输入 | 相对导入、Worker 和 Worklet、Rust 模块与嵌入文件应能从同一份源码取出。包括迁移 014、五视图、助手查询和会话模块协议。空题库也能通过默认前端构建 |
-| 模板 | `tests/study-diagnosis.test.mjs` 核对 12 个登记模板和 2 个协议。13 个旧模板只留在本机归档。用户自定义文档由本机维护 |
-| 历史导入 | `tests/legacy-cleanup.test.ts` 覆盖原版 v1/v2、同号独立记录和旧题号。Rust 的 `mixed_backup_retains_current_records_drafts_and_replay_only` 覆盖混合档。原版有略过数，桌面预览目前仅有过滤后数量。空 children 等边界待 A38 裁决 |
-| 诊断与统计 | `tests/writing-task1-v2.test.mjs` 的 T09 保留旧统计断言。当前汇总另测缺图提示。Rust 的 `legacy_diagnoses_round_trip_without_creating_study_summaries` 保留旧听力场景和写作分组报告原键 |
-| 旧写入与整包读取 | `delete_records` 仍注册，旧记录页已退出。`export_workspace`、`read_workspace_backup` 仍由模拟 IPC 使用。原版对象导入仍走预览和应用命令 |
-| 教师查询 | `teacher_get_job` 有封装，页面轮询概览。`teacher_list_reports`、`teacher_get_report`、`teacher_get_evidence`、`teacher_listening_manifest`、`teacher_listening_clip` 仍注册，未见当前页面直调。保留接口 |
+| 首次启动 | 空库进入总览和设置，缺少可选资料时能看到提示。按[口语示例](../design/data-contracts.md#口语)提交本机回答，重启后可回看 |
+| 听力与阅读 | 使用[自编题库](../design/data-contracts.md)交卷，核对题号、得分和草稿状态。错题复测后，原成绩保持不变。临时移走录音时仍能查看题面 |
+| 写作 | 保存草稿后重开，再提交和修订。编辑讲解后核对题源。外部修改同一文件时应提示冲突，避免覆盖另一版本 |
+| 资源迁移 | 对测试副本依次验证默认路径、手动绑定、恢复默认和[已知旧路径](../architecture/directory-layout.md#资源查找顺序)。抽查同名听力、旧题号、9988 单词与章节、笔记和 Prompt 的实际读写位置 |
+| 备份恢复 | 保存测试备份并预览。合并时核对重复项，覆盖时核对回退点和恢复后的目录关联。旧窗口的迟到请求不能覆盖新内容 |
+| AI 与语音 | 先确认取消发送后保留原记录。只有具备可用服务和获准测试样本时才验证真实模型。缺少服务时单独记录未测范围 |
+| 发布边界 | 根据[发布指南](release.md)确认源码和包中都没有真实题库、私人文件、密钥或大体积外部依赖 |
 
-两项已知问题单独复核，不计入绿色用例。A01 用带 BOM 的合成 JSON 检查前端保留前缀后 Rust 再补前缀的结果。A16 用内存 SQLite 对照两个证据副本仅一个有引用时的清理谓词。S0 不改变判定或运行历史清理脚本。
+## 报告问题
 
-## 目录变更的桌面验收
+在「设置 → 日志 → 本地诊断」可临时启用 15 分钟的详细记录。持久化诊断最多保留最近 7 天内的 2,000 条事件。无法写入 SQLite 时，当前窗口最多保留 200 条失败事件。日志导出文件只在本机排查，公开前提取必要且已脱敏的现象。
 
-- 桌面路径验收使用 `tests/desktop/layout-acceptance.json` 的独立应用标识和单独的 `WEBVIEW2_USER_DATA_FOLDER`。用 `pnpm tauri build --no-bundle --config tests/desktop/layout-acceptance.json` 准备验收程序，并为 `CARGO_TARGET_DIR` 指定单独的构建路径。验收前核对打开的数据库和 WebView2 位置。
-- 核对设置页默认和显式绑定，抽查同名听力、剑雅 12 的历史 Test 映射、9988 单词及章节和泛听音视频。移除夹具中的一份音频后核对题面仍可用。
-- 核对旧目录回退和已知搬迁绑定。另用缺失或不完整模型检查启动和错误反馈，再验证外置 Kokoro 合成和 Pronunciada 环境。
-- 从隔离的旧 Markdown 目录读写测试笔记及 Prompt，确认保存位置、原有内容和初始化标记。恢复到新默认目录后再次复核。
-- 复查历史作答、题库 ID、读写权限和便携备份。浏览器的解析及评分边界入口为 `/tests/browser/practice-boundary.html`。
+反馈请注明提交版本、系统与工具版本、最小合成输入、复现步骤、预期和实际结果。分开记录通过、失败及未执行的检查。历史测试总数和某台设备的运行结果不作为新版本通过标准。

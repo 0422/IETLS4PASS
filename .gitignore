@@ -5,36 +5,108 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 *.tsbuildinfo
+__pycache__/
 
-# 本机配置：cargo 构建缓存指向 library/build
+# 2026-12-26：本机开发配置、环境变量和凭据不得随源码发布。
 /.cargo/
+/.codex/
+.env
+.env.*
+*.local.env
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+credentials.*.json
+secrets.json
+secrets/
+*.local.json
+*api[-_]key*.md
+*api[-_]key*.txt
+*api[-_]key*.json
+*apikey*.md
+*apikey*.txt
+*apikey*.json
+*密钥*
+cookie.txt
+.9988-cookie.txt
+cookies.txt
+cookies.json
+/scripts/scrapers/raw/
 
-# 本机资料库：题库、媒体、归档与构建缓存都不进 Git
+# 2026-12-26：题库、录音、旧目录、个人文档和模型均由使用者自行准备。
 /library/
-/.data-backup/
-# 2027-01-11：本机文档、历史快照、缓存及抓取凭据都与源码隔离。
 /user_data/
 /.local/
-/scripts/scrapers/**/cookie.txt
-/scripts/scrapers/**/.9988-cookie.txt
-/scripts/cookie.txt
-/scripts/.9988-cookie.txt
-/scripts/scrapers/raw/
-__pycache__/
-# 2027-01-11：第三方模型、运行环境和缓存独立准备，不进入源码仓库。
-/third_party/kokoro/
-/third_party/pronunciada/
+/.data-backup/
+/third_party/
+/data/
+/resource/
 IELTS-practice-main/
-/acl-report-*.jsonl
 
-# 2027-01-11：维护中的工程文档随源码，历史本机报告和生成报告保留在本机。
-/docs/reports/history/
-/docs/reports/generated/
-# 2026-12-19：仅排除旧模板归档，保留 Rust 实际嵌入的系统模板和协议。
+# 2026-12-26：换目录导出的学习数据、日志和历史界面也应留在本机。
+/docs/reports/
+/docs/assets/screenshots/
+/docs/screenshots/
+*.jsonl
+*.log
+*.bak
+*.db
+*.db3
+*.db3-*
+*.sqlitedb
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+backup.json
+backup-*.json
+snapshot.json
+ietls4pass-backup*.json
+ietls4pass-snapshot*.json
+ietls4pass-diagnostics*.json
+.ietls4pass-*.part
+
+# 2026-12-26：拦截散放的音视频、泛听原文、模型权重、安装包和压缩归档。
+*.mp3
+*.m4a
+*.wav
+*.flac
+*.ogg
+*.opus
+*.aac
+*.wma
+*.mp4
+*.m4v
+*.mov
+*.avi
+*.mkv
+*.webm
+*.srt
+*.vtt
+*.transcript.json
+transcript.json
+*.onnx
+*.onnx_data
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.bin
+*.exe
+*.msi
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.*
+*.gz
+*.tgz
+*.pdf
+
+# 仅忽略旧模板归档。Rust 嵌入的默认模板和共享协议属于构建输入。
 /src-tauri/default-prompts/legacy/
-
-# 含模型密钥的数据库
-ietls4pass.db
-ietls4pass.db-wal
-ietls4pass.db-shm
-ietls4pass.db-journal

@@ -1,49 +1,97 @@
-﻿<!-- 2026-12-19：按当前导航说明入口，将初版截图标为历史参考。 -->
 # IETLS4PASS
 
-IETLS4PASS 是一款以本地题库为基础的 Windows 雅思备考应用，覆盖听、说、读、写四科练习，并提供逐句精听、泛听、AI 陪练、发音训练和错词复练。学习记录保存在本机。
+IETLS4PASS 是一款 Windows 雅思备考桌面应用。用自己的题库和音频练习听、说、读、写，记录、草稿和录音保存在本机。基础练习无需 AI 密钥。
 
-## 学习入口
+[快速开始](#快速开始) · [补齐本机资料](#补齐本机资料) · [开发文档](docs/README.md) · [许可证](LICENSE)
 
-- 从「真题练习」进入听力、阅读、口语或写作题库。从「总览」查看学习活动与成就。旧的「练习记录」链接会回到总览。
-- 「诊断与提高 → AI分析」按听力、口语、阅读、小作文和大作文五个视图汇总已有的单次分析。
-- 「专项练习」包含 9988 答案词、发音纠正、泛听磨耳和打字练习。9988 的「累计错题」按单元或专项查看。
-- 「笔记」下有备忘录和 AI 会话。词汇和设置在侧栏底部。
+- **听力与阅读**　按节或单篇作答，查看逐题得分与解析。单独复测失分题，保留原成绩。
+- **口语与写作**　按题库原题练习口语，对照两次回答。写作支持草稿、历史提交和修订对比。
+- **专项练习**　用自己的音频做泛听和逐句循环，练习答案词听写、发音、词汇及打字。
+- **学习回顾**　在「总览」查看进度，按需启用 AI 陪练、单次批改和分科汇总。
 
-[初版总览截图](docs/assets/screenshots/overview.jpg) 来自 2026-11-23 的 `a0a1a49`，仅供历史参考。图中的独立练习记录等入口已调整。
+## 快速开始
 
-## 运行
+准备 Windows、Node.js 24、pnpm 10.32.1、Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 WebView2。详见[环境配置](docs/ops/build-env.md)。
 
-在项目根目录安装依赖并启动桌面开发版。使用项目指定的 pnpm 版本。Node 自动化回归使用 Node 24。
+> **已使用安装版的用户请注意**　开发版默认打开同一个学习数据库。试用新代码前请先看[隔离桌面工作区](docs/ops/desktop-acceptance.md#隔离桌面工作区)。
+
+克隆仓库后，在包含 `package.json` 的目录打开 PowerShell。
 
 ```powershell
 pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-`pnpm dev` 可单独启动浏览器预览。桌面运行需要 Rust、Windows C++ 工具链和 WebView2。更多说明见 [开发与运行环境](docs/ops/build-env.md)。
+桌面窗口打开后，可用[一组自编口语题](docs/design/data-contracts.md#口语)完成首次练习，无需真题、麦克风或密钥。只预览界面时可单独运行 `pnpm dev`。
 
-## 准备资料
+## 补齐本机资料
 
-在「设置 → 系统 → 资源目录」选择已有题库、音频或模型目录，也可以按默认结构放置文件。开发版的资源根是项目目录，安装版的资源根是 Windows 的 `%APPDATA%\dev.ietls4pass.desktop\`。
+仓库不含真题、学习记录、泛听素材、9988 资料或外部模型。**已有资料**时，直接在「设置 → 系统 → 资源目录」按[目录对照表](docs/ops/local-resources.md#绑定资源目录)绑定题库和音频。
 
-| 目录 | 内容 |
-|---|---|
-| `library/banks/` | 题目、答案、解析、题图和词表 |
-| `library/media/` | 听力真题、9988 和泛听的外置音频 |
-| `library/materials/`、`library/archive/` | 学习参考资料及原始留档 |
-| `user_data/` | 本机笔记、备忘录和自定义 Prompt |
-| `third_party/` | 外置 Kokoro 模型及 Pronunciada 环境 |
-| `src/`、`src-tauri/`、`shared/` | 前端和 Rust 实现及跨端协议 |
-| `public/`、`scripts/`、`tests/`、`docs/` | 内置静态资源、工程工具、测试及维护文档 |
+**需要导入**时，请取同版本源码，在仓库根目录打开 PowerShell。联网前先按[登录文件说明](docs/ops/local-resources.md#从账号导入资料)准备个人凭据。
 
-[本地资源使用说明](docs/ops/local-resources.md) · [题库格式](docs/design/data-contracts.md) · [目录架构规范](docs/architecture/directory-layout.md)
+脚本默认把题目写入 `library/banks/`，音频写入 `library/media/`。使用安装版时，也要把应用指向这些输出目录。
 
-<!-- 2026-12-21：给已有泛听目录添加一份双语原文。 -->
-泛听支持同目录的双语原文。例如把 `BBC.访谈(3).transcript.json` 放在 `BBC.访谈(3).mp3` 旁边，重新打开音频。核验通过后，可切换英中双语、点击短段或逐句循环。详见[添加泛听原文](docs/ops/local-resources.md#添加泛听原文)。
+- [口语](docs/design/data-contracts.md#口语)　按示例制作 JSON，放入 `library/banks/speaking/`。
+- [泛听](docs/ops/local-resources.md#添加泛听原文)　把自备音视频放入 `library/media/泛听素材/合集名/`。同名 `.transcript.json` 可选。项目提供[原文校验工具](docs/ops/extensive-listening-acceptance.md#只读样本检查)，节目和原文需自行准备。
 
-## 检查与备份
+<details>
+<summary><strong>阅读、核心词表与词典</strong> · 转换已有的兼容源项目</summary>
 
-设置页可以导出工作区备份。Markdown 笔记、Prompt 和题库媒体应另外保管。单独更换音频目录时，历史记录仍通过题源关联。
+先核对[必需的输入文件](docs/ops/local-resources.md#转换阅读与词典)，把路径换成自己的源目录。转换会重写同名输出。
 
-`pnpm test:domain` 运行 Node 回归，`pnpm test:desktop` 运行 Rust 测试。`pnpm build` 检查类型、构建前端并验证发布资源，`pnpm verify:dist` 可单独检查已有产物。历史兼容基线和桌面验收见[验收指南](docs/ops/desktop-acceptance.md)，分发边界见[构建资源检查](docs/ops/release.md)。
+```powershell
+$source = 'D:\资料\IELTS-practice-main'
+pnpm banks:convert "$source"
+node scripts/data/convert-reading-dictionary.mjs "$source"
+```
+
+</details>
+
+<details>
+<summary><strong>听力与写作</strong> · 用 Python 3 按需导入</summary>
+
+先用 `python --version` 确认是 Python 3。只有 Windows 启动器时，将 `python` 换成 `py -3`。仅导入本人获准使用的资料。
+
+按[听力指南](scripts/scrapers/listening/README.md)或[写作指南](scripts/scrapers/writing/README.md)验证登录状态。
+
+听力先试一节。脚本可能在站点账号中创建练习记录。
+
+```powershell
+python scripts/scrapers/listening/fetch_ieltscat_listen.py --books 20 --tests 1 --sections 1 --resume
+```
+
+写作可单独导入小作文。需要大作文时将 `1` 改为 `2`。
+
+```powershell
+python scripts/scrapers/writing/fetch_ieltscat_writing.py --task 1
+```
+
+</details>
+
+<details>
+<summary><strong>9988 答案词</strong> · 查询目录并按权限导入</summary>
+
+先按[9988 指南](scripts/scrapers/answer-words/README.md)准备个人登录文件。以下命令生成目录并查询权限，不会下载单元内容。
+
+```powershell
+$tool = 'scripts/scrapers/answer-words/fetch-9988.mjs'
+node $tool catalog
+node $tool probe
+```
+
+**导入单元或专项可能自动结束账号中未完成的听写。** 先在站点处理已有练习，再按指南选用 `unit`、`category` 或 `chapters`。导入后用 `node $tool verify` 核对缺项，并在应用中试播音频。
+
+</details>
+
+## 隐私与备份
+
+在线分析、AI 对话或语音转写可能将相关文本、题图或录音发送给服务商。使用前请核对接收方、范围和费用。密钥只在本机设置，勿提交 Cookie、个人笔记、数据库或备份文件。
+
+在「设置 → 系统 → 备份与恢复」保存学习记录。外部题库、媒体、Markdown 笔记和自定义 Prompt 需[单独备份](docs/ops/local-resources.md#备份与换机)。
+
+## 参与开发
+
+前端使用 React 和 TypeScript，桌面端使用 Tauri 2、Rust 和 SQLite。请先阅读[目录与数据流](docs/architecture/directory-layout.md)、[测试与验收](docs/ops/desktop-acceptance.md)及[发布前检查](docs/ops/release.md)。反馈问题时请附合成样例和复现步骤。
+
+项目采用 [GNU GPL v3](LICENSE)。第三方字体见[字体许可](public/fonts/source-sans-3/LICENSE.md)。
