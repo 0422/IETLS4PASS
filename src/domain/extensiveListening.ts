@@ -11,12 +11,63 @@ export interface ExtensiveMaterial {
   transcript?: string;
 }
 
+// 2026-12-26：节目简介中常有主持人介绍，须与标题里的提问和人物身份区分。
+const interviewIntro = /\b(?:(?:speaks?|talks?) (?:to|with|about)|\S+ (?:interviews|asks|introduces)|looks? back (?:at|on))\b/iu;
+const interviewQuestion = /^(?:what|why|how|where|when|who|whose|which|is|are|was|were|do|does|did|can|could|will|would|should|has|have|must)\b/iu;
+const interviewRole = /^(?:former\b|(?:\S+ )?(?:ambassador|chair|director|economist|minister|president|secretary|writer)(?: (?:of|for|to)\b|,|$))/iu;
+
+// 2026-12-26：只有人物和采访介绍时才省去逗号分隔的职务，保留独立主题中的逗号。
+function shortInterviewTitle(subject: string, description: string) {
+  const [first, second] = subject.split(/,\s*/u);
+  if (first && second) {
+    if (interviewRole.test(first)) return second;
+    if (/^\p{Lu}\S*(?:\s+\p{Lu}\S*){1,3}$/u.test(first) || interviewRole.test(second)) return first;
+  }
+  // 2026-12-26：长职务与人名没有分隔符时，只在简介也提到同一姓名时省略职务。
+  const name = /(?:\S+\s+){2}(\p{Lu}[\p{L}.’'-]* \p{Lu}[\p{L}.’'-]*)(?: MP| MEP)?$/u.exec(subject)?.[1];
+  return name && description.includes(name) ? name : subject;
+}
+
 // 2026-12-11：素材列表从节目导出的文件名中提取主题，播放仍使用完整相对路径。
 export function extensiveMaterialTitle(filename: string) {
-  const [first, ...rest] = filename.split(/\s+[-–—]\s+/u);
-  if (!rest.length) return filename;
-  const topic = /^[^：:]+[：:]\s*(.+)$/u.exec(first)?.[1].trim();
-  return topic || rest.at(-1)?.trim() || filename;
+  // const [first, ...rest] = filename.split(/\s+[-–—]\s+/u);
+  // if (!rest.length) return filename;
+  // const topic = /^[^：:]+[：:]\s*(.+)$/u.exec(first)?.[1].trim();
+  // return topic || rest.at(-1)?.trim() || filename;
+  // 2026-12-26：只简化列表文字，去掉重名节目附带的扩展名和 BBC 编号，保留词内连字符。
+  const title = filename.trim().replace(/\.(?:mp3|m4a|wav|aac|ogg|flac|mp4|webm)$/iu, "")
+    .replace(/\s+\[[bpw]\d[a-z0-9]{6}\]$/iu, "");
+  // 2026-12-26：保留原分隔符，主题内部的破折号及其后续文字要一起显示。
+  const tokens = title.split(/(\s+[-–—]\s+)/u);
+  const parts = tokens.filter((_, index) => index % 2 === 0);
+  const topic = /^(?!\d{1,2}[:：]\d{2}\b)[^：:]+[：:]\s*(\S.*)$/u.exec(parts[0])?.[1];
+  if (topic) {
+    const continues = parts.length > 2 && /^\p{Ll}/u.test(parts[1]) && !interviewIntro.test(parts[1]);
+    return continues ? topic + tokens[1] + parts[1] : topic;
+  }
+  if (parts.length === 1) return title || filename;
+
+  // 2026-12-26：先排除采访介绍，再定位问题，兼容“人物 - 主题 - 介绍”和“身份 - 人物 - 主题”。
+  const intro = parts.findIndex((part, index) => index > 0 && !interviewQuestion.test(part) && interviewIntro.test(part));
+  const headings = intro > 0 ? parts.slice(0, intro) : parts;
+  const question = headings.findIndex((part) => interviewQuestion.test(part) && !/^(?:Can|Will) \p{Lu}\S*$/u.test(part));
+  if (question === 0) return headings[0];
+  if (question > 0) {
+    const tail = headings.slice(question + 1);
+    if (tail.length && tail.every((part) => /^\p{Ll}/u.test(part))) {
+      return tokens.slice(2 * question, 2 * headings.length - 1).join("");
+    }
+    return headings[question];
+  }
+  // 2026-12-26：独立主题优先于简介。若提问跟在一段人物介绍后面，仅保留问题本身。
+  const last = headings.at(-1) || title || filename;
+  if (intro > 1 && !interviewRole.test(last)) return last;
+  const description = intro > 0 ? parts[intro] : last;
+  const followUp = description.split(/[.!?]\s+/u).slice(1).find((part) => interviewQuestion.test(part));
+  if (followUp) return followUp;
+  const asked = /\basks?\s+[^,]+,\s*(.+)$/iu.exec(description)?.[1];
+  if (asked && interviewQuestion.test(asked)) return asked;
+  return intro > 0 ? shortInterviewTitle(headings[0], description) : last;
 }
 
 export function extensiveMaterials(files: ExtensiveListeningPerson["files"]) {
